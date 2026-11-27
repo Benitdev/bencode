@@ -4,7 +4,7 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [0.2.6] - Unreleased
+## [0.2.6] - 2026-11-27
 
 - Frosted popovers and dialogs no longer show a faint second frame inside
   their border, square notches at the corners, or bits of the text behind
@@ -15,6 +15,13 @@ tagging (`docs/releasing.md`).
   compilers, stack traces and agents write it (`src/app.rs:197`,
   `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
   nothing.
+- Menus and popovers stay readable over a bright picture or web page: their
+  glass no longer blurs to near white under light text.
+- The effort slider in the model menus takes the theme's accent instead of
+  a fixed violet.
+- A thread a Bot started, shown over its Overview, no longer draws a second
+  card inside the Overview's.
+- Send sits as far from the Composer's bottom edge as from its right one.
 
 ## [0.2.5] - 2026-11-27
 
