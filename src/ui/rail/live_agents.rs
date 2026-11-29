@@ -4,7 +4,8 @@
 //! run is answered here (Allow / Deny) without leaving the thread in view;
 //! a question opens its thread. It shows once two agents are live, or one
 //! waits or works outside the project in view, lists four until expanded,
-//! and a click jumps to the thread in its project. The list itself is
+//! and a click jumps to the thread in its project; a Bot's chat or habit's
+//! run wears the Bot's figure and opens its chat. The list itself is
 //! `app/live_agents.rs`.
 
 use bencode_ui::buttons::{Button, ButtonVariant};
@@ -12,14 +13,15 @@ use bencode_ui::menus::{DropdownMenu, Menu, MenuItem};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
-    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::*, relative,
+    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::*, relative,
 };
 
 use super::project_name;
 use super::widgets::figure_icon;
 use crate::app::live_agents::{LiveAgent, format_live_elapsed};
 use crate::app::{BenCodeApp, same_project_path};
+use crate::bots::figure::Figure;
 use crate::ui::region::Region;
 use crate::ui::scale::px;
 use crate::ui::spinner::terminal_spinner;
@@ -50,7 +52,7 @@ impl BenCodeApp {
         }
         let count = agents.len();
         let menu = agents.into_iter().fold(Menu::new(), |menu, agent| {
-            let project = self.rail_project_label(&agent.cwd);
+            let project = self.live_agent_place(&agent);
             let id = agent.id;
             menu.item(
                 MenuItem::new(format!("{} · {project}", agent.title))
@@ -248,6 +250,27 @@ impl BenCodeApp {
         )
     }
 
+    /// An agent's mark: its Bot's figure and colour, else its project's.
+    pub(crate) fn live_agent_mark(&self, agent: &LiveAgent) -> (Figure, Hsla) {
+        match agent.bot.as_deref().and_then(|id| self.bot(id)) {
+            Some(bot) => (bot.figure(), self.bot_color(bot)),
+            None => (
+                self.project_figure(&agent.cwd),
+                self.project_color(&agent.cwd),
+            ),
+        }
+    }
+
+    /// Where an agent works, as its row names it: a Bot's chat or habit
+    /// runs in the home folder, so it says which of the two it is.
+    pub(crate) fn live_agent_place(&self, agent: &LiveAgent) -> String {
+        match &agent.bot {
+            Some(_) if self.is_habit_run(&agent.id) => "Habit".to_string(),
+            Some(_) => "Bot".to_string(),
+            None => self.rail_project_label(&agent.cwd),
+        }
+    }
+
     /// What an agent does or asks, as its row's second line says it.
     pub(crate) fn live_agent_activity(&self, agent: &LiveAgent) -> String {
         let request = agent
@@ -275,8 +298,14 @@ impl BenCodeApp {
         let colors = &theme.colors;
         let fg = theme.colors.fg;
         let selection = fg.fill(Fill::Selected);
-        let seed = project_name(&agent.cwd);
-        let project = self.settings.rail.label(&agent.cwd, seed).to_string();
+        let project = match agent.bot {
+            Some(_) => self.live_agent_place(agent),
+            None => self
+                .settings
+                .rail
+                .label(&agent.cwd, project_name(&agent.cwd))
+                .to_string(),
+        };
         let elapsed = live_agent_elapsed(agent, now);
         let request = agent
             .needs_approval
@@ -384,13 +413,10 @@ impl BenCodeApp {
                     .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child(figure_icon(
-                        self.project_figure(&agent.cwd),
-                        self.project_color(&agent.cwd),
-                        live,
-                        12.0,
-                        cx,
-                    ))
+                    .child({
+                        let (figure, color) = self.live_agent_mark(agent);
+                        figure_icon(figure, color, live, 12.0, cx)
+                    })
                     .child(
                         div()
                             .min_w_0()

@@ -58,6 +58,9 @@ New work, not in MonoCode. Each one is a design first.
 - [x] P1 S Summon a bot from any app: ⌥Space (or ⌃⌥Space, ⇧⌥Space, off; Settings › Bots) opens or hides the floating chat (`app/summon.rs`, `hotkey.rs`)
 - [x] P1 M Ask Bot About This Thread: ⇧⌘I or a selection's Ask opens the bot for the thread's project with the thread, its latest exchange and the picked words as a composer card (`app/bot_ask.rs`, `ui/composer/thread_card.rs`)
 - [x] P1 M A bot's digest: its projects' threads waiting on the user (Allow / Deny in place, Answer) or finished unseen, over its composer in both windows, set aside with × until something new (`bots/digest.rs`, `app/bot_digest.rs`, `ui/bot_digest.rs`)
+- [x] P1 M Bots' starting points: templates for a new Bot (Reviewer, Release manager, CI watcher, Triage: a soul and paused habits, `bots/templates.rs`, `app/bot_templates.rs`), the Look around habit (read-only, weekdays every 4 hours, `everyHours` / `until` on a habit's schedule, `readOnly` refusing the run's app calls that change anything) and `chat.card` choices (`app_cli/cards.rs`, `app/bot_cards.rs`). Open: pr, session and habit cards; choices in the floating chat
+- [ ] P2 L Bot rooms: several Bots in one conversation (design: `docs/design/bot-rooms.md`)
+- [ ] P2 L Mobile companion: agents' status, replies, approvals and push from a phone (design: `docs/design/mobile-companion.md`)
 - [ ] P0 L Mission Control: every running agent across projects in one grid, its live tail, status, Stop, and approvals
 - [ ] P0 M Permission inbox: one queue of pending approvals across threads, answered by keys; per-project rules ("always allow `cargo test`")
 - [ ] P1 L Race / Compare: one prompt to two or three harnesses or models, each in its own worktree; the diffs side by side; keep one

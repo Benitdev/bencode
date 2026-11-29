@@ -142,6 +142,8 @@ Actions:
                   Add only after the user agreed to it in this chat. kind is
                   hourly (with "minute"), daily, weekdays or weekly (with
                   "dayOfWeek", 0 = Sunday); time is local 24-hour HH:MM.
+                  A daily, weekdays or weekly habit may repeat through the
+                  day: "everyHours":4 (1-12) from time, up to "until":"20:00".
                   Each run is a hidden session that posts to this chat only
                   when it has something worth saying.
   habits.update  {"id":"...","name":"...","instructions":"...",
@@ -166,12 +168,13 @@ Actions:
                   done:false to reopen it. title changes it; prompt only
                   before the task has started.
   board.remove   {"id":"..."}
-  chat.card      Bot or habit only. Post a card to the bot's chat:
-                  {"type":"pr","repo":"owner/repo","number":123,"note":"..."}
-                  {"type":"session","sessionId":"...","note":"..."}
+  chat.card      Bot or habit only. Offer replies under your message:
                   {"type":"choices","options":["First choice","Second choice"]}
-                  {"type":"habit","name":"...","instructions":"...",
-                   "schedule":{"kind":"daily","time":"09:00"}}
+                  1-4 options, each under 80 characters; the user sends one
+                  with a click. A later card replaces the turn's earlier one.
+                  A habit's choices show under its post, so they need a report.
+                  pr, session and habit cards are not shown yet: say it in
+                  your reply instead.
 
 The output is one JSON line: {"ok":true,"result":...} or {"ok":false,"error":"..."}.
 Input must be a JSON object; unknown fields are rejected rather than ignored.

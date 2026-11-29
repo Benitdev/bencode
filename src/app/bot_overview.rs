@@ -516,6 +516,8 @@ impl BenCodeApp {
                 minute: 0,
                 time: "09:00".into(),
                 day_of_week: 1,
+                every_hours: None,
+                until: None,
             },
             saving: false,
             error: None,
@@ -620,6 +622,29 @@ impl BenCodeApp {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The Look around preset (`bots/templates.rs`), on: a read-only pass
+    /// over the Bot's projects through the working day.
+    pub fn add_look_around_habit(&mut self, cx: &mut Context<Self>) {
+        let Some(bot) = self.bots.view.clone() else {
+            return;
+        };
+        self.edit_bot_habits(
+            &bot,
+            |list, now| {
+                use crate::bots::templates::{LOOK_AROUND, with_presets};
+                if list.len() >= crate::bots::habits::HABITS_MAX {
+                    return Err(format!(
+                        "A bot can have at most {} habits",
+                        crate::bots::habits::HABITS_MAX
+                    ));
+                }
+                Ok(with_presets(list, &[LOOK_AROUND], now, true))
+            },
+            false,
+            cx,
+        );
     }
 
     /// MonoCode `habitActions.runNow`.

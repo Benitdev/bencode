@@ -15,6 +15,29 @@ tagging (`docs/releasing.md`).
   compilers, stack traces and agents write it (`src/app.rs:197`,
   `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
   nothing.
+- A Bot's chat and its habits' runs now show in the Agents section, in
+  "Needs you" and in Next Agent Waiting on You under the Bot's name and
+  figure; a click opens the Bot's chat, where a habit's approval is
+  answered. A Bot's turn that ends while its chat is not in view, or a
+  habit's post, is kept as an unseen outcome until the chat is opened.
+- A Bot whose projects include one on another machine is told which, and
+  that its own tools (which run on this computer) cannot open those paths:
+  it reads their sessions through `bencode app` and starts a session there
+  for work on their files, and says so when it cannot look, instead of
+  guessing. `bencode app` itself stays off for turns on a machine.
+- Look around: a habit offered in a Bot's Habits tab that reads its
+  projects on weekdays every 4 hours from 08:00 to 20:00 (git status,
+  recent commits, pull requests and checks, CI, waiting sessions) and
+  suggests up to three things in its chat, changing nothing. A habit's
+  schedule can repeat through the day (`everyHours`, `until`), and a
+  read-only habit's run is refused every app call that would change
+  something.
+- `chat.card` choices: a Bot (or a habit's post) offers up to four replies
+  under its message, sent with one click while it is idle. Other card
+  types are refused with a hint, as before nothing was shown for them.
+- A new Bot can start from a template (Reviewer, Release manager, CI
+  watcher, Triage): its soul is filled in and its suggested habits are
+  added paused, so nothing runs until you turn one on.
 
 ## [0.2.5] - 2026-11-27
 
