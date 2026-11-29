@@ -24,6 +24,7 @@ pub mod files;
 pub mod habits;
 pub mod memory;
 pub mod rotation;
+pub mod templates;
 pub mod triggers;
 
 use std::path::{Path, PathBuf};
@@ -429,7 +430,7 @@ pub fn plan_context(
 }
 
 /// MonoCode `monoProjectsBrief`: where the Bot works, as (label, folder).
-fn projects_brief(projects: &[(String, String)]) -> String {
+fn projects_brief(projects: &[(String, String)], app: bool) -> String {
     if projects.is_empty() {
         return "The user has not given you any projects yet; they add them from your details \
                 panel. Until then, help with whatever they bring, and say so if something needs \
@@ -437,20 +438,53 @@ fn projects_brief(projects: &[(String, String)]) -> String {
             .to_string();
     }
     let names: Vec<String> = projects.iter().map(|(name, _)| name.clone()).collect();
-    let list: Vec<String> = projects
+    let (away, here): (Vec<_>, Vec<_>) = projects
         .iter()
-        .map(|(name, path)| format!("- {name}: {path}"))
-        .collect();
+        .partition(|(_, path)| crate::remote::is_remote(path));
+    let list = |projects: &[&(String, String)]| {
+        projects
+            .iter()
+            .map(|(name, path)| format!("- {name}: {path}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     let which = if projects.len() == 1 {
         "this project".to_string()
     } else {
         format!("these {} projects", projects.len())
     };
+    let mut brief = format!("You work on {which} ({})", projects_phrase(&names));
+    if !here.is_empty() {
+        brief.push_str(&format!(
+            " with your full tools, in their folders:\n{}\nWork in the folder the task is \
+             about, using its full path; only these are yours to change.",
+            list(&here)
+        ));
+    } else {
+        brief.push('.');
+    }
+    if !away.is_empty() {
+        brief.push_str(&format!("\n\n{}", remote_projects_brief(&list(&away), app)));
+    }
+    brief
+}
+
+/// BenCode's own: a project on another machine (`remote://`, reached
+/// through BenCode Host over SSH). A Bot's own turns run on this computer,
+/// so its tools cannot open those paths; it says so rather than guessing,
+/// and reaches them through what the app runs on the machine.
+fn remote_projects_brief(list: &str, app: bool) -> String {
+    let reach = if app {
+        "To look at one, read its sessions with sessions.list and sessions.read; for work on its \
+         files, start a session there with sessions.start (it runs on that machine)."
+    } else {
+        "You cannot reach them from here."
+    };
     format!(
-        "You work on {which} ({}) with your full tools, in their folders:\n{}\nWork in the \
-         folder the task is about, using its full path; only these are yours to change.",
-        projects_phrase(&names),
-        list.join("\n")
+        "These are on another machine, reached through BenCode Host:\n{list}\nYour own tools run \
+         on this computer and cannot open these paths: never read, list or edit them yourself. \
+         {reach} When something needs a look at their files that you cannot get, tell the user \
+         plainly instead of guessing."
     )
 }
 
@@ -609,14 +643,17 @@ const APP_MEMORY_RULES: &str = "<memory_rules>\nYou have a memory that carries a
 
 /// MonoCode's `<habits_rules>`.
 const HABITS_RULES: &str = "<habits_rules>\nYou can have habits: things you do on your own on \
-    a schedule, like checking CI every weekday morning or looking over open PRs on Fridays, or \
-    when something happens, like a PR opening, checks failing on the user's PR, or someone \
-    asking you on GitHub or Backlog (`app --help` lists the triggers). \
-    Each one runs in a separate session with full access, since nobody is watching it, and \
+    a schedule, like checking CI every weekday morning or looking over open PRs on Fridays \
+    (a daily, weekdays or weekly one may repeat through the day with \"everyHours\" and \
+    \"until\"), or when something happens, like a PR opening, checks failing on the user's \
+    PR, or someone asking you on GitHub or Backlog (\"trigger\" instead of a schedule; `app \
+    --help` lists the triggers). Each one runs in a separate session with full access, since nobody is watching it, and \
     messages the user in this chat only when there is something worth saying; if it needs a \
     permission anyway, it asks the user here. So only suggest habits you would trust to run \
     unattended, and say plainly in their instructions when they may change things (push, \
-    comment, close) rather than only look. When something the user asks for would be better as \
+    comment, close) rather than only look. A habit that only looks (readOnly, as Look around) \
+    is refused every app call that would change something, so it suggests the work instead; \
+    any habit's post may offer the user replies with `app chat.card` choices. When something the user asks for would be better as \
     a habit, suggest it, and add it with `app habits.add` only once they agree; `app \
     habits.list`, `habits.update`, `habits.run` and `habits.remove` manage them.\n</habits_rules>";
 
@@ -730,7 +767,7 @@ fn app_brief(cli: &str) -> String {
 /// memory kept through the CLI, habits, and sessions it starts; without (a
 /// socket that could not open), the user keeps its files.
 pub fn bot_rules(name: &str, projects: &[(String, String)], app_cli: Option<&str>) -> String {
-    let projects = projects_brief(projects);
+    let projects = projects_brief(projects, app_cli.is_some());
     let Some(cli) = app_cli else {
         return format!(
             "<bot>\nYou are {name}, a bot in BenCode: an agent of your own rather than one \
@@ -1179,6 +1216,22 @@ mod tests {
         assert_eq!(turn_context(plan, "S", "M"), "M");
         let both = ContextPlan { soul: true, ..plan };
         assert_eq!(turn_context(both, "S", "M"), "S\n\nM");
+    }
+
+    #[test]
+    fn a_project_on_a_machine_is_named_as_out_of_reach_of_its_own_tools() {
+        let projects = [
+            ("app".to_string(), "/src/app".to_string()),
+            ("api".to_string(), "remote://mini/home/me/api".to_string()),
+        ];
+        let brief = projects_brief(&projects, true);
+        let (here, away) = brief.split_once("another machine").unwrap();
+        assert!(here.contains("- app: /src/app") && !here.contains("remote://"));
+        assert!(away.contains("- api: remote://mini/home/me/api"));
+        assert!(away.contains("cannot open these paths") && away.contains("sessions.start"));
+        let only_away = projects_brief(&projects[1..], false);
+        assert!(only_away.starts_with("You work on this project (api)."));
+        assert!(!only_away.contains("full tools") && only_away.contains("cannot reach them"));
     }
 
     #[test]

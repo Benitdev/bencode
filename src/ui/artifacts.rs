@@ -1,10 +1,11 @@
 //! MonoCode's artifact views (`artifacts/ui/`): the card under a Bot's
-//! reply (`ArtifactCard`), the reader over the Overview's Documents list
+//! reply (`ArtifactCard`) and the replies it offers (`chat.card` choices,
+//! BenCode's own), the reader over the Overview's Documents list
 //! (`ArtifactReader`, `ArtifactContent`), Delete's confirmation, and the
 //! theme an `html` page gets as CSS variables (`HtmlArtifactFrame`'s
 //! `THEME_COLORS`, `CHART_COLORS`).
 
-use bencode_ui::buttons::{ButtonVariant, IconButton};
+use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::overlays::ConfirmDialog;
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
@@ -190,6 +191,7 @@ impl BenCodeApp {
             .unwrap_or_default();
         let launches = turn.launches(&session.blocks);
         let races = self.race_cards(&launches, cx);
+        let choices = self.render_turn_choices(session, turn, cx);
         div()
             .flex()
             .flex_col()
@@ -198,6 +200,7 @@ impl BenCodeApp {
             .px_4()
             .pt_1()
             .pb_3()
+            .children(choices)
             .children(cards.into_iter().map(|card| {
                 let id = card.id.clone();
                 artifact_card(format!("artifact-card-{id}"), &card, cx)
@@ -221,6 +224,42 @@ impl BenCodeApp {
             }))
             .children(races)
             .into_any_element()
+    }
+
+    /// The replies a Bot offered with `chat.card` (BenCode's own): one
+    /// click sends one as the user's message. Only under the chat's last
+    /// turn while the Bot is idle; an older card stays, greyed, as a record.
+    fn render_turn_choices(
+        &self,
+        session: &crate::db::SessionRow,
+        turn: &crate::ui::transcript::turns::TurnLayout,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let choices = turn
+            .cards_block()
+            .map(|at| crate::app_cli::cards::block_choices(&session.blocks[at]))
+            .filter(|choices| !choices.is_empty())?;
+        let open = turn.range.end == session.blocks.len()
+            && !self.is_agent_running_in(&session.id)
+            && self.pending_permission_for(&session.id).is_none();
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_1p5()
+                .children(choices.into_iter().enumerate().map(|(ix, choice)| {
+                    let id = format!("bot-choice-{}-{}-{ix}", session.id, turn.range.start);
+                    let (thread, reply) = (session.id.clone(), choice.clone());
+                    Button::new(SharedString::from(id), choice)
+                        .size(ControlSize::Sm)
+                        .variant(ButtonVariant::Outline)
+                        .disabled(!open)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.answer_bot_choice(&thread, reply.clone(), cx);
+                        }))
+                }))
+                .into_any_element(),
+        )
     }
 
     /// MonoCode `ArtifactReader` with `onBack`: a page over the Documents

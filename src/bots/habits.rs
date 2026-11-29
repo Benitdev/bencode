@@ -49,29 +49,90 @@ pub struct HabitSchedule {
     pub time: String,
     /// 0 is Sunday, for weekly habits.
     pub day_of_week: u8,
+    /// BenCode's own: a daily, weekdays or weekly habit that runs again
+    /// every this many hours after `time`, up to `until` ("08:00" every 4
+    /// hours until "20:00" runs at 08, 12, 16 and 20). MonoCode, which does
+    /// not read it, runs it once at `time`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_hours: Option<u8>,
+    /// "HH:MM", the last time a repeating habit may start; the day's end
+    /// when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
+
+/// The most hours between a repeating habit's runs.
+pub const EVERY_HOURS_MAX: u8 = 12;
 
 impl HabitSchedule {
     /// MonoCode `habitScheduleLabel` (`automationScheduleLabel`): "Weekdays
-    /// at 09:00", "Friday at 16:30".
+    /// at 09:00", "Friday at 16:30"; BenCode's repeating ones "Weekdays
+    /// every 4 hours from 08:00 to 20:00".
     pub fn label(&self) -> String {
-        crate::schedule::trigger_label(&self.trigger())
+        let once = crate::schedule::trigger_label(&self.trigger(&self.time));
+        match self.window() {
+            Some((every, until)) => {
+                let hours = if every == 1 {
+                    "every hour".to_string()
+                } else {
+                    format!("every {every} hours")
+                };
+                format!(
+                    "{} to {until}",
+                    once.replacen(" at ", &format!(" {hours} from "), 1)
+                )
+            }
+            None => once,
+        }
     }
 
     /// MonoCode `nextHabitRunAt`: the next time strictly after `after`.
     pub fn next_run_at(&self, after: i64) -> i64 {
-        let tz = jiff::tz::TimeZone::system();
-        self.trigger()
-            .next_run(after, &tz)
+        self.next_run_in(after, &jiff::tz::TimeZone::system())
+    }
+
+    fn next_run_in(&self, after: i64, tz: &jiff::tz::TimeZone) -> i64 {
+        self.start_times()
+            .iter()
+            .filter_map(|time| self.trigger(time).next_run(after, tz))
+            .min()
             // A kind this version cannot schedule waits a year.
             .unwrap_or(after + 365 * 24 * 60 * 60 * 1000)
     }
 
-    fn trigger(&self) -> crate::schedule::TimeTrigger {
+    /// How often it repeats and the last start, for a kind that runs at a
+    /// time of day.
+    fn window(&self) -> Option<(u8, &str)> {
+        let every = self
+            .every_hours
+            .filter(|n| (1..=EVERY_HOURS_MAX).contains(n))?;
+        if habit_kind(&self.schedule_kind) == Some(ScheduleKind::Hourly) {
+            return None;
+        }
+        Some((every, self.until.as_deref().unwrap_or("23:59")))
+    }
+
+    /// The times of day it starts: `time`, then every few hours to `until`.
+    fn start_times(&self) -> Vec<String> {
+        let (Some((every, until)), Some((hour, minute))) =
+            (self.window(), crate::schedule::parse_time(&self.time))
+        else {
+            return vec![self.time.clone()];
+        };
+        let last = crate::schedule::parse_time(until)
+            .map_or(24 * 60 - 1, |(h, m)| i32::from(h) * 60 + i32::from(m));
+        let first = i32::from(hour) * 60 + i32::from(minute);
+        (first..=last.max(first))
+            .step_by(usize::from(every) * 60)
+            .map(|at| format!("{:02}:{:02}", at / 60, at % 60))
+            .collect()
+    }
+
+    fn trigger(&self, time: &str) -> crate::schedule::TimeTrigger {
         crate::schedule::TimeTrigger::new(
             habit_kind(&self.schedule_kind),
             i64::from(self.minute),
-            &self.time,
+            time,
             i64::from(self.day_of_week),
         )
     }
@@ -137,6 +198,12 @@ pub struct Habit {
     /// The suggestion card in the chat it was started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_card: Option<String>,
+    /// BenCode's own: a habit that only looks. Its brief says so and the
+    /// app refuses its run's calls that change anything
+    /// (`read_only_allows`); the agent's own tools still answer to the
+    /// brief alone, as nobody is there to approve them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// What MonoCode writes that BenCode does not model.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -154,7 +221,7 @@ fn number(value: &Value, key: &str) -> Option<i64> {
         .map(|n| n as i64)
 }
 
-const KNOWN: [&str; 13] = [
+const KNOWN: [&str; 14] = [
     "id",
     "name",
     "instructions",
@@ -168,6 +235,7 @@ const KNOWN: [&str; 13] = [
     "runs",
     "runRequested",
     "trigger",
+    "readOnly",
 ];
 
 fn parse_runs(value: &Value) -> Vec<HabitRun> {
@@ -218,6 +286,11 @@ pub fn parse_habits(text: &str) -> Vec<Habit> {
                     minute: number(schedule, "minute").unwrap_or(0).clamp(0, 59) as u8,
                     time: string(schedule, "time").unwrap_or_else(|| "09:00".to_string()),
                     day_of_week: number(schedule, "dayOfWeek").unwrap_or(1).clamp(0, 6) as u8,
+                    every_hours: number(schedule, "everyHours")
+                        .filter(|n| (1..=i64::from(EVERY_HOURS_MAX)).contains(n))
+                        .map(|n| n as u8),
+                    until: string(schedule, "until")
+                        .filter(|until| crate::schedule::parse_time(until).is_some()),
                 },
                 trigger: raw.get("trigger").and_then(triggers::parse_trigger),
                 enabled: raw.get("enabled").and_then(Value::as_bool) != Some(false),
@@ -231,6 +304,7 @@ pub fn parse_habits(text: &str) -> Vec<Habit> {
                 runs: raw.get("runs").filter(|v| v.is_array()).map(parse_runs),
                 run_requested: raw.get("runRequested").and_then(Value::as_bool) == Some(true),
                 from_card: string(raw, "fromCard"),
+                read_only: raw.get("readOnly").and_then(Value::as_bool) == Some(true),
                 extra,
             })
         })
@@ -282,16 +356,47 @@ pub fn habit_schedule(value: Option<&Value>) -> Result<HabitSchedule, String> {
     let unknown: Vec<&str> = input
         .keys()
         .map(String::as_str)
-        .filter(|key| !["kind", "time", "minute", "dayOfWeek"].contains(key))
+        .filter(|key| !["kind", "time", "minute", "dayOfWeek", "everyHours", "until"].contains(key))
         .collect();
     if !unknown.is_empty() {
         return Err(format!("Unknown schedule fields: {}", unknown.join(", ")));
+    }
+    let every_hours = match input.get("everyHours") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .filter(|n| (1..=u64::from(EVERY_HOURS_MAX)).contains(n))
+                .map(|n| n as u8)
+                .ok_or_else(|| format!("schedule.everyHours must be 1-{EVERY_HOURS_MAX}"))?,
+        ),
+    };
+    let until = match input.get("until") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|until| crate::schedule::parse_time(until).is_some())
+                .ok_or_else(|| "schedule.until must be 24-hour \"HH:MM\"".to_string())?
+                .to_string(),
+        ),
+    };
+    if every_hours.is_some() && kind == ScheduleKind::Hourly {
+        return Err("schedule.everyHours repeats a daily, weekdays or weekly habit".into());
+    }
+    if until.is_some() && every_hours.is_none() {
+        return Err("schedule.until needs everyHours".into());
+    }
+    if until.as_deref().is_some_and(|until| until < time.as_str()) {
+        return Err("schedule.until must not be before schedule.time".into());
     }
     Ok(HabitSchedule {
         schedule_kind: kind.id().to_string(),
         minute,
         time,
         day_of_week,
+        every_hours,
+        until,
     })
 }
 
@@ -312,6 +417,7 @@ pub fn new_habit(name: &str, instructions: &str, schedule: HabitSchedule, now: i
         runs: None,
         run_requested: false,
         from_card: None,
+        read_only: false,
         extra: Map::new(),
     }
 }
@@ -498,6 +604,29 @@ pub fn habit_view(habit: &Habit, running: bool) -> Value {
     out
 }
 
+/// What a read-only habit's run may still ask of the app: reading, its
+/// own memory, and suggesting in its chat with `chat.card`.
+pub fn read_only_allows(action: &str) -> bool {
+    matches!(
+        action,
+        "models.list"
+            | "sessions.list"
+            | "sessions.read"
+            | "worktrees.list"
+            | "folders.list"
+            | "notes.list"
+            | "notes.read"
+            | "artifacts.list"
+            | "artifacts.read"
+            | "memory.read"
+            | "memory.search"
+            | "memory.add"
+            | "memory.replace"
+            | "memory.remove"
+            | "chat.card"
+    )
+}
+
 /// MonoCode `habitRunPrompt`'s `<habit_run>`: what the hidden run is asked,
 /// after the Bot's whole context; a triggered run adds its `<event>`.
 pub fn habit_run_brief(habit: &Habit, now: i64, event: Option<&TriggerEvent>) -> String {
@@ -530,10 +659,17 @@ pub fn habit_run_brief(habit: &Habit, now: i64, event: Option<&TriggerEvent>) ->
          know, with no preamble about running a habit. If there is nothing worth telling them, \
          reply with exactly {QUIET_MARKER} and nothing else; silence is the right answer more \
          often than not. Save anything worth remembering with the memory actions before you \
-         reply.\n</habit_run>",
+         reply.{}\n</habit_run>",
         local_time(now),
         habit.name,
-        habit.instructions.trim()
+        habit.instructions.trim(),
+        if habit.read_only {
+            "\n\nThis habit only looks: change nothing. No file edits, commits, pushes, \
+             branches or installs, and no sessions started, sent to or stopped; BenCode refuses \
+             those app calls in this run. Suggest the work instead."
+        } else {
+            ""
+        }
     )
 }
 
@@ -689,6 +825,8 @@ mod tests {
                 minute: 0,
                 time: "09:00".into(),
                 day_of_week: 0,
+                every_hours: None,
+                until: None,
             },
             trigger: None,
             enabled,
@@ -700,6 +838,7 @@ mod tests {
             runs: None,
             run_requested: false,
             from_card: None,
+            read_only: false,
             extra: Map::new(),
         };
         let list = [
@@ -787,6 +926,94 @@ mod tests {
             json!("daily"),
         ] {
             assert!(habit_schedule(Some(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_repeating_habit_runs_every_few_hours_within_its_window() {
+        let schedule = habit_schedule(Some(&json!({
+            "kind": "weekdays", "time": "08:00", "everyHours": 4, "until": "20:00"
+        })))
+        .unwrap();
+        assert_eq!(schedule.start_times(), ["08:00", "12:00", "16:00", "20:00"]);
+        assert_eq!(
+            schedule.label(),
+            "Weekdays every 4 hours from 08:00 to 20:00"
+        );
+        let tz = jiff::tz::TimeZone::UTC;
+        let at = |text: &str| {
+            text.parse::<jiff::civil::DateTime>()
+                .unwrap()
+                .to_zoned(tz.clone())
+                .unwrap()
+                .timestamp()
+                .as_millisecond()
+        };
+        // 2026-10-29 is a Thursday, 2026-10-31 a Saturday.
+        assert_eq!(
+            schedule.next_run_in(at("2026-10-29T07:00"), &tz),
+            at("2026-10-29T08:00")
+        );
+        assert_eq!(
+            schedule.next_run_in(at("2026-10-29T08:00"), &tz),
+            at("2026-10-29T12:00")
+        );
+        assert_eq!(
+            schedule.next_run_in(at("2026-10-29T20:30"), &tz),
+            at("2026-10-30T08:00")
+        );
+        assert_eq!(
+            schedule.next_run_in(at("2026-10-30T21:00"), &tz),
+            at("2026-11-02T08:00")
+        );
+        // It is kept, and read back, under its own names.
+        let saved = serde_json::to_value(&schedule).unwrap();
+        assert_eq!(
+            (saved["everyHours"].as_u64(), saved["until"].as_str()),
+            (Some(4), Some("20:00"))
+        );
+        let text = serialize_habits(&[new_habit("Look", "x", schedule.clone(), 0)]);
+        assert_eq!(parse_habits(&text)[0].schedule, schedule);
+        // Without a window it is the habit MonoCode writes.
+        let once = habit_schedule(Some(&json!({ "kind": "daily" }))).unwrap();
+        assert!(
+            serde_json::to_value(&once)
+                .unwrap()
+                .get("everyHours")
+                .is_none()
+        );
+        for bad in [
+            json!({ "kind": "hourly", "everyHours": 2 }),
+            json!({ "kind": "daily", "until": "20:00" }),
+            json!({ "kind": "daily", "everyHours": 0 }),
+            json!({ "kind": "daily", "everyHours": 13 }),
+            json!({ "kind": "daily", "time": "10:00", "everyHours": 2, "until": "09:00" }),
+        ] {
+            assert!(habit_schedule(Some(&bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_read_only_habit_says_so_and_keeps_to_looking() {
+        let schedule = habit_schedule(Some(&json!({ "kind": "daily" }))).unwrap();
+        let mut habit = new_habit("Look", "Look around", schedule, 0);
+        assert!(!habit_run_brief(&habit, 0).contains("only looks"));
+        habit.read_only = true;
+        assert!(habit_run_brief(&habit, 0).contains("This habit only looks"));
+        let text = serialize_habits(std::slice::from_ref(&habit));
+        assert!(text.contains("\"readOnly\": true"));
+        let read = parse_habits(&text);
+        assert!(read[0].read_only && read[0].extra.is_empty());
+        for allowed in ["sessions.read", "memory.add", "chat.card"] {
+            assert!(read_only_allows(allowed), "{allowed}");
+        }
+        for refused in [
+            "sessions.start",
+            "sessions.send",
+            "worktrees.create",
+            "notes.write",
+        ] {
+            assert!(!read_only_allows(refused), "{refused}");
         }
     }
 

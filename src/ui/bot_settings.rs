@@ -410,6 +410,12 @@ impl BenCodeApp {
             .flex_col()
             .gap_7()
             .pt_7()
+            .children(
+                self.bots
+                    .creating
+                    .is_some()
+                    .then(|| self.render_bot_template_group(cx)),
+            )
             .when(!model_rows.is_empty(), |el| {
                 el.child(SettingsGroup::new("Model").rows(model_rows))
             })
@@ -457,6 +463,45 @@ impl BenCodeApp {
                     .child(err)
             }));
         crate::ui::scrollbar::Scrolled::new("bot-settings-general-scrollbar", page)
+            .into_any_element()
+    }
+
+    /// A new Bot's starting point (BenCode's own, `bots/templates.rs`): a
+    /// template's soul and suggested habits, the habits added paused.
+    fn render_bot_template_group(&self, cx: &Context<Self>) -> AnyElement {
+        use crate::bots::templates::{TEMPLATES, template};
+        let picked = self.bots.template.and_then(template);
+        let choices = std::iter::once(Choice::new("", "Blank")).chain(
+            TEMPLATES
+                .iter()
+                .map(|t| Choice::new(t.id, t.name).note(t.line)),
+        );
+        let line = picked.map_or_else(
+            || "Starts with an empty soul and no habits.".to_string(),
+            |t| {
+                let habits: Vec<&str> = t.habits.iter().map(|h| h.name).collect();
+                format!("{} Habits, paused: {}.", t.line, habits.join(", "))
+            },
+        );
+        let weak = cx.entity().downgrade();
+        let picker = Select::new("bot-settings-template", choices)
+            .label("Template")
+            .size(ControlSize::Sm)
+            .selected(picked.map_or("", |t| t.id))
+            .on_change(move |value, _, cx| {
+                let value = value.to_string();
+                if let Err(err) = weak.update(cx, |this, cx| this.pick_bot_template(&value, cx)) {
+                    log::debug!("bot template after app drop: {err:#}");
+                }
+            });
+        SettingsGroup::new("Start from")
+            .rows(vec![
+                SettingsRow::new("Template")
+                    .description(line)
+                    .control_width(CONTROL_WIDTH)
+                    .control(picker)
+                    .into_any_element(),
+            ])
             .into_any_element()
     }
 

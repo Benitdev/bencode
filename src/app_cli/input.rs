@@ -93,10 +93,20 @@ pub const FIELDS: &[(&str, &[&str])] = &[
     ("memory.replace", &["find", "fact", "topic", "until"]),
     ("memory.remove", &["find", "topic"]),
     ("habits.list", &[]),
-    ("habits.add", &["name", "instructions", "schedule", "trigger"]),
+    (
+        "habits.add",
+        &["name", "instructions", "schedule", "trigger"],
+    ),
     (
         "habits.update",
-        &["id", "name", "instructions", "schedule", "trigger", "enabled"],
+        &[
+            "id",
+            "name",
+            "instructions",
+            "schedule",
+            "trigger",
+            "enabled",
+        ],
     ),
     ("habits.run", &["id"]),
     ("habits.remove", &["id"]),

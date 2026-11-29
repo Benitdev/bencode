@@ -22,6 +22,7 @@ bencode/
 │   ├── icons/                extra Hugeicons SVGs bencode-ui does not ship (ui/icons.rs)
 │   ├── file-icons/           Material Icon Theme SVGs and lookup tables (ui/file_tree/icons.rs)
 │   └── providers/            harness brand icons (ui/provider_icon.rs)
+├── docs/design/              designs not built yet (bot rooms, mobile companion)
 ├── docs/migration/           what is left open from the MonoCode port, migration notes
 ├── docs/releasing.md         cutting a release; signing and notarization
 ├── docs/remote-access.md     machines: connecting, what runs where, the loopback SSH test
@@ -73,9 +74,9 @@ bencode/
     ├── notifications.rs      macOS notifications (UNUserNotificationCenter): permission, banners, clicks
     ├── sounds/               the cues (cuelume 0.2.2's recipes, rendered once and played with NSSound)
     ├── monocode_import/      the one-time copy of a MonoCode install's data
-    ├── app_cli/              `bencode app`: the CLI a Bot's agent runs, its socket server, the `artifacts.*` actions, `report.*`'s waits (`report.rs`)
+    ├── app_cli/              `bencode app`: the CLI a Bot's agent runs, its socket server, the `artifacts.*` actions, `chat.card` choices (`cards.rs`), `report.*`'s waits (`report.rs`)
     ├── races.rs              races: one prompt run by several entrants, their diffstats, the report and Keep's checks (pure; `git/race.rs` runs git)
-    ├── bots.rs, bots/        Bots (MonoCode's Monos): the roster's model, the context its turns carry; its files (`SOUL.md`, `MEMORY.md`, hash-checked saves), memory edits, habits and their event triggers (`triggers.rs`, polls in `triggers/github.rs` and `triggers/backlog.rs`), its board (`board.json`, decision gates), what its sessions report back and what each side is told (`coordination.rs`), its figure (`figure.rs`: body, eyes, gear and mood on a 12×12 grid) and its digest (`digest.rs`)
+    ├── bots.rs, bots/        Bots (MonoCode's Monos): the roster's model, the context its turns carry; its files (`SOUL.md`, `MEMORY.md`, hash-checked saves), memory edits, habits and their event triggers (`triggers.rs`, polls in `triggers/github.rs` and `triggers/backlog.rs`), its board (`board.json`, decision gates), what its sessions report back and what each side is told (`coordination.rs`), its figure (`figure.rs`: body, eyes, gear and mood on a 12×12 grid) and its digest (`digest.rs`); the habit presets and new-Bot templates (`templates.rs`)
     ├── external_editor.rs    finding and launching VS Code, Cursor, Zed, …
     └── workspace.rs          the file index for Go to File: core's, here or on the project's machine
 ```
@@ -123,6 +124,7 @@ bencode/
 | `bot_board_start.rs` | Board tasks BenCode starts for a Bot: the Board tab's Start, and `autoStart` once a task's dependencies are done (never past an open gate), telling the Bot |
 | `bot_background.rs`, `bot_menu_bar.rs` | A Bot's own chat background (saved copy, drawn under the Haze); the menu bar icon kept to the roster and its picks |
 | `bot_files.rs`, `bot_overview.rs`, `bot_changes.rs` | A Bot's files on the app (soul field saved on blur with its conflict check, name field, memory facts added / reworded / forgotten, Reset Bot); its Overview (tab, width, the turn on Activity, documents, habits); the Changes tab's per-project status, stage, commit and push |
+| `bot_cards.rs`, `bot_templates.rs` | `chat.card` choices put on the turn that offered them (a habit's held for its post) and a clicked choice sent as the user's reply; a new Bot's template picked in its settings, its soul in the Soul field and its habits added paused on Create |
 | `bot_ask.rs`, `bot_digest.rs`, `summon.rs` | BenCode's own for Bots: Ask Bot About This Thread (the bot that works on the thread's project, opened with the thread as a card in its composer); the digest of its projects' threads waiting on the user or finished unseen, and what the user set aside; the summon shortcut, registered from Settings › Bots, opening or hiding the floating chat |
 | `alerts.rs` | Sounds and notifications: the Settings switches, the macOS permission, the project's mutes, what a banner says, a click opening its thread or reminder |
 | `harness_updates.rs` | The launch check for CLIs behind their latest release; Update / Update all through each CLI's own updater, then its models reloaded |

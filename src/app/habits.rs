@@ -47,6 +47,8 @@ pub struct HabitRunState {
     pub launches: Vec<Value>,
     /// The event it answers, for a habit on events.
     event: Option<TriggerEvent>,
+    /// Replies it offers with `chat.card`, shown under its post.
+    pub choices: Vec<String>,
 }
 
 /// A habit waiting its turn: the Bot, the habit, and the event that
@@ -119,6 +121,14 @@ impl BenCodeApp {
     /// MonoCode `isHabitRun`.
     pub fn is_habit_run(&self, session_id: &str) -> bool {
         self.habits.runs.contains_key(session_id)
+    }
+
+    /// Whether a run is of a habit that only looks (`Habit::read_only`).
+    pub(crate) fn habit_run_read_only(&self, session_id: &str) -> bool {
+        self.habits
+            .runs
+            .get(session_id)
+            .is_some_and(|run| run.habit.read_only)
     }
 
     /// MonoCode `habitRunMono`: the Bot a run works for.
@@ -387,6 +397,7 @@ impl BenCodeApp {
                 failure: None,
                 launches: Vec::new(),
                 event: event.clone(),
+                choices: Vec::new(),
             },
         );
         self.habits.running.insert(habit.id.clone(), now);
@@ -572,6 +583,9 @@ impl BenCodeApp {
         {
             block.extra.insert("artifactCards".into(), value);
         }
+        if !run.choices.is_empty() {
+            crate::app_cli::cards::set_choices(&mut block, &run.choices);
+        }
         if !launches.is_empty() {
             block.extra.insert(
                 "monoSpawnedSessions".into(),
@@ -583,6 +597,8 @@ impl BenCodeApp {
         let id = run.bot_session.clone();
         self.persist_session(&id);
         self.note_bot_reply(&id, cx);
+        // The run is gone; its news is the Bot's chat's unseen outcome.
+        self.record_agent_outcome(&id, crate::harness::DoneStatus::Completed);
         self.announce_turn_finished(&id, cx);
         cx.notify();
     }

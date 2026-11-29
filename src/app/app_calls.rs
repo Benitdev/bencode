@@ -3,7 +3,7 @@
 //! Bot's turn carries, and every call, checked for who sent it and then
 //! handed to its domain: `artifacts.rs`, `app_cli/memory.rs` (soul and
 //! memory), `app_cli/notes.rs`, `habits.rs`, `bot_board.rs` and
-//! `bot_sessions/` (sessions, worktrees, folders); chat cards here.
+//! `bot_sessions/` (sessions, worktrees, folders) and `bot_cards.rs`.
 //!
 //! A token belongs to one conversation and works only while a turn of it
 //! runs (MonoCode `APP_TURN_INACTIVE`): a Bot's own chat, a run of one
@@ -83,8 +83,20 @@ impl BenCodeApp {
     /// What a turn of `session_id` carries for `bencode app`: a Bot's own
     /// conversation or a habit's run (MonoCode: "App access is always
     /// enabled in this thread"), on this computer.
+    ///
+    /// Never for a turn on a machine: `bencode app` reaches a Unix socket
+    /// here, and the host's SSH stdio carries no forward for it (a frame
+    /// change, `PROTOCOL_VERSION`); the token would also sit in an
+    /// environment other users of that machine may read. A Bot's chat and
+    /// its habits' runs work from this computer's home folder, so they keep
+    /// it, and their context names the projects on a machine as out of their
+    /// tools' reach (`bots::projects_brief`).
     pub(crate) fn app_access_for(&mut self, session_id: &str, cwd: &str) -> Option<AppAccess> {
-        if !self.has_app_access(session_id) || crate::remote::is_remote(cwd) {
+        if !self.has_app_access(session_id) {
+            return None;
+        }
+        if crate::remote::is_remote(cwd) {
+            log::warn!("a bot's turn on a machine runs without bencode app");
             return None;
         }
         let socket = self
@@ -157,6 +169,15 @@ impl BenCodeApp {
             return;
         }
         let action = call.request.action.clone();
+        // A worker is never a habit's run: `running` is the caller's run.
+        if self.habit_run_read_only(&running) && !crate::bots::habits::read_only_allows(&action) {
+            call.fail(
+                "This habit only looks: it cannot change anything. Suggest the work in your \
+                 report, or with chat.card choices, instead.",
+                true,
+            );
+            return;
+        }
         let input = match call.request.input.as_object() {
             Some(input) => input.clone(),
             None => {
@@ -353,19 +374,4 @@ fn models_listing(
         })
         .collect();
     json!({ "runtimeModes": modes, "harnesses": harnesses })
-}
-
-impl BenCodeApp {
-    /// MonoCode `chat.card`: its app never hands the CLI a way to post one
-    /// (`AgentAppHost.postCard` is not given), so the call is refused as
-    /// MonoCode refuses it.
-    pub(crate) fn chat_card_call(
-        &mut self,
-        _caller: Caller,
-        _input: Map<String, Value>,
-        call: AppCall,
-        _cx: &mut Context<Self>,
-    ) {
-        call.fail("Only a bot can put cards in its chat", true);
-    }
 }

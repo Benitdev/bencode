@@ -272,7 +272,7 @@ impl BenCodeApp {
         let selected = self.selected_session_id.as_deref() == Some(agent.id.as_str());
         let live = !agent.needs_approval && !agent.done();
         let activity = self.live_agent_activity(agent);
-        let project = self.rail_project_label(&agent.cwd);
+        let project = self.live_agent_place(agent);
         let tip = [
             Some(agent.title.as_str()),
             Some(project.as_str()),
@@ -314,13 +314,10 @@ impl BenCodeApp {
             })
             .tooltip(Tooltip::text(tip))
             .on_click(cx.listener(move |this, _, _, cx| this.select_live_agent(&id, cx)))
-            .child(figure_icon(
-                self.project_figure(&agent.cwd),
-                self.project_color(&agent.cwd),
-                live,
-                12.0,
-                cx,
-            ))
+            .child({
+                let (figure, color) = self.live_agent_mark(agent);
+                figure_icon(figure, color, live, 12.0, cx)
+            })
             .children(dot.map(|color| {
                 div()
                     .absolute()

@@ -4,7 +4,7 @@
 //! opens the habit's page, and Run now, Pause and Remove show on hover. A
 //! page replaces the list until Back, as an artifact does.
 
-use bencode_ui::buttons::{ButtonVariant, IconButton};
+use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::forms::{Choice, Select};
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
@@ -177,15 +177,22 @@ impl BenCodeApp {
             // Blank while it loads, as MonoCode's list.
             return div().into_any_element();
         };
+        let preset = self.render_look_around_offer(list, cx);
         if list.is_empty() {
-            return empty_state(
-                OverviewTab::Habits,
-                format!(
-                    "Ask {} to put recurring work on a schedule, like a morning digest or a weekly report.",
-                    bot.display_name()
-                ),
-                fg,
-            );
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(div().flex_1().min_h_0().child(empty_state(
+                    OverviewTab::Habits,
+                    format!(
+                        "Ask {} to put recurring work on a schedule, like a morning digest or a weekly report.",
+                        bot.display_name()
+                    ),
+                    fg,
+                )))
+                .children(preset)
+                .into_any_element();
         }
         let now = crate::app::now_ms();
         let today = habits::habits_today(list, now, |id| self.habit_running_since(id));
@@ -225,6 +232,7 @@ impl BenCodeApp {
             .children(group("Up next today", upcoming))
             .children(group("Done today", done))
             .children(group(later_title, later))
+            .children(preset)
             .children(self.bots.overview.habit_error.clone().map(|error| {
                 div()
                     .px_2()
@@ -233,6 +241,58 @@ impl BenCodeApp {
                     .child(error)
             }))
             .into_any_element()
+    }
+
+    /// The Look around preset, offered until the Bot has it (BenCode's
+    /// own): what it does, when, and Add.
+    fn render_look_around_offer(&self, list: &[Habit], cx: &Context<Self>) -> Option<AnyElement> {
+        use crate::bots::templates::LOOK_AROUND;
+        if list.iter().any(|habit| habit.name == LOOK_AROUND.name)
+            || list.len() >= habits::HABITS_MAX
+        {
+            return None;
+        }
+        let fg = cx.theme().colors.fg;
+        let when = LOOK_AROUND.habit(0, true).schedule.label();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .mx_2()
+                .p_3()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(fg.opacity(STROKE))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(Text::Base.px())
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(fg)
+                                .child(LOOK_AROUND.name),
+                        )
+                        .child(
+                            div()
+                                .mt_0p5()
+                                .text_size(Text::Sm.px())
+                                .text_color(fg.ink(Ink::Muted))
+                                .child(format!(
+                                    "{when}. Reads your projects and suggests work here; changes nothing."
+                                )),
+                        ),
+                )
+                .child(
+                    Button::new("habit-add-look-around", "Add")
+                        .size(ControlSize::Sm)
+                        .variant(ButtonVariant::Outline)
+                        .on_click(cx.listener(|this, _, _, cx| this.add_look_around_habit(cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     /// MonoCode `HabitRow`: its tile (a pulse while it runs), its name and
