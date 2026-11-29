@@ -720,6 +720,21 @@ pub fn notifications() -> Option<Result<crate::work_items::attention::Found, Str
     )
 }
 
+/// For habit triggers (`bots/triggers/backlog.rs`): the space's host and
+/// the key's user id; `None` while Backlog is not connected.
+pub(crate) fn trigger_connection() -> Option<Result<(String, i64), String>> {
+    match read_config() {
+        Ok(config) => config.map(|config| Ok((config.space, config.user_id))),
+        Err(err) => Some(Err(err)),
+    }
+}
+
+/// A read of the connected space for habit triggers: `path` under
+/// `/api/v2`, whose segments the caller has checked.
+pub(crate) fn trigger_get(path: &str, query: &[(&str, String)]) -> Result<Value, String> {
+    call(&require_config()?, None, path, query, &[])
+}
+
 /// The issue's description, who opened it and its fields; the pictures
 /// it shows are saved and pointed at (`images`).
 pub fn details(key: &str) -> Result<Details, String> {

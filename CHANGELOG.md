@@ -15,6 +15,16 @@ tagging (`docs/releasing.md`).
   compilers, stack traces and agents write it (`src/app.rs:197`,
   `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
   nothing.
+- A Bot's habit can run on an event instead of the clock: a pull request
+  opening in a repository, checks failing on your open pull requests,
+  someone writing `@<bot>` or adding the label `bot:<bot>` on GitHub, an
+  issue assigned to you or `@<bot>` in a comment on Backlog. BenCode polls
+  with your `gh` sign-in and Backlog connection every 5 minutes (backing
+  off on errors and rate limits), runs each event once with its link,
+  title and text in the run's brief, and by default acts only on your own
+  events; a habit's "Asked by" list adds other logins. New habit, the
+  habit's page, `app habits.add` / `habits.update` (`"trigger"`) and
+  `chat.card`'s habit card take the new triggers.
 
 ## [0.2.5] - 2026-11-27
 

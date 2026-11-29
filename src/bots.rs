@@ -23,6 +23,7 @@ pub mod files;
 pub mod habits;
 pub mod memory;
 pub mod rotation;
+pub mod triggers;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -607,7 +608,9 @@ const APP_MEMORY_RULES: &str = "<memory_rules>\nYou have a memory that carries a
 
 /// MonoCode's `<habits_rules>`.
 const HABITS_RULES: &str = "<habits_rules>\nYou can have habits: things you do on your own on \
-    a schedule, like checking CI every weekday morning or looking over open PRs on Fridays. \
+    a schedule, like checking CI every weekday morning or looking over open PRs on Fridays, or \
+    when something happens, like a PR opening, checks failing on the user's PR, or someone \
+    asking you on GitHub or Backlog (`app --help` lists the triggers). \
     Each one runs in a separate session with full access, since nobody is watching it, and \
     messages the user in this chat only when there is something worth saying; if it needs a \
     permission anyway, it asks the user here. So only suggest habits you would trust to run \

@@ -33,7 +33,8 @@ Many agents, one person (principle 2)
 - [ ] P2 S Project colour from its name, so many projects read apart
 - [ ] P2 M Quick Composer, as "start an agent from anywhere" (the menu bar or a global key), not a copy of MonoCode's
 - [ ] P2 S Usage popover: Codex's banked resets
-- [ ] P2 M Automation event triggers: GitHub only (the Inbox's source)
+- [x] P2 M Automation event triggers, as Bots' habits on events (`bots/triggers.rs`, `app/habit_triggers.rs`): GitHub through `gh` (PR opened, my PR's checks failing, `@<bot>` or `bot:<bot>`) and Backlog (assigned to me, `@<bot>`), polled locally every 5 minutes with backoff, each event once, owner-only plus an allowlist. The Automations surface's own triggers stay open below (Batch F)
+- [ ] P2 M Habit triggers from Slack (`@<bot>` in a channel or DM) and Linear (`@<bot>` or the label `bot:<bot>`): each needs an app token or OAuth app of its own, so BenCode cannot poll with a sign-in it already has. Add one as a `triggers::Source` with its `TriggerKind`s and a poll module returning `TriggerEvent`s (as `triggers/github.rs`), its token read by that module, never argv
 
 Harness-neutral (principle 4)
 - [ ] P1 M Per-provider default model, Use by default, Show in picker (one `default_model` today)

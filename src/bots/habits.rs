@@ -5,7 +5,9 @@
 //! posted to the chat, and a run with nothing worth saying posts nothing.
 //!
 //! The file is MonoCode's: fields BenCode does not model round-trip, and
-//! every change is made over the version read (`update_habits`).
+//! every change is made over the version read (`update_habits`). A habit
+//! with a `trigger` (BenCode's own, `triggers.rs`) runs once per event it
+//! watches instead of on its schedule, which it keeps for MonoCode.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -14,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::files::{self, HABITS_FILE, SaveError};
+use super::triggers::{self, HabitTrigger, TriggerEvent};
 use crate::schedule::ScheduleKind;
 
 /// MonoCode `HABIT_RUNS_KEPT`.
@@ -97,6 +100,9 @@ pub struct HabitRun {
     pub report: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The event that started it ("title — link"), for a triggered habit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
 }
 
 /// MonoCode `Habit`.
@@ -108,6 +114,9 @@ pub struct Habit {
     /// What to do and when it is worth telling the user.
     pub instructions: String,
     pub schedule: HabitSchedule,
+    /// Runs on these events instead of the schedule (BenCode's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<HabitTrigger>,
     pub enabled: bool,
     #[serde(default)]
     pub created_at: i64,
@@ -145,7 +154,7 @@ fn number(value: &Value, key: &str) -> Option<i64> {
         .map(|n| n as i64)
 }
 
-const KNOWN: [&str; 12] = [
+const KNOWN: [&str; 13] = [
     "id",
     "name",
     "instructions",
@@ -158,6 +167,7 @@ const KNOWN: [&str; 12] = [
     "lastError",
     "runs",
     "runRequested",
+    "trigger",
 ];
 
 fn parse_runs(value: &Value) -> Vec<HabitRun> {
@@ -173,6 +183,7 @@ fn parse_runs(value: &Value) -> Vec<HabitRun> {
                         outcome,
                         report: string(run, "report"),
                         error: string(run, "error"),
+                        event: string(run, "event"),
                     })
                 })
                 .take(HABIT_RUNS_KEPT)
@@ -208,6 +219,7 @@ pub fn parse_habits(text: &str) -> Vec<Habit> {
                     time: string(schedule, "time").unwrap_or_else(|| "09:00".to_string()),
                     day_of_week: number(schedule, "dayOfWeek").unwrap_or(1).clamp(0, 6) as u8,
                 },
+                trigger: raw.get("trigger").and_then(triggers::parse_trigger),
                 enabled: raw.get("enabled").and_then(Value::as_bool) != Some(false),
                 created_at: number(raw, "createdAt").unwrap_or(0),
                 next_run_at: number(raw, "nextRunAt").unwrap_or(0),
@@ -291,6 +303,7 @@ pub fn new_habit(name: &str, instructions: &str, schedule: HabitSchedule, now: i
         instructions: instructions.to_string(),
         next_run_at: schedule.next_run_at(now),
         schedule,
+        trigger: None,
         enabled: true,
         created_at: now,
         last_run_at: None,
@@ -303,8 +316,24 @@ pub fn new_habit(name: &str, instructions: &str, schedule: HabitSchedule, now: i
     }
 }
 
+impl Habit {
+    /// Whether it runs on events, not its schedule.
+    pub fn on_events(&self) -> bool {
+        self.trigger.is_some()
+    }
+
+    /// When it runs: "Weekdays at 09:00", "When a PR opens in acme/shop".
+    pub fn when_label(&self) -> String {
+        match &self.trigger {
+            Some(trigger) => trigger.label(),
+            None => self.schedule.label(),
+        }
+    }
+}
+
 /// MonoCode `dueHabits`: habits to run now, and ones that came due too
-/// long ago (the app closed, the computer asleep) and only move on.
+/// long ago (the app closed, the computer asleep) and only move on. A
+/// habit on events is never due by the clock; only a run asked for.
 pub fn due_habits<'a>(
     habits: &'a [Habit],
     now: i64,
@@ -320,7 +349,7 @@ pub fn due_habits<'a>(
             run.push(habit);
             continue;
         }
-        if !habit.enabled || habit.next_run_at > now {
+        if !habit.enabled || habit.on_events() || habit.next_run_at > now {
             continue;
         }
         if now - habit.next_run_at <= MISSED_RUN_GRACE_MS {
@@ -339,6 +368,8 @@ pub struct RunResult {
     pub error: Option<String>,
     pub report: Option<String>,
     pub started_at: i64,
+    /// The event it answered, for a triggered habit.
+    pub event: Option<String>,
 }
 
 /// MonoCode `afterRun`: the habit after a run, or a skip (`None`), at `now`.
@@ -361,6 +392,7 @@ pub fn after_run(habit: &Habit, now: i64, result: Option<&RunResult>) -> Habit {
             .as_ref()
             .map(|report| report.chars().take(REPORT_KEPT_CHARS).collect()),
         error: result.error.clone(),
+        event: result.event.clone(),
     };
     next.last_run_at = Some(now);
     next.last_outcome = Some(result.outcome);
@@ -398,7 +430,7 @@ pub fn load_habits(dir: &Path) -> Result<Vec<Habit>, String> {
 
 /// MonoCode `habitStarting`: due and waiting for the scheduler to pick it up.
 pub fn habit_starting(habit: &Habit, now: i64) -> bool {
-    habit.run_requested || (habit.enabled && habit.next_run_at <= now)
+    habit.run_requested || (habit.enabled && !habit.on_events() && habit.next_run_at <= now)
 }
 
 /// "Oct 8, 2026, 09:00": MonoCode's `toLocaleString`.
@@ -416,7 +448,7 @@ pub fn local_time(ms: i64) -> String {
 pub fn next_habit(habits: &[Habit], now: i64) -> Option<&Habit> {
     habits
         .iter()
-        .filter(|habit| habit.enabled && habit.next_run_at >= now)
+        .filter(|habit| habit.enabled && !habit.on_events() && habit.next_run_at >= now)
         .min_by_key(|habit| habit.next_run_at)
 }
 
@@ -446,10 +478,13 @@ pub fn habit_view(habit: &Habit, running: bool) -> Value {
         "id": habit.id,
         "name": habit.name,
         "instructions": habit.instructions,
-        "schedule": habit.schedule.label(),
+        "schedule": habit.when_label(),
         "enabled": habit.enabled,
-        "nextRun": habit.enabled.then(|| local_time(habit.next_run_at)),
+        "nextRun": (habit.enabled && !habit.on_events()).then(|| local_time(habit.next_run_at)),
     });
+    if let Some(trigger) = &habit.trigger {
+        out["trigger"] = trigger.to_value();
+    }
     if running {
         out["running"] = json!(true);
     }
@@ -464,8 +499,8 @@ pub fn habit_view(habit: &Habit, running: bool) -> Value {
 }
 
 /// MonoCode `habitRunPrompt`'s `<habit_run>`: what the hidden run is asked,
-/// after the Bot's whole context.
-pub fn habit_run_brief(habit: &Habit, now: i64) -> String {
+/// after the Bot's whole context; a triggered run adds its `<event>`.
+pub fn habit_run_brief(habit: &Habit, now: i64, event: Option<&TriggerEvent>) -> String {
     let last = match habit.last_run_at {
         None => " This is its first run.".to_string(),
         Some(at) => format!(
@@ -478,9 +513,18 @@ pub fn habit_run_brief(habit: &Habit, now: i64) -> String {
             }
         ),
     };
+    let event = match (event, &habit.trigger) {
+        (Some(event), Some(trigger)) => format!("\n\n{}", triggers::event_brief(event, trigger)),
+        (None, Some(trigger)) => format!(
+            "\n\nIt runs on an event ({}); this run was started by hand, with no event, so \
+             look for anything waiting there.",
+            trigger.label()
+        ),
+        _ => String::new(),
+    };
     format!(
         "<habit_run>\nYou are running one of your habits on your own; the user did not just \
-         message you, and they will not see this run. It is {}.{last}\n\nHabit: {}\n{}\n\nDo the \
+         message you, and they will not see this run. It is {}.{last}\n\nHabit: {}\n{}{event}\n\nDo the \
          work now with your tools and the app CLI. Then reply with exactly the message you would \
          send the user in your chat: short, in your own voice, only what they would want to \
          know, with no preamble about running a habit. If there is nothing worth telling them, \
@@ -574,7 +618,11 @@ pub fn habits_today<'a>(
             });
             continue;
         }
-        if habit.enabled && habit.next_run_at > now && same_day(habit.next_run_at, now) {
+        if habit.enabled
+            && !habit.on_events()
+            && habit.next_run_at > now
+            && same_day(habit.next_run_at, now)
+        {
             items.push(HabitToday {
                 habit,
                 state: TodayState::Upcoming,
@@ -642,6 +690,7 @@ mod tests {
                 time: "09:00".into(),
                 day_of_week: 0,
             },
+            trigger: None,
             enabled,
             created_at: 0,
             next_run_at: at,
@@ -687,6 +736,38 @@ mod tests {
         assert_eq!(saved[0]["futureField"], json!({ "a": 1 }));
         assert_eq!(saved[0]["schedule"]["scheduleKind"], "weekdays");
         assert!(saved[0].get("runRequested").is_none());
+    }
+
+    #[test]
+    fn a_habit_on_events_keeps_its_schedule_and_is_never_due_by_the_clock() {
+        let file = r#"[
+            {"id":"t","name":"Triage","instructions":"Triage","schedule":{"scheduleKind":"daily","time":"09:00"},
+             "trigger":{"kind":"github.mention","repo":"acme/shop","allow":["alice"]},"enabled":true,"nextRunAt":10},
+            {"id":"n","name":"Newer","instructions":"x","schedule":{"scheduleKind":"daily","time":"09:00"},
+             "trigger":{"kind":"slack.mention","channel":"C1"},"enabled":true,"nextRunAt":10}
+        ]"#;
+        let habits = parse_habits(file);
+        assert_eq!(habits.len(), 2);
+        assert_eq!(habits[0].when_label(), "When asked on GitHub in acme/shop");
+        assert!(habits.iter().all(Habit::on_events));
+        let now = 20;
+        assert!(due_habits(&habits, now, &HashSet::new()).0.is_empty());
+        assert!(!habit_starting(&habits[0], now));
+        assert_eq!(next_habit(&habits, 0), None);
+        assert_eq!(habit_view(&habits[0], false)["nextRun"], Value::Null);
+        assert_eq!(
+            habit_view(&habits[0], false)["trigger"]["repo"],
+            "acme/shop"
+        );
+        let saved: Value = serde_json::from_str(&serialize_habits(&habits)).unwrap();
+        assert_eq!(saved[0]["trigger"]["allow"], json!(["alice"]));
+        assert_eq!(
+            saved[1]["trigger"],
+            json!({ "kind": "slack.mention", "channel": "C1" })
+        );
+        assert_eq!(saved[0]["schedule"]["scheduleKind"], "daily");
+        // A file from before triggers reads as it always did.
+        assert!(parse_habits(FILE).iter().all(|habit| !habit.on_events()));
     }
 
     #[test]
@@ -738,6 +819,7 @@ mod tests {
                 error: Some("boom".into()),
                 report: None,
                 started_at: now - 500,
+                event: None,
             }),
         );
         assert_eq!(after.last_outcome, Some(HabitOutcome::Failed));
