@@ -50,6 +50,22 @@ pub const FIELDS: &[(&str, &[&str])] = &[
         ],
     ),
     ("sessions.answer", &["sessionId", "askId", "answer"]),
+    (
+        "sessions.race",
+        &[
+            "prompt",
+            "entrants",
+            "worktreeBase",
+            "runtimeMode",
+            "project",
+            "notifyOnComplete",
+            "silenceMinutes",
+        ],
+    ),
+    (
+        "sessions.keep",
+        &["raceId", "sessionId", "removeOthers", "project"],
+    ),
     ("worktrees.list", &["project"]),
     (
         "worktrees.create",

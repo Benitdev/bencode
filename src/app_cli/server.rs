@@ -36,8 +36,10 @@ pub struct AppCall {
 }
 
 impl AppCall {
-    /// A call BenCode makes on a Bot's behalf (a board task it starts):
-    /// the answer comes back on the receiver instead of a socket.
+    /// A call BenCode makes itself on a Bot's behalf, one step of another
+    /// (a board task it starts, each entrant of a race as
+    /// `sessions.start`): the answer comes back on the receiver instead of
+    /// a socket.
     pub fn internal(action: &str, request_id: String) -> (Self, std::sync::mpsc::Receiver<Value>) {
         let (reply, answer) = std::sync::mpsc::channel();
         let request = Request {

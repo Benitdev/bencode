@@ -51,6 +51,8 @@ pub enum PaneTab {
     /// A dock terminal moved out to a tab (`ui/terminal_pane/moved.rs`),
     /// by its id; its project's dock still holds it.
     Terminal { id: u64 },
+    /// A race's entrants side by side (`ui/race_view.rs`), by its id.
+    Race { id: String },
 }
 
 /// How an Inbox key names its item before the item is known: `PROJ-12`,
@@ -88,6 +90,7 @@ impl PaneTab {
             Self::Browser { id } => format!("browser:{id}"),
             Self::WorkItem { key } => format!("work-item:{key}"),
             Self::Terminal { id } => format!("terminal:{id}"),
+            Self::Race { id } => format!("race:{id}"),
         }
     }
 
@@ -109,6 +112,7 @@ impl PaneTab {
                 | Self::FileHistory { .. }
                 | Self::WorkItem { .. }
                 | Self::Terminal { .. }
+                | Self::Race { .. }
         )
     }
 
@@ -119,7 +123,8 @@ impl PaneTab {
             | Self::Image { .. }
             | Self::Browser { .. }
             | Self::WorkItem { .. }
-            | Self::Terminal { .. } => None,
+            | Self::Terminal { .. }
+            | Self::Race { .. } => None,
             Self::Review { cwd, .. }
             | Self::Changes { cwd, .. }
             | Self::SessionChanges { cwd, .. }
@@ -172,6 +177,8 @@ impl PaneTab {
             Self::WorkItem { key } => (work_item_name(key), key.clone()),
             // The job or the folder replaces it (`render_pane_tabs`).
             Self::Terminal { .. } => ("Terminal".into(), "Terminal".into()),
+            // The race's prompt replaces it (`render_pane_tabs`).
+            Self::Race { .. } => ("Race".into(), "Race".into()),
         }
     }
 }

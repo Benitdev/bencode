@@ -297,6 +297,7 @@ impl BenCodeApp {
             Some(tab @ PaneTab::FileHistory { .. }) => self.render_file_history(tab, cx),
             Some(PaneTab::Image { path }) => self.render_image_tab(path, cx),
             Some(PaneTab::WorkItem { key }) => self.render_work_item_tab(key, cx),
+            Some(PaneTab::Race { id }) => self.render_race_tab(id, cx),
             _ => self.render_editor_file(cx).into_any_element(),
         };
         glass
@@ -316,6 +317,7 @@ impl BenCodeApp {
                     .child(body),
             )
             .children(self.render_editor_close_confirm(cx))
+            .children(self.render_race_keep_confirm(cx))
             .children(self.render_pane_tab_menu(cx))
     }
 
@@ -344,6 +346,12 @@ impl BenCodeApp {
                 PaneTab::FileHistory { .. } => (IconName::History, false),
                 PaneTab::Browser { .. } => (IconName::Globe, false),
                 PaneTab::Terminal { .. } => (IconName::Terminal, false),
+                PaneTab::Race { id } => {
+                    if let Some(race) = self.races.book.get(id) {
+                        label = format!("Race: {}", race.headline());
+                    }
+                    (IconName::Columns2, false)
+                }
                 PaneTab::Review { .. }
                 | PaneTab::Changes { .. }
                 | PaneTab::SessionChanges { .. } => (IconName::GitBranch, false),
