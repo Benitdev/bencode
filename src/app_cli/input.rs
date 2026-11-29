@@ -48,6 +48,21 @@ pub const FIELDS: &[(&str, &[&str])] = &[
             "notifyOnComplete",
         ],
     ),
+    (
+        "sessions.race",
+        &[
+            "prompt",
+            "entrants",
+            "worktreeBase",
+            "runtimeMode",
+            "project",
+            "notifyOnComplete",
+        ],
+    ),
+    (
+        "sessions.keep",
+        &["raceId", "sessionId", "removeOthers", "project"],
+    ),
     ("worktrees.list", &["project"]),
     (
         "worktrees.create",

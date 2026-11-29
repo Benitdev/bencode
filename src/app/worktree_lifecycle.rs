@@ -151,7 +151,7 @@ pub fn detach_session(session: &mut SessionRow, path: &str, project_cwd: &str) {
 }
 
 /// Puts back what `detach_session` changed.
-fn restore_session(session: &mut SessionRow, before: &SessionRow) {
+pub(crate) fn restore_session(session: &mut SessionRow, before: &SessionRow) {
     session.cwd = before.cwd.clone();
     session.worktree_cwd = before.worktree_cwd.clone();
     session.worktree_removed = before.worktree_removed;
@@ -426,7 +426,7 @@ impl BenCodeApp {
 
     /// MonoCode `assertWorktreeFilesClosed`: a file tab or a terminal still
     /// open inside the worktree.
-    fn worktree_in_use(&self, path: &str, cx: &gpui::App) -> bool {
+    pub(crate) fn worktree_in_use(&self, path: &str, cx: &gpui::App) -> bool {
         let workspace = self.workspace_path();
         let files = self
             .file_pane
@@ -448,9 +448,10 @@ impl BenCodeApp {
                 | PaneTab::Commit { cwd, .. }
                 | PaneTab::FileHistory { cwd, .. } => is_path_in_project(cwd, path),
                 // A terminal is in its dock's tabs, which `any_in` reads.
-                PaneTab::Browser { .. } | PaneTab::WorkItem { .. } | PaneTab::Terminal { .. } => {
-                    false
-                }
+                PaneTab::Browser { .. }
+                | PaneTab::WorkItem { .. }
+                | PaneTab::Terminal { .. }
+                | PaneTab::Race { .. } => false,
             });
         files || self.terminals(cx).any_in(path)
     }

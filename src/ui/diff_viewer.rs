@@ -507,7 +507,8 @@ fn entries_for(tab: &PaneTab, store: &CheckpointStore) -> Result<(String, Vec<En
         | PaneTab::Browser { .. }
         | PaneTab::FileHistory { .. }
         | PaneTab::WorkItem { .. }
-        | PaneTab::Terminal { .. } => Ok((String::new(), Vec::new())),
+        | PaneTab::Terminal { .. }
+        | PaneTab::Race { .. } => Ok((String::new(), Vec::new())),
         PaneTab::Review {
             cwd,
             path,

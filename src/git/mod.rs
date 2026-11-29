@@ -8,6 +8,7 @@ pub mod blame;
 mod branches;
 mod diffs;
 pub mod graph;
+pub mod race;
 mod rows;
 pub mod session_git;
 mod status_pass;

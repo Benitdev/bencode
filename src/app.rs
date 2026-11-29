@@ -58,6 +58,7 @@ mod projects;
 pub mod release_notes;
 pub mod reminders;
 pub mod remote;
+pub mod races;
 pub mod remote_runs;
 mod session_flags;
 pub mod session_folders;
@@ -204,6 +205,8 @@ pub struct BenCodeApp {
     pub habits: habits::HabitsState,
     /// Sessions Bots watch, until their results go back to them.
     pub bot_sessions: bot_sessions::BotSessionsState,
+    /// Races: one prompt run by several agents, each in its own worktree.
+    pub races: races::RaceState,
     /// Bots' own chat backgrounds, as drawn.
     pub bot_backgrounds: bot_background::BotBackgrounds,
     /// The Bots icon in the macOS menu bar.
@@ -1446,6 +1449,7 @@ impl BenCodeApp {
             app_access,
             habits: Default::default(),
             bot_sessions: Default::default(),
+            races: Default::default(),
             bot_backgrounds: Default::default(),
             bot_menu_bar: Default::default(),
             summon: Default::default(),
@@ -1675,6 +1679,7 @@ impl BenCodeApp {
         app.load_interrupted_turns(cx);
         // After it: the lock it claims says whether this BenCode follows them.
         app.follow_remote_runs(cx);
+        app.load_races(cx);
         app.start_git_poll(cx);
         app.start_auto_fetch(cx);
         app.start_project_stats_poll(cx);

@@ -60,7 +60,7 @@ New work, not in MonoCode. Each one is a design first.
 - [x] P1 M A bot's digest: its projects' threads waiting on the user (Allow / Deny in place, Answer) or finished unseen, over its composer in both windows, set aside with × until something new (`bots/digest.rs`, `app/bot_digest.rs`, `ui/bot_digest.rs`)
 - [ ] P0 L Mission Control: every running agent across projects in one grid, its live tail, status, Stop, and approvals
 - [ ] P0 M Permission inbox: one queue of pending approvals across threads, answered by keys; per-project rules ("always allow `cargo test`")
-- [ ] P1 L Race / Compare: one prompt to two or three harnesses or models, each in its own worktree; the diffs side by side; keep one
+- [x] P1 L Race / Compare: one prompt to two to four harnesses or models, each in its own worktree from one commit (`sessions.race`); one report to the Bot with every branch's diffstat; the entrants side by side in a race tab (state, files, Open, Review) and Keep, a safe merge into the base branch, optionally removing the other worktrees (`sessions.keep` for the Bot) (`races.rs`, `git/race.rs`, `app/races.rs`, `ui/race_view.rs`). Open: starting a race from the composer (an entrant picker), a command and a thread chip to open a thread's race, the race card in the floating Bot chat, each entrant's diff inline in its column
 - [ ] P1 M Review feedback: comments on diff lines sent back to the agent as its next prompt
 - [ ] P2 L Checkpoint timeline: scrub a thread's file state tool call by tool call, restore to any point
 - [ ] P2 M Account routing: a per-provider order of accounts (and a fallback harness) for usage limits, the footer's forecast of the next limit

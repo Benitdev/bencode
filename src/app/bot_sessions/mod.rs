@@ -272,6 +272,9 @@ impl BenCodeApp {
             "sessions.start" => {
                 return self.start_session(caller, input, call, cx);
             }
+            "sessions.race" | "sessions.keep" => {
+                return self.race_call(caller, action, input, call, cx);
+            }
             "worktrees.list" => {
                 let cwd = match self.require_project(&caller, &input) {
                     Ok(cwd) => cwd,

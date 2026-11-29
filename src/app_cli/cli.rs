@@ -86,6 +86,26 @@ Actions:
                   stop, archive and delete cannot target the calling session,
                   bot chats, habit runs or orchestration workers. Sessions
                   must belong to the chosen project.
+  sessions.race {"prompt":"...","entrants":[{"harness":"claude"},
+                 {"harness":"codex","model":"codex:...","effort":"high"}],
+                 "worktreeBase":"main"}
+                  Race the same prompt on 2 to 4 entrants (harness, optional
+                  model and effort, as in sessions.start). Each runs in a new
+                  worktree and branch made from the same commit of
+                  worktreeBase (HEAD when omitted). Returns raceId and each
+                  entrant's sessionId, branch and worktree. Their results
+                  come back as one report once all have stopped, with each
+                  branch's diffstat. runtimeMode and notifyOnComplete work
+                  as in sessions.start. Reuse --request-id on retries.
+  sessions.keep {"raceId":"...","sessionId":"...","removeOthers":false}
+                  Bot only, and only after the user chose this entrant. Its
+                  uncommitted work is committed on its branch, which is
+                  then merged into the race's base branch (fast-forward
+                  when possible). Refused, with nothing changed, when the
+                  project is not on that branch, has uncommitted changes,
+                  or the merge conflicts. removeOthers:true also removes
+                  the other entrants' worktrees (stopping their agents);
+                  their threads and branches are kept.
   worktrees.list {}  Working copies in this project, with paths and branches.
   worktrees.create {"branch":"feature/name","base":"HEAD","existing":false}
                   Create a worktree on a named new branch from base (a branch

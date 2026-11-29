@@ -36,6 +36,13 @@ pub struct AppCall {
 }
 
 impl AppCall {
+    /// A call the app makes itself, one step of another (a race starts
+    /// each entrant as `sessions.start`): its answer comes back here.
+    pub fn inner(request: Request) -> (Self, std::sync::mpsc::Receiver<Value>) {
+        let (reply, answer) = std::sync::mpsc::channel();
+        (Self { request, reply }, answer)
+    }
+
     /// `{"ok":true,"result":…}`.
     pub fn answer(self, result: Value) {
         self.send(json!({ "ok": true, "result": result }));

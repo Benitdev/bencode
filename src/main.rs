@@ -21,6 +21,7 @@ mod monocode_import;
 mod notifications;
 mod project_search;
 mod pty_host;
+mod races;
 mod rate_limits;
 mod remote;
 mod schedule;

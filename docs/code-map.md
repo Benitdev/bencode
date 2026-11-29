@@ -74,6 +74,7 @@ bencode/
     ├── sounds/               the cues (cuelume 0.2.2's recipes, rendered once and played with NSSound)
     ├── monocode_import/      the one-time copy of a MonoCode install's data
     ├── app_cli/              `bencode app`: the CLI a Bot's agent runs, its socket server, the `artifacts.*` actions
+    ├── races.rs              races: one prompt run by several entrants, their diffstats, the report and Keep's checks (pure; `git/race.rs` runs git)
     ├── bots.rs, bots/        Bots (MonoCode's Monos): the roster's model, the context its turns carry; its files (`SOUL.md`, `MEMORY.md`, hash-checked saves), memory edits, habits, its board (`board.json`), its figure (`figure.rs`: body, eyes, gear and mood on a 12×12 grid) and its digest (`digest.rs`)
     ├── external_editor.rs    finding and launching VS Code, Cursor, Zed, …
     └── workspace.rs          the file index for Go to File: core's, here or on the project's machine
@@ -117,6 +118,7 @@ bencode/
 | `reminders.rs`, `model_catalog.rs` | Session reminders; live model catalogs |
 | `bots.rs` | Bots: create / open / delete / reset, the one in view (over the tabs), the Overview and settings dialog toggles, ⌘I and the Bot reopened at launch, its projects, the standing context a turn carries (soul and memory, each only when its session lacks that version) and its record, the account switch on a usage limit, the idle figures the clock wakes for |
 | `app_calls.rs`, `habits.rs`, `bot_sessions/` | `bencode app`'s calls: the socket's requests checked against the turn's token and dispatched; a Bot's habits run on schedule and on Run now, their posts in its chat; the sessions it starts, their worktrees and folders, and the report when one settles |
+| `races.rs`, `races/keep.rs` | Races: `sessions.race` starting each entrant through `sessions.start` in its own worktree, their diffstats (the Bot's report waits for them), `races.json`; Keep merging an entrant into the base branch and removing the other worktrees through the removal journal |
 | `bot_board.rs` | A Bot's board: `board.*` from its chat, `board.start` launching a task's session through `sessions.start` and linking the two, the Board tab's Mark done / Reopen / Remove |
 | `bot_background.rs`, `bot_menu_bar.rs` | A Bot's own chat background (saved copy, drawn under the Haze); the menu bar icon kept to the roster and its picks |
 | `bot_files.rs`, `bot_overview.rs`, `bot_changes.rs` | A Bot's files on the app (soul field saved on blur with its conflict check, name field, memory facts added / reworded / forgotten, Reset Bot); its Overview (tab, width, the turn on Activity, documents, habits); the Changes tab's per-project status, stage, commit and push |
@@ -161,6 +163,7 @@ bencode/
 | `figure.rs`, `bot_digest.rs` | A bot's figure on screen: one canvas, a quad per run, a busy mark while it moves (`Look`: its mood and motion); the digest card over a bot's composer in either window |
 | `file_pane.rs` | The pane beside the chat and its tab strip |
 | `browser_pane.rs` | A browser tab: toolbar, address bar, the page's box |
+| `race_view.rs` | A race's tab: the entrants side by side, Keep and its confirmation; the race card under a Bot's launches |
 | `bots.rs`, `bot_settings.rs`, `bot_overview/`, `rail/bots.rs`, `bot_float/`, `bot_background.rs`, `launched_session.rs` | A Bot in the main area (chat, greeting, its confirmations); its settings dialog (General, Soul, Memory); its Overview beside the chat (Board, Documents, Habits, Changes, Activity); the rail's Bots section; the floating chat, a window and view of its own (`BotFloat`); its Background image dialog; the card of a session it started |
 | `editor_pane/` | Code editor: open files, saves, disk sync; a markdown file's Preview / Source (`preview.rs`); the toolbar's line blame and its card (`blame.rs`) |
 | `image_view.rs` | A picture's file pane tab (fitted, its size; a click opens the lightbox), and what diffs share to show a changed picture |

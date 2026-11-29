@@ -15,6 +15,14 @@ tagging (`docs/releasing.md`).
   compilers, stack traces and agents write it (`src/app.rs:197`,
   `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
   nothing.
+- Races: a Bot can run one prompt on two to four harnesses or models at
+  once (`bencode app sessions.race`), each in its own worktree and branch
+  from the same commit, and hears back once, when all have stopped, with
+  each branch's diffstat. The race's tab shows the entrants side by side
+  (state, branch, changed files, Open, Review) and keeps one: its branch is
+  merged into the base branch only when that branch is checked out with no
+  uncommitted changes, after a confirmation, optionally removing the other
+  worktrees. The Bot keeps one with `sessions.keep` once the user chose.
 
 ## [0.2.5] - 2026-11-27
 

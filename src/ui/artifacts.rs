@@ -189,6 +189,7 @@ impl BenCodeApp {
             .map(|at| crate::app_cli::artifacts::block_cards(&session.blocks[at]))
             .unwrap_or_default();
         let launches = turn.launches(&session.blocks);
+        let races = self.race_cards(&launches, cx);
         div()
             .flex()
             .flex_col()
@@ -218,6 +219,7 @@ impl BenCodeApp {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.show_bot_launch(&id, cx)))
             }))
+            .children(races)
             .into_any_element()
     }
 

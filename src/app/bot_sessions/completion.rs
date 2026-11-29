@@ -290,6 +290,8 @@ impl BenCodeApp {
         for (bi, wi, result) in frozen {
             self.bot_sessions.batches[bi].watched[wi].result = Some(result);
         }
+        // A race's entrant: its diffstat is counted before its report goes.
+        self.race_entrant_settled(session_id, cx);
         if self.is_bot_session(session_id) {
             for batch in &mut self.bot_sessions.batches {
                 if batch.bot_session == session_id {
@@ -306,13 +308,18 @@ impl BenCodeApp {
     }
 
     /// MonoCode `release`: a closed group whose sessions all stopped goes
-    /// to its Bot as one turn, now if it is idle, else after its turn.
-    fn release_completions(&mut self, cx: &mut Context<Self>) {
+    /// to its Bot as one turn, now if it is idle, else after its turn. A
+    /// race's entrants wait for their diffstats, which the report carries.
+    pub(crate) fn release_completions(&mut self, cx: &mut Context<Self>) {
         let mut ready = Vec::new();
         let mut index = 0;
         while index < self.bot_sessions.batches.len() {
             let batch = &self.bot_sessions.batches[index];
-            let done = batch.closed && batch.watched.iter().all(|w| w.result.is_some());
+            let done = batch.closed
+                && batch
+                    .watched
+                    .iter()
+                    .all(|w| w.result.is_some() && self.race_report_ready(&w.session));
             if done {
                 let batch = self.bot_sessions.batches.remove(index);
                 if !batch.watched.is_empty() {
@@ -336,7 +343,11 @@ impl BenCodeApp {
                     crate::app::ids::unique_id("batch")
                 )
             };
-            let (text, meta) = completion_message(&results);
+            let (mut text, meta) = completion_message(&results);
+            let sessions: Vec<&str> = batch.watched.iter().map(|w| w.session.as_str()).collect();
+            if let Some(races) = self.race_report(&sessions) {
+                text.push_str(&races);
+            }
             let mut extra = Map::new();
             extra.insert("internal".into(), json!(true));
             extra.insert("appRequestId".into(), json!(id));
