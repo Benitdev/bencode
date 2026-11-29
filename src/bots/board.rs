@@ -5,8 +5,14 @@
 //! Running, Review, Done) follows from the session's state, except Done,
 //! which someone decides: the Bot after reviewing its result, or the user.
 //!
+//! A task may wait on others (`dependsOn`): until they are all done it is
+//! Blocked, then Ready, and one marked `autoStart` starts on its own with
+//! the options kept on it. Starting a task in Review again is a retry: a
+//! new session, the earlier ones kept in `previousSessions`.
+//!
 //! Every change is made over the version read (`update_board`); fields
-//! this version does not model round-trip.
+//! this version does not model round-trip, and a file written before
+//! dependencies reads as tasks without any.
 
 use std::path::Path;
 
@@ -23,6 +29,10 @@ pub const DONE_KEPT: usize = 30;
 pub const TITLE_MAX: usize = 200;
 /// A task's prompt is a brief; the whole file stays under 256 KB.
 pub const PROMPT_MAX: usize = 8_000;
+/// Tasks one task may wait on.
+pub const DEPENDS_MAX: usize = 20;
+/// Earlier sessions a retried task remembers, newest kept.
+pub const PREVIOUS_KEPT: usize = 10;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +51,19 @@ pub struct Task {
     pub done_at: Option<i64>,
     #[serde(default)]
     pub created_at: i64,
+    /// The tasks that must be done before it starts, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// Started on its own once the last task it depends on is marked done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_start: bool,
+    /// `board.start`'s options for a start the bot does not call itself
+    /// (autoStart, the Board tab's Start).
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub start_options: Map<String, Value>,
+    /// The sessions its earlier runs had, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previous_sessions: Vec<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -105,6 +128,142 @@ pub fn column(task: &Task, state: Option<LaunchedState>) -> Column {
     }
 }
 
+/// Whether a task that has not started may: Blocked while a task it
+/// depends on is not done (those tasks, in its order), else Ready.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Readiness<'a> {
+    Ready,
+    Blocked(Vec<&'a Task>),
+}
+
+impl Readiness<'_> {
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Blocked(_) => "blocked",
+        }
+    }
+}
+
+/// `task`'s readiness among `tasks`. A dependency no longer on the board
+/// (removed, or done and dropped off) holds nothing up.
+pub fn readiness<'a>(task: &Task, tasks: &'a [Task]) -> Readiness<'a> {
+    let blockers: Vec<&Task> = task
+        .depends_on
+        .iter()
+        .filter_map(|id| tasks.iter().find(|t| &t.id == id))
+        .filter(|t| t.done_at.is_none())
+        .collect();
+    if blockers.is_empty() {
+        Readiness::Ready
+    } else {
+        Readiness::Blocked(blockers)
+    }
+}
+
+/// How `depends_on` would lead back to `task` through what the board's
+/// tasks already wait on (`a → b → a`), if it would: such a task could
+/// never start.
+pub fn cycle(tasks: &[Task], task: &str, depends_on: &[String]) -> Option<Vec<String>> {
+    // Depth first; a task explored once without finding `task` is not
+    // explored again, so a diamond costs no more than a chain.
+    fn walk<'a>(
+        tasks: &'a [Task],
+        from: &'a str,
+        to: &str,
+        path: &mut Vec<&'a str>,
+        seen: &mut std::collections::HashSet<&'a str>,
+    ) -> bool {
+        path.push(from);
+        if from == to {
+            return true;
+        }
+        if seen.insert(from)
+            && let Some(next) = tasks.iter().find(|t| t.id == from)
+            && next
+                .depends_on
+                .iter()
+                .any(|id| walk(tasks, id, to, path, seen))
+        {
+            return true;
+        }
+        path.pop();
+        false
+    }
+    let mut seen = std::collections::HashSet::new();
+    depends_on.iter().find_map(|dep| {
+        let mut path = vec![task];
+        walk(tasks, dep, task, &mut path, &mut seen)
+            .then(|| path.into_iter().map(String::from).collect())
+    })
+}
+
+/// `depends_on` as asked for `task`, checked against the board: each once,
+/// on the board, not itself, and no cycle.
+fn checked_depends(
+    tasks: &[Task],
+    task: &str,
+    depends_on: &[String],
+) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for id in depends_on {
+        if id == task {
+            return Err("A task cannot depend on itself".into());
+        }
+        if !tasks.iter().any(|t| &t.id == id) {
+            return Err(format!("No task with id {id} to depend on; run board.list"));
+        }
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    if out.len() > DEPENDS_MAX {
+        return Err(format!("A task depends on at most {DEPENDS_MAX} others"));
+    }
+    if let Some(path) = cycle(tasks, task, &out) {
+        return Err(format!(
+            "dependsOn would make a cycle ({}); a task in it could never start",
+            path.join(" → ")
+        ));
+    }
+    Ok(out)
+}
+
+/// The tasks to start on their own after `before` became `after`: marked
+/// autoStart, not started, Ready now, and Blocked before only by tasks
+/// that were marked done in between.
+pub fn newly_ready<'a>(before: &[Task], after: &'a [Task]) -> Vec<&'a Task> {
+    after
+        .iter()
+        .filter(|t| t.auto_start && t.session_id.is_none() && t.done_at.is_none())
+        .filter(|t| readiness(t, after) == Readiness::Ready)
+        .filter(|t| {
+            let Some(was) = before.iter().find(|b| b.id == t.id) else {
+                return false;
+            };
+            let Readiness::Blocked(blockers) = readiness(was, before) else {
+                return false;
+            };
+            blockers.iter().all(|blocker| {
+                after
+                    .iter()
+                    .any(|a| a.id == blocker.id && a.done_at.is_some())
+            })
+        })
+        .collect()
+}
+
+/// A board task as a session's completion report names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRef {
+    pub id: String,
+    pub title: String,
+    /// The session of the run this one retries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_of: Option<String>,
+}
+
 /// `board.json` as written; a malformed task is left out.
 pub fn parse_board(text: &str) -> Vec<Task> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(text) else {
@@ -159,14 +318,21 @@ pub enum Edit {
         prompt: String,
         project: String,
         session_id: Option<String>,
+        depends_on: Vec<String>,
+        auto_start: bool,
+        start_options: Map<String, Value>,
     },
     Update {
         id: String,
         title: Option<String>,
         prompt: Option<String>,
         done: Option<bool>,
+        depends_on: Option<Vec<String>>,
+        auto_start: Option<bool>,
+        start_options: Option<Map<String, Value>>,
     },
-    /// The session started for it.
+    /// The session started for it; one it had before is kept as an
+    /// earlier run.
     Link {
         id: String,
         session_id: String,
@@ -196,6 +362,9 @@ pub fn apply(
             prompt,
             project,
             session_id,
+            depends_on,
+            auto_start,
+            start_options,
         } => {
             if let Some(known) = tasks.iter().find(|t| &t.id == id) {
                 // A retry of the same call.
@@ -213,6 +382,14 @@ pub fn apply(
                     "The board holds at most {OPEN_MAX} open tasks; finish or remove some first"
                 ));
             }
+            if session_id.is_some() && (!depends_on.is_empty() || *auto_start) {
+                return Err(
+                    "A task added with its session has started; dependsOn and autoStart are for \
+                     tasks that have not"
+                        .into(),
+                );
+            }
+            let depends_on = checked_depends(&tasks, id, depends_on)?;
             tasks.push(Task {
                 id: id.clone(),
                 title: title.clone(),
@@ -221,6 +398,10 @@ pub fn apply(
                 session_id: session_id.clone(),
                 done_at: None,
                 created_at: now,
+                depends_on,
+                auto_start: *auto_start,
+                start_options: start_options.clone(),
+                previous_sessions: Vec::new(),
                 extra: Map::new(),
             });
             tasks.len() - 1
@@ -230,9 +411,32 @@ pub fn apply(
             title,
             prompt,
             done,
+            depends_on,
+            auto_start,
+            start_options,
         } => {
             let index = find(&tasks, id)?;
+            let started = tasks[index].session_id.is_some();
+            if started && (depends_on.is_some() || *auto_start == Some(true)) {
+                return Err(
+                    "This task's session has started; dependsOn and autoStart no longer apply"
+                        .into(),
+                );
+            }
+            let depends_on = match depends_on {
+                Some(list) => Some(checked_depends(&tasks, id, list)?),
+                None => None,
+            };
             let task = &mut tasks[index];
+            if let Some(list) = depends_on {
+                task.depends_on = list;
+            }
+            if let Some(on) = auto_start {
+                task.auto_start = *on;
+            }
+            if let Some(options) = start_options {
+                task.start_options = options.clone();
+            }
             if let Some(title) = title {
                 task.title = title.clone();
             }
@@ -253,12 +457,24 @@ pub fn apply(
         }
         Edit::Link { id, session_id } => {
             let index = find(&tasks, id)?;
-            tasks[index].session_id = Some(session_id.clone());
+            let task = &mut tasks[index];
+            if let Some(earlier) = task.session_id.replace(session_id.clone())
+                && &earlier != session_id
+            {
+                task.previous_sessions.retain(|s| s != &earlier);
+                task.previous_sessions.push(earlier);
+                let over = task.previous_sessions.len().saturating_sub(PREVIOUS_KEPT);
+                task.previous_sessions.drain(..over);
+            }
             index
         }
         Edit::Remove { id } => {
             let index = find(&tasks, id)?;
             tasks.remove(index);
+            // Nothing waits on a task that is gone.
+            for task in &mut tasks {
+                task.depends_on.retain(|dep| dep != id);
+            }
             return Ok((tasks, None));
         }
     };
@@ -305,6 +521,10 @@ mod tests {
             session_id: None,
             done_at: None,
             created_at: 1,
+            depends_on: Vec::new(),
+            auto_start: false,
+            start_options: Map::new(),
+            previous_sessions: Vec::new(),
             extra: Map::new(),
         }
     }
@@ -342,6 +562,9 @@ mod tests {
             prompt: "Fix the build".into(),
             project: "/p".into(),
             session_id: None,
+            depends_on: Vec::new(),
+            auto_start: false,
+            start_options: Map::new(),
         };
         let (tasks, added) = apply(Vec::new(), &add, 10).unwrap();
         assert_eq!(added.unwrap().created_at, 10);
@@ -359,6 +582,9 @@ mod tests {
             title: None,
             prompt: Some("x".into()),
             done: None,
+            depends_on: None,
+            auto_start: None,
+            start_options: None,
         };
         assert!(apply(tasks.clone(), &reprompt, 13).is_err());
 
@@ -367,6 +593,9 @@ mod tests {
             title: None,
             prompt: None,
             done: Some(true),
+            depends_on: None,
+            auto_start: None,
+            start_options: None,
         };
         let (tasks, touched) = apply(tasks, &done, 14).unwrap();
         assert_eq!(touched.unwrap().done_at, Some(14));
@@ -378,6 +607,9 @@ mod tests {
             title: None,
             prompt: None,
             done: Some(false),
+            depends_on: None,
+            auto_start: None,
+            start_options: None,
         };
         let (tasks, touched) = apply(tasks, &reopen, 16).unwrap();
         assert_eq!(touched.unwrap().done_at, None);
@@ -395,6 +627,9 @@ mod tests {
             prompt: String::new(),
             project: "/p".into(),
             session_id: Some("s1".into()),
+            depends_on: Vec::new(),
+            auto_start: false,
+            start_options: Map::new(),
         };
         let (tasks, _) = apply(Vec::new(), &add("a"), 1).unwrap();
         assert!(apply(tasks, &add("b"), 2).is_err());
@@ -409,6 +644,9 @@ mod tests {
             prompt: String::new(),
             project: "/p".into(),
             session_id: None,
+            depends_on: Vec::new(),
+            auto_start: false,
+            start_options: Map::new(),
         };
         assert!(apply(tasks.clone(), &add, 1).is_err());
         // Done ones do not count, and only the newest are kept.
@@ -440,5 +678,220 @@ mod tests {
         assert_eq!(ids(Column::Todo), ["d"]);
         assert_eq!(ids(Column::Done), ["c", "b"]);
         assert!(ids(Column::Review).is_empty());
+    }
+
+    fn add(id: &str, depends_on: &[&str], auto_start: bool) -> Edit {
+        Edit::Add {
+            id: id.into(),
+            title: format!("Task {id}"),
+            prompt: String::new(),
+            project: "/p".into(),
+            session_id: None,
+            depends_on: depends_on.iter().map(|d| d.to_string()).collect(),
+            auto_start,
+            start_options: Map::new(),
+        }
+    }
+
+    fn depends(id: &str, on: &[&str]) -> Edit {
+        Edit::Update {
+            id: id.into(),
+            title: None,
+            prompt: None,
+            done: None,
+            depends_on: Some(on.iter().map(|d| d.to_string()).collect()),
+            auto_start: None,
+            start_options: None,
+        }
+    }
+
+    fn done(id: &str, done: bool) -> Edit {
+        Edit::Update {
+            id: id.into(),
+            title: None,
+            prompt: None,
+            done: Some(done),
+            depends_on: None,
+            auto_start: None,
+            start_options: None,
+        }
+    }
+
+    fn board(edits: &[Edit]) -> Vec<Task> {
+        edits.iter().fold(Vec::new(), |tasks, edit| {
+            apply(tasks, edit, 1).expect("edit applies").0
+        })
+    }
+
+    #[test]
+    fn a_board_written_before_dependencies_reads_without_them() {
+        let text = r#"[
+  {"id":"a","title":"Fix","prompt":"Fix it","project":"/p","sessionId":"s1","createdAt":3},
+  {"id":"b","title":"Ship","project":"/p","doneAt":9,"createdAt":4}
+]"#;
+        let tasks = parse_board(text);
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks.iter().all(|t| t.depends_on.is_empty()
+            && !t.auto_start
+            && t.start_options.is_empty()
+            && t.previous_sessions.is_empty()
+            && t.extra.is_empty()));
+        assert_eq!(readiness(&tasks[0], &tasks), Readiness::Ready);
+        // Written back, it gains no keys of the new fields.
+        let written = serialize_board(&tasks);
+        for key in ["dependsOn", "autoStart", "startOptions", "previousSessions"] {
+            assert!(!written.contains(key), "{key} in {written}");
+        }
+        assert_eq!(parse_board(&written), tasks);
+    }
+
+    #[test]
+    fn the_new_fields_round_trip() {
+        let mut a = task("a");
+        a.depends_on = vec!["b".into()];
+        a.auto_start = true;
+        a.start_options
+            .insert("workspaceMode".into(), Value::from("worktree"));
+        a.previous_sessions = vec!["s0".into()];
+        let written = serialize_board(&[a.clone(), task("b")]);
+        assert!(written.contains("\"dependsOn\""));
+        assert_eq!(parse_board(&written)[0], a);
+    }
+
+    #[test]
+    fn dependencies_must_be_on_the_board() {
+        let tasks = board(&[add("a", &[], false)]);
+        assert!(apply(tasks.clone(), &add("b", &["nope"], false), 2).is_err());
+        assert!(apply(tasks.clone(), &depends("a", &["a"]), 2).is_err());
+        let (tasks, added) = apply(tasks, &add("b", &["a", "a"], false), 2).unwrap();
+        // Named twice, kept once.
+        assert_eq!(added.unwrap().depends_on, ["a"]);
+        assert!(apply(tasks, &depends("a", &["missing"]), 3).is_err());
+    }
+
+    #[test]
+    fn a_cycle_is_refused() {
+        // c waits on b, b on a.
+        let tasks = board(&[
+            add("a", &[], false),
+            add("b", &["a"], false),
+            add("c", &["b"], false),
+        ]);
+        assert_eq!(
+            cycle(&tasks, "a", &["c".into()]),
+            Some(vec!["a".to_string(), "c".into(), "b".into(), "a".into()])
+        );
+        let err = apply(tasks.clone(), &depends("a", &["c"]), 2).unwrap_err();
+        assert!(err.contains("a → c → b → a"), "{err}");
+        assert!(apply(tasks.clone(), &depends("a", &["b"]), 2).is_err());
+        // A diamond is no cycle.
+        let tasks = board(&[
+            add("a", &[], false),
+            add("b", &["a"], false),
+            add("c", &["a"], false),
+            add("d", &["b", "c"], false),
+        ]);
+        assert_eq!(cycle(&tasks, "d", &["b".into(), "c".into()]), None);
+        assert!(apply(tasks, &depends("a", &["d"]), 2).is_err());
+    }
+
+    #[test]
+    fn only_a_task_not_started_changes_what_it_waits_on() {
+        let tasks = board(&[add("a", &[], false), add("b", &[], false)]);
+        let link = Edit::Link {
+            id: "b".into(),
+            session_id: "s1".into(),
+        };
+        let (tasks, _) = apply(tasks, &link, 2).unwrap();
+        assert!(apply(tasks.clone(), &depends("b", &["a"]), 3).is_err());
+        let with_session = Edit::Add {
+            id: "c".into(),
+            title: "C".into(),
+            prompt: String::new(),
+            project: "/p".into(),
+            session_id: Some("s2".into()),
+            depends_on: vec!["a".into()],
+            auto_start: false,
+            start_options: Map::new(),
+        };
+        assert!(apply(tasks, &with_session, 3).is_err());
+    }
+
+    #[test]
+    fn readiness_follows_what_is_done() {
+        let tasks = board(&[
+            add("a", &[], false),
+            add("b", &[], false),
+            add("c", &["a", "b"], false),
+        ]);
+        let c = |tasks: &[Task]| tasks.iter().find(|t| t.id == "c").unwrap().clone();
+        match readiness(&c(&tasks), &tasks) {
+            Readiness::Blocked(by) => {
+                assert_eq!(
+                    by.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(),
+                    ["a", "b"]
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        let (tasks, _) = apply(tasks, &done("a", true), 2).unwrap();
+        assert!(matches!(readiness(&c(&tasks), &tasks), Readiness::Blocked(by) if by.len() == 1));
+        let (tasks, _) = apply(tasks, &done("b", true), 3).unwrap();
+        assert_eq!(readiness(&c(&tasks), &tasks).id(), "ready");
+        // Reopened, it blocks again.
+        let (tasks, _) = apply(tasks, &done("b", false), 4).unwrap();
+        assert_eq!(readiness(&c(&tasks), &tasks).id(), "blocked");
+        // Removed, it holds nothing up and leaves no dangling id.
+        let (tasks, _) = apply(tasks, &Edit::Remove { id: "b".into() }, 5).unwrap();
+        assert_eq!(c(&tasks).depends_on, ["a"]);
+        assert_eq!(readiness(&c(&tasks), &tasks), Readiness::Ready);
+    }
+
+    #[test]
+    fn auto_start_waits_for_the_last_dependency_marked_done() {
+        let before = board(&[
+            add("a", &[], false),
+            add("b", &[], false),
+            add("c", &["a", "b"], true),
+            add("d", &["a"], false),
+            add("e", &[], true),
+        ]);
+        let (after, _) = apply(before.clone(), &done("a", true), 2).unwrap();
+        // c still waits on b; d does not start on its own; e was never blocked.
+        assert!(newly_ready(&before, &after).is_empty());
+        let (later, _) = apply(after.clone(), &done("b", true), 3).unwrap();
+        let ids: Vec<&str> = newly_ready(&after, &later)
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, ["c"]);
+        // Marked done again, nothing new starts.
+        let (again, _) = apply(later.clone(), &done("b", true), 4).unwrap();
+        assert!(newly_ready(&later, &again).is_empty());
+        // A blocker removed rather than done starts nothing.
+        let (gone, _) = apply(after.clone(), &Edit::Remove { id: "b".into() }, 5).unwrap();
+        assert!(newly_ready(&after, &gone).is_empty());
+    }
+
+    #[test]
+    fn a_retry_keeps_the_runs_before_it() {
+        let link = |session: &str| Edit::Link {
+            id: "a".into(),
+            session_id: session.into(),
+        };
+        let tasks = board(&[add("a", &[], false), link("s1")]);
+        // The same link again (a retried call) changes nothing.
+        let (tasks, _) = apply(tasks, &link("s1"), 2).unwrap();
+        assert!(tasks[0].previous_sessions.is_empty());
+        let (tasks, _) = apply(tasks, &link("s2"), 3).unwrap();
+        let (tasks, touched) = apply(tasks, &link("s3"), 4).unwrap();
+        let touched = touched.unwrap();
+        assert_eq!(touched.session_id.as_deref(), Some("s3"));
+        assert_eq!(touched.previous_sessions, ["s1", "s2"]);
+        let mut tasks = tasks;
+        for n in 4..(4 + PREVIOUS_KEPT + 2) {
+            tasks = apply(tasks, &link(&format!("s{n}")), 5).unwrap().0;
+        }
+        assert_eq!(tasks[0].previous_sessions.len(), PREVIOUS_KEPT);
     }
 }

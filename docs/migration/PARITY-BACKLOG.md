@@ -53,7 +53,7 @@ Polish
 ### BenCode's own (proposed)
 
 New work, not in MonoCode. Each one is a design first.
-- [x] P1 M A Bot's board: tasks it splits a request into, each started as a session (`board.*`, `board.start`), under To do / Running / Review / Done in the Overview's Board tab (`bots/board.rs`, `app/bot_board.rs`, `ui/bot_overview/board.rs`). Open: Start from the Board tab, keys for the board, a task's id in the completion report
+- [x] P1 M A Bot's board: tasks it splits a request into, each started as a session (`board.*`, `board.start`), under To do / Running / Review / Done in the Overview's Board tab (`bots/board.rs`, `app/bot_board.rs`, `ui/bot_overview/board.rs`); dependencies (`dependsOn`, Blocked / Ready in To do), `autoStart`, retries of a task in Review, the task in its completion report, Start from the Board tab (`app/bot_board_start.rs`). Open: keys for the board
 - [x] P1 M Bots: MonoCode's Monos under BenCode's own name, each going by a name of its own until named; figures in place of MonoCode's mascots (`bots/figure.rs`, `ui/figure.rs`: body, eyes, gear, colour; moods working, needs you, done, failed, asleep until a habit); the menu bar's `›_` mark with a dot while one needs you. Stored keys keep their Mono names
 - [x] P1 S Summon a bot from any app: ⌥Space (or ⌃⌥Space, ⇧⌥Space, off; Settings › Bots) opens or hides the floating chat (`app/summon.rs`, `hotkey.rs`)
 - [x] P1 M Ask Bot About This Thread: ⇧⌘I or a selection's Ask opens the bot for the thread's project with the thread, its latest exchange and the picked words as a composer card (`app/bot_ask.rs`, `ui/composer/thread_card.rs`)

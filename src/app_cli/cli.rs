@@ -149,22 +149,33 @@ Actions:
   habits.run     {"id":"..."}  Run one within a minute, to try it out.
   habits.remove  {"id":"..."}
   board.list     {}  Bot only. Your board: each task's id, title, project,
-                  column (todo, running, review, done) and session.
+                  column (todo, running, review, done) and session; a task
+                  not started has readiness (ready, or blocked with
+                  blockedBy), a retried one retryOf.
   board.add      {"title":"Fix the login redirect","prompt":"...",
-                  "project":"..."}
+                  "project":"...","dependsOn":["task-..."],
+                  "autoStart":true,"startOptions":{"workspaceMode":"worktree"}}
                   Add a task to To do. prompt is the full brief its session
-                  gets (the title when omitted). Pass "sessionId" instead to
-                  put a session already started on the board.
+                  gets (the title when omitted). dependsOn names tasks that
+                  must be done first (no cycles); autoStart starts it once
+                  the last of them is marked done, with startOptions
+                  (board.start's options). Pass "sessionId" instead to put
+                  a session already started on the board.
                   Reuse --request-id on retries.
   board.start    {"id":"...","workspaceMode":"worktree"}
                   Start the task's session with its prompt and project and
                   link the two; it takes sessions.start's options (harness,
-                  model, effort, runtimeMode, workspace, notifyOnComplete).
+                  model, effort, runtimeMode, workspace, notifyOnComplete)
+                  over its startOptions. Refused while the task is blocked.
                   Its column then follows the session: Running while it
-                  works, Review once it stops. Reuse --request-id on retries.
+                  works, Review once it stops. On a task in Review it starts
+                  a new run, the earlier session kept as retryOf.
+                  Reuse --request-id on retries.
   board.update   {"id":"...","done":true}  Mark a reviewed task done, or
-                  done:false to reopen it. title changes it; prompt only
-                  before the task has started.
+                  done:false to reopen it. title changes it; prompt,
+                  dependsOn ([] clears it) and autoStart only before the
+                  task has started; startOptions any time. Marking a task
+                  done answers autoStarted with what that started.
   board.remove   {"id":"..."}
   chat.card      Bot or habit only. Post a card to the bot's chat:
                   {"type":"pr","repo":"owner/repo","number":123,"note":"..."}

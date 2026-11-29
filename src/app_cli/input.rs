@@ -83,8 +83,30 @@ pub const FIELDS: &[(&str, &[&str])] = &[
     ("habits.run", &["id"]),
     ("habits.remove", &["id"]),
     ("board.list", &[]),
-    ("board.add", &["title", "prompt", "project", "sessionId"]),
-    ("board.update", &["id", "title", "prompt", "done"]),
+    (
+        "board.add",
+        &[
+            "title",
+            "prompt",
+            "project",
+            "sessionId",
+            "dependsOn",
+            "autoStart",
+            "startOptions",
+        ],
+    ),
+    (
+        "board.update",
+        &[
+            "id",
+            "title",
+            "prompt",
+            "done",
+            "dependsOn",
+            "autoStart",
+            "startOptions",
+        ],
+    ),
     ("board.remove", &["id"]),
     (
         "board.start",

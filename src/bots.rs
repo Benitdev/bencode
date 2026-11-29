@@ -680,12 +680,19 @@ const BOARD_RULES: &str = "<board_rules>\nYou have a board the user watches besi
     work for separate sessions, put each on the board first with `app board.add \
     {\"title\":\"...\",\"prompt\":\"<the full brief for its session>\",\"project\":\"...\"}`, \
     then start the ones that can run now with `app board.start {\"id\":\"...\"}` (it takes \
-    sessions.start's options) instead of sessions.start; leave dependent ones in To do until \
-    their inputs are ready. A started task's column follows its session: Running while it \
-    works, Review once it stops. When the completion notification arrives, review each task's \
-    result; mark the ones that are finished with `app board.update \
-    {\"id\":\"...\",\"done\":true}` and say what is left on the rest. `app board.list` shows \
-    the board. A single session or a small request needs no board.\n</board_rules>";
+    sessions.start's options) instead of sessions.start. A task that needs another's result \
+    names it in \"dependsOn\":[\"<task id>\"]: it stays Blocked in To do until each is marked \
+    done, then Ready, and board.start refuses it while Blocked. Add \"autoStart\":true (with \
+    \"startOptions\":{...} of board.start's options) and BenCode starts it on its own when its \
+    last dependency is marked done: your board.update answer lists it under autoStarted, or \
+    you are notified when the user marked it. dependsOn, autoStart and startOptions change \
+    with board.update only before the task starts; a cycle or an unknown id is refused. A \
+    started task's column follows its session: Running while it works, Review once it stops. \
+    When the completion notification arrives (each report names its task), review each \
+    task's result; mark the ones that are finished with `app board.update \
+    {\"id\":\"...\",\"done\":true}` and say what is left on the rest. board.start on a task in \
+    Review retries it in a new session, the earlier one kept as retryOf. `app board.list` \
+    shows the board. A single session or a small request needs no board.\n</board_rules>";
 
 /// MonoCode's `<monocode_app>` for a Bot: what the CLI does and how to
 /// run it.

@@ -15,6 +15,7 @@ pub mod blame;
 pub mod bot_ask;
 pub mod bot_background;
 pub mod bot_board;
+pub mod bot_board_start;
 pub mod bot_changes;
 pub mod bot_digest;
 pub mod bot_files;

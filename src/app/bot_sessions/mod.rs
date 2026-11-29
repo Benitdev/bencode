@@ -458,7 +458,7 @@ impl BenCodeApp {
                 cx,
             );
             if report {
-                self.watch_session(caller, &receipt, &id, &cwd, &prompt);
+                self.watch_session(caller, &receipt, &id, &cwd, &prompt, None);
             }
             self.note_launch(caller, &id);
         }

@@ -1,23 +1,25 @@
 //! A Bot's board on the app (`bots/board.rs`): `board.*` from its chat,
 //! `board.start` launching a task's session through `sessions.start` and
-//! linking the two, and the Overview's Board tab acting for the user (mark
-//! done, reopen, remove).
+//! linking the two (again for a retry), and the Overview's Board tab acting
+//! for the user (start, mark done, reopen, remove). Tasks BenCode starts
+//! itself are in `bot_board_start.rs`.
 
 use gpui::Context;
 use serde_json::{Map, Value, json};
 
 use crate::app::BenCodeApp;
 use crate::app::app_calls::Caller;
+use crate::app::bot_board_start::TaskStart;
 use crate::app::bot_files::bot_files_dir;
 use crate::app_cli::input::{flag, is_id, optional, required};
 use crate::app_cli::server::AppCall;
-use crate::bots::board::{self, Column, Edit, PROMPT_MAX, TITLE_MAX, Task};
+use crate::bots::board::{self, Column, DEPENDS_MAX, Edit, PROMPT_MAX, Readiness, TITLE_MAX, Task};
 
 /// What `board.list` shows of a prompt.
 const PROMPT_PREVIEW: usize = 300;
 
 /// `board.start`'s options, passed on to `sessions.start`.
-const START_OPTIONS: [&str; 9] = [
+pub(crate) const START_OPTIONS: [&str; 9] = [
     "harness",
     "model",
     "modelSettings",
@@ -39,7 +41,8 @@ impl BenCodeApp {
         )
     }
 
-    fn task_view(&self, task: &Task) -> Value {
+    /// A task as `board.*` answers it; `tasks` is the board it is on.
+    fn task_view(&self, task: &Task, tasks: &[Task]) -> Value {
         let state = task
             .session_id
             .as_deref()
@@ -59,6 +62,29 @@ impl BenCodeApp {
             view["sessionId"] = json!(session);
             view["sessionStatus"] = json!(state.map_or("Not loaded", |s| s.label()));
         }
+        if let Some(earlier) = task.previous_sessions.last() {
+            view["retryOf"] = json!(earlier);
+            view["previousSessions"] = json!(task.previous_sessions);
+        }
+        if !task.depends_on.is_empty() {
+            view["dependsOn"] = json!(task.depends_on);
+        }
+        if task.auto_start {
+            view["autoStart"] = json!(true);
+        }
+        if !task.start_options.is_empty() {
+            view["startOptions"] = json!(task.start_options);
+        }
+        if task.session_id.is_none() && task.done_at.is_none() {
+            let readiness = board::readiness(task, tasks);
+            view["readiness"] = json!(readiness.id());
+            if let Readiness::Blocked(by) = readiness {
+                view["blockedBy"] = by
+                    .iter()
+                    .map(|t| json!({ "id": t.id, "title": t.title }))
+                    .collect();
+            }
+        }
         view
     }
 
@@ -67,7 +93,7 @@ impl BenCodeApp {
         let ordered: Vec<Value> = Column::ALL
             .iter()
             .flat_map(|&col| board::in_column(tasks, col, state))
-            .map(|task| self.task_view(task))
+            .map(|task| self.task_view(task, tasks))
             .collect();
         json!({ "tasks": ordered })
     }
@@ -95,10 +121,14 @@ impl BenCodeApp {
         };
         let task = cx.background_executor().spawn(async move {
             match edit {
-                None => board::load_board(&dir).map(|tasks| (tasks, None, false)),
+                None => board::load_board(&dir).map(|tasks| (tasks, None, false, Vec::new())),
                 Some(edit) => board::update_board(&dir, |tasks| {
-                    let (next, touched) = board::apply(tasks, &edit, crate::app::now_ms())?;
-                    Ok((next.clone(), (next, touched, true)))
+                    let (next, touched) = board::apply(tasks.clone(), &edit, crate::app::now_ms())?;
+                    let ready: Vec<Task> = board::newly_ready(&tasks, &next)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    Ok((next.clone(), (next, touched, true, ready)))
                 }),
             }
         });
@@ -107,12 +137,18 @@ impl BenCodeApp {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let landed = this.update(cx, |this, cx| match result {
-                Ok((tasks, touched, changed)) => {
-                    let value = match (action.as_str(), touched) {
+                Ok((tasks, touched, changed, ready)) => {
+                    let mut value = match (action.as_str(), touched) {
                         ("board.list", _) => this.board_view(&tasks),
-                        (_, Some(task)) => json!({ "task": this.task_view(&task) }),
+                        (_, Some(task)) => json!({ "task": this.task_view(&task, &tasks) }),
                         (_, None) => json!({ "removed": true }),
                     };
+                    // The Bot made the change in its turn: the answer tells
+                    // it what started, no notification needed.
+                    if !ready.is_empty() {
+                        value["autoStarted"] =
+                            json!(this.start_tasks_for_bot(&bot, ready, TaskStart::BotTurn, cx));
+                    }
                     call.answer(value);
                     if changed {
                         this.refresh_bot_overview(&bot, cx);
@@ -145,6 +181,9 @@ impl BenCodeApp {
                     optional(input.get("prompt"), "prompt", PROMPT_MAX)?.unwrap_or_default();
                 let project = self.require_project(caller, input)?;
                 let session_id = optional(input.get("sessionId"), "sessionId", 256)?;
+                let depends_on = id_list(input.get("dependsOn"), "dependsOn")?.unwrap_or_default();
+                let auto_start = flag(input.get("autoStart"), "autoStart", false)?;
+                let start_options = start_options(input.get("startOptions"))?.unwrap_or_default();
                 if let Some(session) = &session_id
                     && !self
                         .project_sessions(&project)
@@ -160,6 +199,9 @@ impl BenCodeApp {
                     prompt,
                     project,
                     session_id,
+                    depends_on,
+                    auto_start,
+                    start_options,
                 })
             }
             "board.update" => {
@@ -172,6 +214,12 @@ impl BenCodeApp {
                     title: optional(input.get("title"), "title", TITLE_MAX)?,
                     prompt: optional(input.get("prompt"), "prompt", PROMPT_MAX)?,
                     done,
+                    depends_on: id_list(input.get("dependsOn"), "dependsOn")?,
+                    auto_start: match input.get("autoStart") {
+                        None => None,
+                        some => Some(flag(some, "autoStart", false)?),
+                    },
+                    start_options: start_options(input.get("startOptions"))?,
                 })
             }
             "board.remove" => Ok(Edit::Remove {
@@ -182,7 +230,8 @@ impl BenCodeApp {
     }
 
     /// `board.start`: the task's session, launched as `sessions.start`
-    /// would with the task's prompt and project, then linked to it.
+    /// would with the task's prompt, project and kept options (those given
+    /// win), then linked to it. A task in Review starts again as a retry.
     fn start_board_task(
         &mut self,
         caller: Caller,
@@ -203,11 +252,11 @@ impl BenCodeApp {
         cx.spawn(async move |this, cx| {
             let tasks = read.await;
             let landed = this.update(cx, |this, cx| {
-                let task = match tasks {
-                    Ok(tasks) => tasks.into_iter().find(|t| t.id == id),
+                let tasks = match tasks {
+                    Ok(tasks) => tasks,
                     Err(error) => return call.fail(error, true),
                 };
-                let Some(task) = task else {
+                let Some(task) = tasks.iter().find(|t| t.id == id).cloned() else {
                     return call.fail("No task with that id; run board.list", true);
                 };
                 if task.done_at.is_some() {
@@ -215,18 +264,32 @@ impl BenCodeApp {
                 }
                 // A retry of this call finds the session it made.
                 let retry = format!("app-{}-{}", caller.session, call.request.request_id);
+                let mut retry_of = None;
                 if let Some(session) = task.session_id.as_ref().filter(|s| **s != retry) {
+                    if this.board_column(&task) != Column::Review {
+                        return call.fail(
+                            format!(
+                                "That task's session {session} has not stopped; follow up with \
+                                 sessions.send"
+                            ),
+                            true,
+                        );
+                    }
+                    retry_of = Some(session.clone());
+                }
+                if task.session_id.is_none()
+                    && let Readiness::Blocked(by) = board::readiness(&task, &tasks)
+                {
                     return call.fail(
                         format!(
-                            "That task already has session {session}; follow up with sessions.send"
+                            "That task waits on {}; mark them done first, or change its \
+                             dependsOn with board.update",
+                            blockers_text(&by)
                         ),
                         true,
                     );
                 }
-                let mut start = Map::new();
-                start.insert("prompt".into(), json!(task.brief()));
-                start.insert("project".into(), json!(task.project));
-                start.insert("taskId".into(), json!(task.id));
+                let mut start = start_input(&task, retry_of.as_deref());
                 for key in START_OPTIONS {
                     if let Some(value) = input.get(key) {
                         start.insert(key.into(), value.clone());
@@ -266,6 +329,9 @@ impl BenCodeApp {
             title: None,
             prompt: None,
             done: Some(done),
+            depends_on: None,
+            auto_start: None,
+            start_options: None,
         };
         self.edit_bot_board(&bot, edit, cx);
     }
@@ -294,17 +360,33 @@ impl BenCodeApp {
         };
         let task = cx.background_executor().spawn(async move {
             board::update_board(&dir, |tasks| {
-                let (next, _) = board::apply(tasks, &edit, crate::app::now_ms())?;
-                Ok((next, ()))
+                let (next, _) = board::apply(tasks.clone(), &edit, crate::app::now_ms())?;
+                let ready: Vec<Task> = board::newly_ready(&tasks, &next)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                Ok((next, ready))
             })
         });
         let bot = bot.to_string();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let landed = this.update(cx, |this, cx| {
-                this.bots.overview.board_error = result.err().inspect(|err| {
-                    log::warn!("could not change the bot's board: {err}");
-                });
+                let ready = match result {
+                    Ok(ready) => {
+                        this.bots.overview.board_error = None;
+                        ready
+                    }
+                    Err(err) => {
+                        log::warn!("could not change the bot's board: {err}");
+                        this.bots.overview.board_error = Some(err);
+                        Vec::new()
+                    }
+                };
+                // Done marked here, not in the Bot's turn: it is told.
+                if !ready.is_empty() {
+                    this.start_tasks_for_bot(&bot, ready, TaskStart::UserDone, cx);
+                }
                 this.refresh_bot_overview(&bot, cx);
                 cx.notify();
             });
@@ -314,4 +396,67 @@ impl BenCodeApp {
         })
         .detach();
     }
+}
+
+/// What `sessions.start` gets for `task`, before any options: its brief,
+/// its project, and the task (with the run it retries) to link and report.
+pub(crate) fn start_input(task: &Task, retry_of: Option<&str>) -> Map<String, Value> {
+    let mut start = task.start_options.clone();
+    start.insert("prompt".into(), json!(task.brief()));
+    start.insert("project".into(), json!(task.project));
+    start.insert("taskId".into(), json!(task.id));
+    start.insert("taskTitle".into(), json!(task.title));
+    if let Some(session) = retry_of {
+        start.insert("retryOf".into(), json!(session));
+    }
+    start
+}
+
+/// `"Title" (id), …` for an error.
+fn blockers_text(by: &[&Task]) -> String {
+    by.iter()
+        .map(|t| format!("\"{}\" ({})", t.title, t.id))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A list of task ids (`dependsOn`); an empty list clears it.
+fn id_list(value: Option<&Value>, name: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let list = value
+        .as_array()
+        .ok_or_else(|| format!("{name} must be an array of task ids"))?;
+    if list.len() > DEPENDS_MAX {
+        return Err(format!("{name} takes at most {DEPENDS_MAX} task ids"));
+    }
+    list.iter()
+        .map(|id| required(Some(id), name, 256))
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// `startOptions`: `board.start`'s options, kept for a start the Bot does
+/// not call itself. Their values are checked when it starts.
+fn start_options(value: Option<&Value>) -> Result<Option<Map<String, Value>>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let options = value
+        .as_object()
+        .ok_or_else(|| "startOptions must be an object of board.start's options".to_string())?;
+    if let Some(key) = options
+        .keys()
+        .find(|k| !START_OPTIONS.contains(&k.as_str()))
+    {
+        return Err(format!(
+            "Unknown start option {key}; startOptions takes {}",
+            START_OPTIONS.join(", ")
+        ));
+    }
+    if value.to_string().len() > 4_000 {
+        return Err("startOptions is too long".into());
+    }
+    Ok(Some(options.clone()))
 }

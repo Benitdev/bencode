@@ -15,6 +15,14 @@ tagging (`docs/releasing.md`).
   compilers, stack traces and agents write it (`src/app.rs:197`,
   `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
   nothing.
+- A bot's board tasks can wait on each other: `dependsOn` on `board.add` and
+  `board.update` (refused when it would make a cycle or names no task),
+  each task in To do labelled Blocked, with the tasks holding it up, or
+  Ready. A task marked `autoStart` starts on its own, with its kept
+  `startOptions`, once the last task it waits on is marked done, and the
+  bot is told. `board.start` on a task in Review retries it in a new
+  session, keeping the earlier one; a completion report names the task it
+  ran. A Ready task starts from the Board tab.
 
 ## [0.2.5] - 2026-11-27
 
