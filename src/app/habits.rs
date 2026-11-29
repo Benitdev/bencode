@@ -7,7 +7,9 @@
 //! never starts several agents at once.
 //!
 //! A run's thread is never saved, listed or opened (`is_habit_run`): it
-//! goes once the run ends, and a crash leaves nothing behind.
+//! goes once the run ends, and a crash leaves nothing behind. A habit on
+//! events is queued by the triggers' poller (`habit_triggers.rs`) with the
+//! event its run answers.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -23,6 +25,7 @@ use crate::app_cli::artifacts::ArtifactCard;
 use crate::app_cli::input::required;
 use crate::app_cli::server::AppCall;
 use crate::bots::habits::{self, Habit, HabitOutcome, RunResult};
+use crate::bots::triggers::{self, TriggerEvent};
 use crate::db::Block;
 
 /// MonoCode `TICK_MS`.
@@ -42,7 +45,13 @@ pub struct HabitRunState {
     failure: Option<String>,
     /// Sessions it started, for its report (MonoCode `habitRunLaunches`).
     pub launches: Vec<Value>,
+    /// The event it answers, for a habit on events.
+    event: Option<TriggerEvent>,
 }
+
+/// A habit waiting its turn: the Bot, the habit, and the event that
+/// started it, if one did.
+type Queued = (String, String, Option<TriggerEvent>);
 
 #[derive(Default)]
 pub struct HabitsState {
@@ -50,8 +59,8 @@ pub struct HabitsState {
     running: HashMap<String, i64>,
     /// Runs in flight, by their hidden thread.
     pub runs: HashMap<String, HabitRunState>,
-    /// Due habits waiting their turn: (Bot, habit id).
-    queue: VecDeque<(String, String)>,
+    /// Due habits waiting their turn.
+    queue: VecDeque<Queued>,
     /// A check or a run is under way.
     busy: bool,
     /// A check asked for meanwhile happens as soon as it ends.
@@ -59,6 +68,8 @@ pub struct HabitsState {
     /// Each bot's next habit run, as the last check found it: when, and
     /// the habit's name. Its figure sleeps until then (BenCode's own).
     next_runs: HashMap<String, (i64, String)>,
+    /// The poller of habits on events.
+    pub(crate) triggers: crate::app::habit_triggers::TriggerPoller,
 }
 
 impl HabitsState {
@@ -86,6 +97,23 @@ impl BenCodeApp {
             }
         })
         .detach();
+        self.start_trigger_poller(cx);
+    }
+
+    /// A habit on events, queued to answer `event`; it starts now unless
+    /// another run is under way, when it waits its turn.
+    pub(crate) fn queue_habit_event(
+        &mut self,
+        bot: String,
+        habit_id: String,
+        event: TriggerEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.habits.queue.push_back((bot, habit_id, Some(event)));
+        if !self.habits.busy {
+            self.habits.busy = true;
+            self.start_next_habit(cx);
+        }
     }
 
     /// MonoCode `isHabitRun`.
@@ -186,7 +214,10 @@ impl BenCodeApp {
                         log::warn!("could not move missed habits on: {err}");
                     }
                 }
-                due.extend(run.into_iter().map(|habit| (bot.clone(), habit.id.clone())));
+                due.extend(
+                    run.into_iter()
+                        .map(|habit| (bot.clone(), habit.id.clone(), None)),
+                );
             }
             (due, next_runs)
         });
@@ -211,7 +242,7 @@ impl BenCodeApp {
     /// The next queued habit, claimed from the latest file; when the queue
     /// is empty the scheduler is free again.
     fn start_next_habit(&mut self, cx: &mut Context<Self>) {
-        let Some((bot, habit_id)) = self.habits.queue.pop_front() else {
+        let Some((bot, habit_id, event)) = self.habits.queue.pop_front() else {
             self.habits.busy = false;
             if self.habits.check_again {
                 self.check_habits(cx);
@@ -225,11 +256,11 @@ impl BenCodeApp {
         // Its conversation is where the run reports: in memory first.
         if !self.sessions.iter().any(|s| s.id == bot_session) {
             self.prepare_bot_session(&bot, cx);
-            self.habits.queue.push_front((bot, habit_id));
+            self.habits.queue.push_front((bot, habit_id, event));
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let landed = this.update(cx, |this, cx| {
-                    let loaded = this.habits.queue.front().is_some_and(|(bot, _)| {
+                    let loaded = this.habits.queue.front().is_some_and(|(bot, _, _)| {
                         this.bot(bot)
                             .and_then(|m| m.session_id.as_deref())
                             .is_some_and(|id| this.sessions.iter().any(|s| s.id == id))
@@ -255,9 +286,20 @@ impl BenCodeApp {
         let running: HashSet<String> = self.habits.running.keys().cloned().collect();
         // MonoCode `claimHabit`: from the latest definition, as it may
         // have been removed, paused or rescheduled since.
+        let on_event = event.is_some();
         let task = cx.background_executor().spawn(async move {
             let files = crate::bots::files::load(&dir).map_err(|err| format!("{err:#}"))?;
             let now = crate::app::now_ms();
+            if on_event {
+                // Its schedule does not move: it still watches, if it is on.
+                let claimed = habits::load_habits(&dir)?.into_iter().find(|habit| {
+                    habit.id == habit_id
+                        && habit.enabled
+                        && habit.on_events()
+                        && !running.contains(&habit.id)
+                });
+                return Ok::<_, String>((files, claimed, now));
+            }
             let claimed = habits::update_habits(&dir, |list| {
                 let only: Vec<Habit> = list.iter().filter(|h| h.id == habit_id).cloned().collect();
                 let claimed = habits::due_habits(&only, now, &running)
@@ -281,7 +323,7 @@ impl BenCodeApp {
             let claimed = task.await;
             let landed = this.update(cx, |this, cx| match claimed {
                 Ok((files, Some(habit), now)) => {
-                    this.launch_habit_run(&bot, &bot_session, &files, habit, now, cx)
+                    this.launch_habit_run(&bot, &bot_session, &files, habit, event, now, cx)
                 }
                 Ok((_, None, _)) => this.start_next_habit(cx),
                 Err(err) => {
@@ -304,6 +346,7 @@ impl BenCodeApp {
         bot_session: &str,
         files: &crate::bots::files::BotFiles,
         habit: Habit,
+        event: Option<TriggerEvent>,
         now: i64,
         cx: &mut Context<Self>,
     ) {
@@ -343,6 +386,7 @@ impl BenCodeApp {
                 waiting_ms: 0,
                 failure: None,
                 launches: Vec::new(),
+                event: event.clone(),
             },
         );
         self.habits.running.insert(habit.id.clone(), now);
@@ -351,7 +395,7 @@ impl BenCodeApp {
             self.bot_context_parts(&bot, files, self.app_access.socket.is_some(), false);
         let prompt = format!(
             "{soul}\n\n{memory}\n\n{}",
-            habits::habit_run_brief(&habit, now)
+            habits::habit_run_brief(&habit, now, event.as_ref())
         );
         self.send_turn(
             &run_id,
@@ -468,6 +512,7 @@ impl BenCodeApp {
             }),
             report,
             started_at: run.started_at,
+            event: run.event.as_ref().map(TriggerEvent::summary),
         };
         if let Some(dir) = crate::app::bot_files::bot_files_dir(&run.bot) {
             let habit_id = run.habit.id.clone();
@@ -674,7 +719,17 @@ pub fn habits_action(
         "habits.add" => {
             let name = required(input.get("name"), "name", 80)?;
             let instructions = required(input.get("instructions"), "instructions", 4_000)?;
-            let schedule = habits::habit_schedule(input.get("schedule"))?;
+            let trigger = input
+                .get("trigger")
+                .map(triggers::habit_trigger)
+                .transpose()?
+                .flatten();
+            // A habit on events keeps a schedule for MonoCode, which it
+            // does not run on.
+            let schedule = match (input.get("schedule"), &trigger) {
+                (None, Some(_)) => habits::habit_schedule(Some(&json!({ "kind": "daily" })))?,
+                (schedule, _) => habits::habit_schedule(schedule)?,
+            };
             let habit = habits::update_habits(dir, |mut list| {
                 if list.len() >= habits::HABITS_MAX {
                     return Err(format!(
@@ -682,7 +737,8 @@ pub fn habits_action(
                         habits::HABITS_MAX
                     ));
                 }
-                let created = habits::new_habit(&name, &instructions, schedule.clone(), now);
+                let mut created = habits::new_habit(&name, &instructions, schedule.clone(), now);
+                created.trigger = trigger.clone();
                 list.push(created.clone());
                 Ok((list, created))
             })?;
@@ -701,6 +757,11 @@ pub fn habits_action(
                 .get("schedule")
                 .map(|v| habits::habit_schedule(Some(v)))
                 .transpose()?;
+            // `null` takes it back to its schedule.
+            let trigger = input
+                .get("trigger")
+                .map(triggers::habit_trigger)
+                .transpose()?;
             let enabled = match input.get("enabled") {
                 None => None,
                 Some(Value::Bool(on)) => Some(*on),
@@ -718,11 +779,16 @@ pub fn habits_action(
                 if let Some(schedule) = &schedule {
                     next.schedule = schedule.clone();
                 }
+                if let Some(trigger) = &trigger {
+                    next.trigger = trigger.clone();
+                }
                 if let Some(on) = enabled {
                     next.enabled = on;
                 }
-                // A new schedule, or turning it back on, counts from now.
-                if schedule.is_some() || (next.enabled && !current.enabled) {
+                // A new schedule, back on a schedule, or turning it back
+                // on, counts from now.
+                let back_on_schedule = current.on_events() && !next.on_events();
+                if schedule.is_some() || back_on_schedule || (next.enabled && !current.enabled) {
                     next.next_run_at = next.schedule.next_run_at(now);
                 }
                 let list = list
@@ -849,6 +915,61 @@ mod tests {
         )
         .unwrap();
         assert_eq!(removed["removed"], "CI");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn habits_on_events_are_managed_through_the_cli() {
+        let dir = std::env::temp_dir().join(format!(
+            "bencode-habit-triggers-{}",
+            crate::app_cli::random_hex(6)
+        ));
+        crate::bots::files::load(&dir).unwrap();
+        let none = HashMap::new();
+        let now = 1_760_000_000_000;
+        let (added, _) = habits_action(
+            &dir,
+            "habits.add",
+            &input(json!({
+                "name": "Triage", "instructions": "Triage what I am asked",
+                "trigger": { "kind": "github.mention", "repo": "acme/shop", "allow": ["alice"] }
+            })),
+            &none,
+            now,
+        )
+        .unwrap();
+        let id = added["habit"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            added["habit"]["schedule"],
+            "When asked on GitHub in acme/shop"
+        );
+        assert_eq!(added["habit"]["nextRun"], Value::Null);
+        assert_eq!(added["habit"]["trigger"]["allow"], json!(["alice"]));
+        let saved = habits::load_habits(&dir).unwrap();
+        assert!(saved[0].on_events());
+        assert_eq!(saved[0].schedule.schedule_kind, "daily");
+        assert!(
+            habits_action(
+                &dir,
+                "habits.add",
+                &input(json!({ "name": "x", "instructions": "x", "trigger": { "kind": "github.prOpened" } })),
+                &none,
+                now,
+            )
+            .is_err()
+        );
+        // Back on its schedule, it is due again from now.
+        let (back, _) = habits_action(
+            &dir,
+            "habits.update",
+            &input(json!({ "id": id, "trigger": null })),
+            &none,
+            now,
+        )
+        .unwrap();
+        assert_eq!(back["habit"]["schedule"], "Daily at 09:00");
+        assert!(back["habit"]["nextRun"].is_string());
+        assert!(!habits::load_habits(&dir).unwrap()[0].on_events());
         std::fs::remove_dir_all(&dir).ok();
     }
 

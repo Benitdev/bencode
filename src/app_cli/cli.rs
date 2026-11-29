@@ -173,8 +173,21 @@ Actions:
                   "dayOfWeek", 0 = Sunday); time is local 24-hour HH:MM.
                   Each run is a hidden session that posts to this chat only
                   when it has something worth saying.
+                  Pass "trigger" instead of "schedule" to run once per event,
+                  polled every 5 minutes ("everyMinutes" 2-1440):
+                  {"kind":"github.prOpened","repo":"owner/name"}
+                  {"kind":"github.checksFailed","repo":"owner/name"} (repo
+                  optional: the user's open PRs anywhere)
+                  {"kind":"github.mention","repo":"owner/name"} (@<you> in an
+                  issue, PR or comment, or the label bot:<you>)
+                  {"kind":"backlog.assigned","project":"KEY"} (optional)
+                  {"kind":"backlog.mention","project":"KEY"} (optional)
+                  <you> is your name in lower case, words joined by "-".
+                  Only the user's own events run it; "allow":["login"] adds
+                  others. The event's link, title and text come with the run.
   habits.update  {"id":"...","name":"...","instructions":"...",
-                  "schedule":{...},"enabled":false}  Change or pause one.
+                  "schedule":{...},"trigger":{...},"enabled":false}  Change
+                  or pause one; "trigger":null puts it back on its schedule.
   habits.run     {"id":"..."}  Run one within a minute, to try it out.
   habits.remove  {"id":"..."}
   board.list     {}  Bot only. Your board: each task's id, title, project,
@@ -223,6 +236,7 @@ Actions:
                   {"type":"choices","options":["First choice","Second choice"]}
                   {"type":"habit","name":"...","instructions":"...",
                    "schedule":{"kind":"daily","time":"09:00"}}
+                   or "trigger":{...} instead of "schedule", as habits.add.
   report.ask     {"question":"...","options":["A","B"],"timeoutMs":100000}
                   Session a bot started only. Ask the bot and wait for its
                   (or the user's) answer: {"status":"answered","answer":...}.

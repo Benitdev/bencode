@@ -38,6 +38,7 @@ pub mod frame_bench;
 pub mod git_actions;
 pub mod github_accounts;
 pub mod go_to_definition;
+pub mod habit_triggers;
 pub mod habits;
 pub mod harness_updates;
 pub mod ids;

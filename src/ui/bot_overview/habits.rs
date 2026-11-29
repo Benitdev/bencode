@@ -18,6 +18,7 @@ use crate::app::BenCodeApp;
 use crate::app::bot_overview::{HabitRoute, OverviewTab};
 use crate::bots::Bot;
 use crate::bots::habits::{self, Habit, HabitOutcome, HabitRun, TodayState};
+use crate::bots::triggers::{self, TriggerKind};
 use crate::schedule::{ScheduleKind, WEEKDAYS};
 use crate::ui::app_callback::on_value;
 use crate::ui::rows::{ListRow, row_button};
@@ -245,8 +246,8 @@ impl BenCodeApp {
         let line = match running {
             Some(since) => format!("Running now · {}", duration(now - since)),
             None if starting => "Starting…".to_string(),
-            None if habit.enabled => habit.schedule.label(),
-            None => format!("Paused · {}", habit.schedule.label()),
+            None if habit.enabled => habit.when_label(),
+            None => format!("Paused · {}", habit.when_label()),
         };
         let tile = match running {
             Some(_) => crate::ui::spinner::pulse_dot(self.bot_color(bot), 8.0, cx),
@@ -368,9 +369,26 @@ impl BenCodeApp {
         let runs = habit.runs.clone().unwrap_or_default();
         let next = if starting {
             Some("Starting…".to_string())
+        } else if habit.on_events() {
+            None
         } else {
             habit.enabled.then(|| when(habit.next_run_at, now))
         };
+        let trigger = habit.trigger.as_ref();
+        let handle = triggers::mention_handle(&bot.display_name());
+        let ask = trigger.and_then(|trigger| trigger.how_to_ask(&handle));
+        let asked_by = trigger.filter(|t| t.kind.is_some()).map(|trigger| {
+            if trigger.allow.is_empty() {
+                "Only you".to_string()
+            } else {
+                format!("You, {}", trigger.allow.join(", "))
+            }
+        });
+        let watch_error = self
+            .habits
+            .triggers
+            .error(&bot.id, &habit.id)
+            .map(|error| format!("Could not watch: {error}"));
         let recent = section("Recent runs", fg)
             .children(running.map(|since| {
                 div()
@@ -419,13 +437,22 @@ impl BenCodeApp {
                     .child(property(
                         "Runs",
                         if habit.enabled {
-                            habit.schedule.label()
+                            habit.when_label()
                         } else {
                             "Paused".to_string()
                         },
                         fg,
                     ))
-                    .children(next.map(|next| property("Next", next, fg))),
+                    .children(next.map(|next| property("Next", next, fg)))
+                    .children(ask.map(|ask| property("To ask", ask, fg)))
+                    .children(asked_by.map(|who| property("Asked by", who, fg)))
+                    .children(watch_error.map(|error| {
+                        div()
+                            .py_1()
+                            .text_size(Text::Base.px())
+                            .text_color(Status::Failed.color(fg))
+                            .child(error)
+                    })),
             )
             .child(
                 section("What it does", fg).child(
@@ -509,7 +536,15 @@ impl BenCodeApp {
                             .min_w_0()
                             .truncate()
                             .text_color(fg.ink(Ink::Strong))
-                            .child(outcome_label(run.outcome)),
+                            .child(match &run.event {
+                                // "Posted · acme/shop#12: Fix login"
+                                Some(event) => format!(
+                                    "{} · {}",
+                                    outcome_label(run.outcome),
+                                    event.split(" — ").next().unwrap_or(event)
+                                ),
+                                None => outcome_label(run.outcome).to_string(),
+                            }),
                     )
                     .child(
                         div()
@@ -576,6 +611,7 @@ impl BenCodeApp {
             .into_any_element();
         let schedule = &form.schedule;
         let kind = ScheduleKind::parse(&schedule.schedule_kind).unwrap_or(ScheduleKind::Daily);
+        // The clock's kinds, then the events a habit can run on.
         let kinds = [
             ScheduleKind::Daily,
             ScheduleKind::Weekdays,
@@ -583,7 +619,14 @@ impl BenCodeApp {
             ScheduleKind::Hourly,
         ]
         .into_iter()
-        .map(|kind| Choice::new(kind.id(), kind.label()));
+        .map(|kind| Choice::new(kind.id(), kind.label()))
+        .chain(
+            TriggerKind::ALL
+                .into_iter()
+                .map(|kind| Choice::new(kind.id(), kind.label())),
+        );
+        let trigger = form.trigger;
+        let selected = trigger.map_or(kind.id(), TriggerKind::id);
         let pill = |width: f32, select: Select| div().flex_none().w(px(width)).child(select);
         let mut fields = div()
             .flex()
@@ -592,17 +635,17 @@ impl BenCodeApp {
             .gap(px(6.0))
             .py_0p5()
             .child(pill(
-                112.0,
+                if trigger.is_some() { 168.0 } else { 112.0 },
                 Select::new("new-habit-kind", kinds)
                     .label("Repeats")
                     .size(ControlSize::Sm)
-                    .selected(kind.id())
+                    .selected(selected)
                     .on_change(on_value(cx, |this, value, cx| {
                         let value = value.to_string();
-                        this.set_new_habit_schedule(|s| s.schedule_kind = value, cx);
+                        this.set_new_habit_when(&value, cx);
                     })),
             ));
-        if kind == ScheduleKind::Weekly {
+        if trigger.is_none() && kind == ScheduleKind::Weekly {
             let days = WEEKDAYS
                 .into_iter()
                 .enumerate()
@@ -621,8 +664,12 @@ impl BenCodeApp {
                         })),
                 ));
         }
-        fields = fields.child(div().text_color(fg.ink(Ink::Muted)).child("at"));
-        fields = if kind == ScheduleKind::Hourly {
+        if trigger.is_none() {
+            fields = fields.child(div().text_color(fg.ink(Ink::Muted)).child("at"));
+        }
+        fields = if trigger.is_some() {
+            fields
+        } else if kind == ScheduleKind::Hourly {
             let minutes = [0u8, 15, 30, 45]
                 .into_iter()
                 .map(|minute| Choice::new(minute.to_string(), format!(":{minute:02}")));
@@ -653,10 +700,22 @@ impl BenCodeApp {
                     })),
             ))
         };
-        let next = when(
-            schedule.next_run_at(crate::app::now_ms()),
-            crate::app::now_ms(),
-        );
+        let next = match trigger {
+            Some(_) => "Once per event, from you or the logins below".to_string(),
+            None => when(
+                schedule.next_run_at(crate::app::now_ms()),
+                crate::app::now_ms(),
+            ),
+        };
+        let handle = self
+            .bots
+            .view
+            .as_deref()
+            .and_then(|id| self.bot(id))
+            .map(|bot| triggers::mention_handle(&bot.display_name()))
+            .unwrap_or_else(|| "bot".to_string());
+        let ask = trigger
+            .and_then(|kind| triggers::HabitTrigger::new(kind, "", Vec::new()).how_to_ask(&handle));
         let body = div()
             .id("new-habit-body")
             .flex_1()
@@ -668,7 +727,24 @@ impl BenCodeApp {
                     .px_4()
                     .py_3()
                     .child(property("Runs", fields, fg))
-                    .child(property("Next", next, fg)),
+                    .when_some(trigger, |el, kind| {
+                        el.child(property(
+                            if kind.target_field() == "repo" {
+                                "Repository"
+                            } else {
+                                "Project"
+                            },
+                            form.target.clone(),
+                            fg,
+                        ))
+                        .child(property(
+                            "Asked by",
+                            form.allow.clone(),
+                            fg,
+                        ))
+                    })
+                    .child(property("Next", next, fg))
+                    .children(ask.map(|ask| property("To ask", ask, fg))),
             )
             .child(
                 section("What it does", fg)

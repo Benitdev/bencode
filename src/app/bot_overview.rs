@@ -14,6 +14,7 @@ use crate::app::BenCodeApp;
 use crate::app::bot_files::bot_files_dir;
 use crate::bots::board::Task;
 use crate::bots::habits::{Habit, HabitSchedule};
+use crate::bots::triggers::TriggerKind;
 
 /// MonoCode `MonoSidebar`: `MIN_WIDTH`, `DEFAULT_WIDTH`, and the widest it
 /// may grow (`Math.min(960, …)`).
@@ -53,11 +54,17 @@ pub enum HabitRoute {
     Habit(String),
 }
 
-/// MonoCode `NewHabitPage`'s fields.
+/// MonoCode `NewHabitPage`'s fields, and BenCode's trigger: the event it
+/// runs on instead of the schedule, where it looks and who else may ask.
 pub struct HabitForm {
     pub name: Entity<TextInput>,
     pub instructions: Entity<TextInput>,
     pub schedule: HabitSchedule,
+    pub trigger: Option<TriggerKind>,
+    /// The repository or project key the trigger watches.
+    pub target: Entity<TextInput>,
+    /// Logins besides the user's, separated by commas.
+    pub allow: Entity<TextInput>,
     pub saving: bool,
     pub error: Option<String>,
 }
@@ -504,6 +511,12 @@ impl BenCodeApp {
             }
         })
         .detach();
+        let target = cx.new(|cx| TextInput::new(window, cx).max_len(140));
+        let allow = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .max_len(600)
+                .placeholder("Also from (logins, comma-separated)")
+        });
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
         cx.observe(&instructions, |_, _, cx| cx.notify()).detach();
         let focus = name.read(cx).focus_handle(cx);
@@ -517,6 +530,9 @@ impl BenCodeApp {
                 time: "09:00".into(),
                 day_of_week: 1,
             },
+            trigger: None,
+            target,
+            allow,
             saving: false,
             error: None,
         });
@@ -541,6 +557,27 @@ impl BenCodeApp {
             change(&mut form.schedule);
             cx.notify();
         }
+    }
+
+    /// New habit's "when": a schedule kind, or an event it runs on.
+    pub fn set_new_habit_when(&mut self, value: &str, cx: &mut Context<Self>) {
+        let Some(form) = self.bots.overview.habit_form.as_mut() else {
+            return;
+        };
+        form.trigger = TriggerKind::parse(value);
+        match form.trigger {
+            Some(kind) => {
+                let placeholder = match (kind.target_field(), kind.needs_target()) {
+                    ("repo", true) => "owner/repo",
+                    ("repo", false) => "owner/repo (any of yours when empty)",
+                    _ => "Project key (any when empty)",
+                };
+                form.target
+                    .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+            }
+            None => form.schedule.schedule_kind = value.to_string(),
+        }
+        cx.notify();
     }
 
     /// Whether New habit can be created: a name and instructions, not saving.
@@ -575,6 +612,30 @@ impl BenCodeApp {
             .take(4_000)
             .collect();
         let schedule = form.schedule.clone();
+        let trigger = match form.trigger {
+            None => None,
+            Some(kind) => {
+                let mut input = serde_json::Map::new();
+                input.insert("kind".into(), kind.id().into());
+                let target = form.target.read(cx).text().trim().to_string();
+                if !target.is_empty() {
+                    input.insert(kind.target_field().into(), target.into());
+                }
+                let allow = crate::bots::triggers::parse_allow(&form.allow.read(cx).text());
+                if !allow.is_empty() {
+                    input.insert("allow".into(), allow.into());
+                }
+                match crate::bots::triggers::habit_trigger(&input.into()) {
+                    Ok(trigger) => trigger,
+                    Err(err) => {
+                        form.saving = false;
+                        form.error = Some(err);
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        };
         let Some(dir) = bot_files_dir(&bot) else {
             return;
         };
@@ -586,12 +647,13 @@ impl BenCodeApp {
                         crate::bots::habits::HABITS_MAX
                     ));
                 }
-                let habit = crate::bots::habits::new_habit(
+                let mut habit = crate::bots::habits::new_habit(
                     &name,
                     &instructions,
                     schedule.clone(),
                     crate::app::now_ms(),
                 );
+                habit.trigger = trigger.clone();
                 list.push(habit);
                 Ok((list, ()))
             })
