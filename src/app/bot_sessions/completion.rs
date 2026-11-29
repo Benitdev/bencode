@@ -483,10 +483,13 @@ mod tests {
                 title: "Fix the build".into(),
                 retry_of: Some("app-m-r0".into()),
             }),
+            // What the session said of itself rides along with its task.
+            worker_report: Some(json!({ "outcome": "failed", "summary": "Linker error" })),
             ..failed
         };
         let (text, _) = completion_message(std::slice::from_ref(&task));
         assert!(text.contains("board task"));
+        assert!(text.contains(r#""workerReport":{"outcome":"failed","summary":"Linker error"}"#));
         assert!(
             text.contains(
                 r#""task":{"id":"task-r1","title":"Fix the build","retryOf":"app-m-r0"}"#

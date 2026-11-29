@@ -994,12 +994,42 @@ mod tests {
     }
 
     #[test]
+    fn a_habit_keeps_its_trigger_window_and_read_only_together() {
+        // A file from before either reads as it always did.
+        assert!(parse_habits(FILE).iter().all(|habit| {
+            !habit.on_events()
+                && !habit.read_only
+                && habit.schedule.every_hours.is_none()
+                && habit.schedule.until.is_none()
+        }));
+        let file = r#"[
+            {"id":"l","name":"Look","instructions":"Look","enabled":true,"nextRunAt":10,"readOnly":true,
+             "schedule":{"scheduleKind":"weekdays","time":"08:00","everyHours":4,"until":"20:00"},
+             "trigger":{"kind":"github.mention","repo":"acme/shop"},"custom":1}
+        ]"#;
+        let habits = parse_habits(file);
+        let habit = &habits[0];
+        assert!(habit.read_only && habit.on_events());
+        assert_eq!(habit.schedule.every_hours, Some(4));
+        assert_eq!(habit.extra.keys().collect::<Vec<_>>(), ["custom"]);
+        // On events, it is never due by the clock, window or not.
+        assert!(due_habits(&habits, 20, &HashSet::new()).0.is_empty());
+        assert!(habit_run_brief(habit, 0, None).contains("This habit only looks"));
+        let saved: Value = serde_json::from_str(&serialize_habits(&habits)).unwrap();
+        assert_eq!(saved[0]["readOnly"], json!(true));
+        assert_eq!(saved[0]["schedule"]["everyHours"], json!(4));
+        assert_eq!(saved[0]["trigger"]["repo"], "acme/shop");
+        assert_eq!(saved[0]["custom"], json!(1));
+        assert_eq!(parse_habits(&serialize_habits(&habits)), habits);
+    }
+
+    #[test]
     fn a_read_only_habit_says_so_and_keeps_to_looking() {
         let schedule = habit_schedule(Some(&json!({ "kind": "daily" }))).unwrap();
         let mut habit = new_habit("Look", "Look around", schedule, 0);
-        assert!(!habit_run_brief(&habit, 0).contains("only looks"));
+        assert!(!habit_run_brief(&habit, 0, None).contains("only looks"));
         habit.read_only = true;
-        assert!(habit_run_brief(&habit, 0).contains("This habit only looks"));
+        assert!(habit_run_brief(&habit, 0, None).contains("This habit only looks"));
         let text = serialize_habits(std::slice::from_ref(&habit));
         assert!(text.contains("\"readOnly\": true"));
         let read = parse_habits(&text);
