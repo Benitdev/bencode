@@ -3,10 +3,12 @@
 //! stops, archives and deletes sessions in its projects, saves drafts,
 //! picks and makes worktrees and files sessions in folders. Starting one
 //! and its launch card are `launches.rs`; the results that come back to the
-//! Bot when the sessions it watches stop are `completion.rs`.
+//! Bot when the sessions it watches stop are `completion.rs`; what those
+//! sessions report to it meanwhile, and its answers, are `workers.rs`.
 
 mod completion;
 mod launches;
+mod workers;
 
 use gpui::Context;
 use serde_json::{Map, Value, json};
@@ -331,6 +333,7 @@ impl BenCodeApp {
                 json!({ "cwd": cwd, "folders": folders })
             }),
             "folders.move" => self.move_to_folder(&caller, &input, cx),
+            "sessions.answer" => self.answer_worker_call(&caller, &input, cx),
             _ => Err(format!("Unknown app action: {action}")),
         };
         match result {

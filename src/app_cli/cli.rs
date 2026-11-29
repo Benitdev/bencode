@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::server::MAX_REQUEST;
 
 const USAGE: &str = r#"BenCode app access — for a bot's own conversation and its habits' runs.
+A session a bot's chat started may call the report.* actions and nothing else.
 
 Usage: {cli} ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -86,6 +87,13 @@ Actions:
                   stop, archive and delete cannot target the calling session,
                   bot chats, habit runs or orchestration workers. Sessions
                   must belong to the chosen project.
+  sessions.answer {"sessionId":"...","askId":"...","answer":"..."}
+                  Bot only. Answer a question a session you started asked
+                  (it arrives as a worker notification). The session gets
+                  it at once if it is waiting, else as its next message.
+                  sessions.start and board.start take "silenceMinutes"
+                  (default 15, 0 for never): how long a running session may
+                  show no activity before you are told.
   worktrees.list {}  Working copies in this project, with paths and branches.
   worktrees.create {"branch":"feature/name","base":"HEAD","existing":false}
                   Create a worktree on a named new branch from base (a branch
@@ -166,12 +174,32 @@ Actions:
                   done:false to reopen it. title changes it; prompt only
                   before the task has started.
   board.remove   {"id":"..."}
+  board.gate     {"id":"...","question":"Ship behind a flag?",
+                  "options":["Flag","Ship"]}
+                  Hold a task on a decision for the user: it shows on the
+                  board, where the user may choose (you are told), and
+                  board.start refuses the task until it is resolved.
+  board.resolveGate {"id":"...","answer":"..."}
+                  Resolve it yourself, once the user answered in chat.
   chat.card      Bot or habit only. Post a card to the bot's chat:
                   {"type":"pr","repo":"owner/repo","number":123,"note":"..."}
                   {"type":"session","sessionId":"...","note":"..."}
                   {"type":"choices","options":["First choice","Second choice"]}
                   {"type":"habit","name":"...","instructions":"...",
                    "schedule":{"kind":"daily","time":"09:00"}}
+  report.ask     {"question":"...","options":["A","B"],"timeoutMs":100000}
+                  Session a bot started only. Ask the bot and wait for its
+                  (or the user's) answer: {"status":"answered","answer":...}.
+                  timeoutMs (default 100000, at most 3600000) should stay
+                  under your shell tool's limit; on "status":"timeout" call
+                  report.wait later, or end your turn and get the answer as
+                  your next message.
+  report.wait    {"askId":"...","timeoutMs":100000}  Wait again for an answer.
+  report.escalate {"reason":"..."}  Tell the bot you are blocked or something
+                  is wrong beyond your brief. Does not wait.
+  report.heartbeat {"note":"..."}  A progress note at a milestone.
+  report.done    {"outcome":"succeeded","summary":"..."}  Or "failed". Your
+                  last step: what you did, how you checked it, what is left.
 
 The output is one JSON line: {"ok":true,"result":...} or {"ok":false,"error":"..."}.
 Input must be a JSON object; unknown fields are rejected rather than ignored.
@@ -211,8 +239,14 @@ pub fn run(args: Vec<String>) -> i32 {
         );
         return 1;
     };
-    let line = json!({ "token": token, "action": action, "input": input, "requestId": request_id });
-    match super::server::call(Path::new(&socket), &line) {
+    let reply = if super::report::waits(&action) {
+        super::report::call_waiting(Path::new(&socket), &token, &action, input, &request_id)
+    } else {
+        let line =
+            json!({ "token": token, "action": action, "input": input, "requestId": request_id });
+        super::server::call(Path::new(&socket), &line)
+    };
+    match reply {
         Ok(reply) if reply.get("ok").and_then(Value::as_bool) == Some(true) => {
             println!("{reply}");
             0
@@ -385,6 +419,9 @@ mod tests {
         assert!(parse_args(&args(&["artifacts.read", "--json", "[1]"])).is_err());
         assert!(parse_args(&args(&["artifacts.read", "--request-id", "a b"])).is_err());
         assert!(help().contains("artifacts.write"));
+        for action in super::super::input::actions() {
+            assert!(help().contains(action), "{action} is not in the help");
+        }
     }
 
     #[test]

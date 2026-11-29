@@ -6,8 +6,9 @@
 //! `bot_sessions/` (sessions, worktrees, folders); chat cards here.
 //!
 //! A token belongs to one conversation and works only while a turn of it
-//! runs (MonoCode `APP_TURN_INACTIVE`): a Bot's own chat, or a run of one
-//! of its habits.
+//! runs (MonoCode `APP_TURN_INACTIVE`): a Bot's own chat, a run of one
+//! of its habits, or a session its chat started, which reaches `report.*`
+//! only (`bot_sessions/workers.rs`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -102,9 +103,10 @@ impl BenCodeApp {
     }
 
     /// Whether `session_id`'s turns get `bencode app`, while the socket is
-    /// open.
+    /// open: a worker's for `report.*` alone.
     pub(crate) fn has_app_access(&self, session_id: &str) -> bool {
-        self.app_access.socket.is_some() && self.app_caller(session_id).is_some()
+        self.app_access.socket.is_some()
+            && (self.app_caller(session_id).is_some() || self.worker_link(session_id).is_some())
     }
 
     /// MonoCode `monoOf`: the Bot a session works for.
@@ -132,11 +134,25 @@ impl BenCodeApp {
             .iter()
             .find(|(_, token)| **token == call.request.token)
             .map(|(session, _)| session.clone());
-        let Some(caller) = session.and_then(|session| self.app_caller(&session)) else {
+        let caller = session
+            .as_deref()
+            .and_then(|session| self.app_caller(session));
+        // A session a Bot started, never one of the Bot's own.
+        let worker = match &caller {
+            None => session
+                .as_deref()
+                .and_then(|session| self.worker_link(session)),
+            Some(_) => None,
+        };
+        let Some(running) = caller
+            .as_ref()
+            .map(|c| c.session.clone())
+            .or_else(|| worker.as_ref().map(|w| w.session.clone()))
+        else {
             call.fail("Connection revoked or unauthorized", false);
             return;
         };
-        if !self.is_agent_running_in(&caller.session) {
+        if !self.is_agent_running_in(&running) {
             call.fail(TURN_INACTIVE, false);
             return;
         }
@@ -152,6 +168,12 @@ impl BenCodeApp {
             call.fail(error, true);
             return;
         }
+        let Some(caller) = caller else {
+            if let Some(worker) = worker {
+                self.worker_call(worker, &action, input, call, cx);
+            }
+            return;
+        };
         let domain = action.split('.').next().unwrap_or("");
         match domain {
             "artifacts" => self.artifact_call(caller.session, call, cx),
@@ -184,6 +206,10 @@ impl BenCodeApp {
                 self.bot_sessions_call(caller, &action, input, call, cx)
             }
             "chat" => self.chat_card_call(caller, input, call, cx),
+            "report" => call.fail(
+                "Only a session a bot started reports to it; answer with sessions.answer",
+                false,
+            ),
             _ => call.fail(format!("Unknown app action: {action}"), true),
         }
     }

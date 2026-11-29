@@ -29,6 +29,9 @@ pub struct CompletionResult {
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What the session said of its work (`report.done`), when it did.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_report: Option<Value>,
     /// The whole reply, from which a group's report takes its share.
     #[serde(skip)]
     reply: String,
@@ -110,6 +113,7 @@ pub fn completion_result(
         result,
         truncated,
         error,
+        worker_report: None,
         reply,
     }
 }
@@ -196,6 +200,8 @@ struct Batch {
 #[derive(Default)]
 pub struct BotSessionsState {
     batches: Vec<Batch>,
+    /// The sessions its chat started, reporting back (`workers.rs`).
+    pub(super) workers: super::workers::WorkersState,
 }
 
 impl BenCodeApp {
@@ -271,18 +277,16 @@ impl BenCodeApp {
                     if watched.session == session_id && watched.result.is_none() {
                         let error = (outcome == Some(DoneStatus::Failed))
                             .then(|| "The agent turn failed.".to_string());
-                        frozen.push((
-                            bi,
-                            wi,
-                            completion_result(
-                                session,
-                                &watched.request,
-                                &watched.project,
-                                &watched.prompt,
-                                outcome,
-                                error,
-                            ),
-                        ));
+                        let mut result = completion_result(
+                            session,
+                            &watched.request,
+                            &watched.project,
+                            &watched.prompt,
+                            outcome,
+                            error,
+                        );
+                        result.worker_report = self.worker_report(session_id);
+                        frozen.push((bi, wi, result));
                     }
                 }
             }
@@ -297,6 +301,9 @@ impl BenCodeApp {
                 }
             }
         }
+        // A stopped worker is not sent the answers it missed.
+        let deliver = outcome != Some(DoneStatus::Cancelled);
+        self.worker_turn_settled(session_id, deliver, cx);
         self.release_completions(cx);
     }
 
@@ -348,30 +355,40 @@ impl BenCodeApp {
                 unattended: true,
                 ..Default::default()
             };
-            let session = batch.bot_session;
-            // Receipt ids keep a report from going twice.
-            let delivered = self
-                .sessions
-                .iter()
-                .find(|s| s.id == session)
-                .is_some_and(|s| {
-                    s.blocks.iter().any(|b| {
-                        b.extra.get("appRequestId").and_then(Value::as_str) == Some(id.as_str())
-                    })
-                })
-                || self.thread(&session).is_some_and(|t| {
-                    t.queue.iter().any(|q| {
-                        q.extra.get("appRequestId").and_then(Value::as_str) == Some(id.as_str())
-                    })
-                });
-            if delivered {
-                continue;
-            }
-            if self.is_agent_running_in(&session) {
-                self.thread_mut(&session).queue.push(input);
-            } else {
-                self.send_turn(&session, input, cx);
-            }
+            self.post_to_bot(&batch.bot_session, &id, input, cx);
+        }
+    }
+
+    /// A hidden turn of a Bot's chat, receipt `id`: now if it is idle, else
+    /// after its turn; never twice.
+    pub(super) fn post_to_bot(
+        &mut self,
+        session: &str,
+        id: &str,
+        input: TurnInput,
+        cx: &mut Context<Self>,
+    ) {
+        let delivered = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .is_some_and(|s| {
+                s.blocks
+                    .iter()
+                    .any(|b| b.extra.get("appRequestId").and_then(Value::as_str) == Some(id))
+            })
+            || self.thread(session).is_some_and(|t| {
+                t.queue
+                    .iter()
+                    .any(|q| q.extra.get("appRequestId").and_then(Value::as_str) == Some(id))
+            });
+        if delivered {
+            return;
+        }
+        if self.is_agent_running_in(session) {
+            self.thread_mut(session).queue.push(input);
+        } else {
+            self.send_turn(session, input, cx);
         }
     }
 }

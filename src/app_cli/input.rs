@@ -46,8 +46,10 @@ pub const FIELDS: &[(&str, &[&str])] = &[
             "besideSessionId",
             "project",
             "notifyOnComplete",
+            "silenceMinutes",
         ],
     ),
+    ("sessions.answer", &["sessionId", "askId", "answer"]),
     ("worktrees.list", &["project"]),
     (
         "worktrees.create",
@@ -99,8 +101,16 @@ pub const FIELDS: &[(&str, &[&str])] = &[
             "worktreeBase",
             "worktreeCwd",
             "notifyOnComplete",
+            "silenceMinutes",
         ],
     ),
+    ("board.gate", &["id", "question", "options"]),
+    ("board.resolveGate", &["id", "answer"]),
+    ("report.done", &["outcome", "summary"]),
+    ("report.heartbeat", &["note"]),
+    ("report.ask", &["question", "options", "timeoutMs"]),
+    ("report.wait", &["askId", "timeoutMs"]),
+    ("report.escalate", &["reason"]),
     (
         "chat.card",
         &[

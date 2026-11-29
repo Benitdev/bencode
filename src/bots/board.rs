@@ -4,6 +4,8 @@
 //! started it is linked to that session, and where it sits (To do,
 //! Running, Review, Done) follows from the session's state, except Done,
 //! which someone decides: the Bot after reviewing its result, or the user.
+//! A task may be held by a decision gate (`board.gate`): a question for
+//! the user, which keeps it from starting until someone resolves it.
 //!
 //! Every change is made over the version read (`update_board`); fields
 //! this version does not model round-trip.
@@ -41,8 +43,30 @@ pub struct Task {
     pub done_at: Option<i64>,
     #[serde(default)]
     pub created_at: i64,
+    /// The decision it waits on, or the last one made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<Gate>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// A decision a task waits on: a question, maybe with choices, until
+/// answered by the Bot or the user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Gate {
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    /// `bot` or `user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<i64>,
 }
 
 impl Task {
@@ -53,6 +77,11 @@ impl Task {
         } else {
             &self.prompt
         }
+    }
+
+    /// The decision it still waits on.
+    pub fn open_gate(&self) -> Option<&Gate> {
+        self.gate.as_ref().filter(|gate| gate.answer.is_none())
     }
 }
 
@@ -174,6 +203,17 @@ pub enum Edit {
     Remove {
         id: String,
     },
+    /// Held until a decision is made.
+    Gate {
+        id: String,
+        question: String,
+        options: Vec<String>,
+    },
+    ResolveGate {
+        id: String,
+        answer: String,
+        by: &'static str,
+    },
 }
 
 /// `edit` applied to `tasks`: the board after it, and the task it touched
@@ -221,6 +261,7 @@ pub fn apply(
                 session_id: session_id.clone(),
                 done_at: None,
                 created_at: now,
+                gate: None,
                 extra: Map::new(),
             });
             tasks.len() - 1
@@ -260,6 +301,43 @@ pub fn apply(
             let index = find(&tasks, id)?;
             tasks.remove(index);
             return Ok((tasks, None));
+        }
+        Edit::Gate {
+            id,
+            question,
+            options,
+        } => {
+            let index = find(&tasks, id)?;
+            let task = &mut tasks[index];
+            if task.done_at.is_some() {
+                return Err("That task is done; reopen it with board.update first".into());
+            }
+            let same = task
+                .open_gate()
+                .is_some_and(|gate| &gate.question == question && &gate.options == options);
+            if !same {
+                task.gate = Some(Gate {
+                    question: question.clone(),
+                    options: options.clone(),
+                    created_at: now,
+                    answer: None,
+                    resolved_by: None,
+                    resolved_at: None,
+                });
+            }
+            index
+        }
+        Edit::ResolveGate { id, answer, by } => {
+            let index = find(&tasks, id)?;
+            let gate = tasks[index]
+                .gate
+                .as_mut()
+                .filter(|gate| gate.answer.is_none())
+                .ok_or_else(|| "That task has no open gate".to_string())?;
+            gate.answer = Some(answer.clone());
+            gate.resolved_by = Some((*by).to_string());
+            gate.resolved_at = Some(now);
+            index
         }
     };
     let task = tasks[touched].clone();
@@ -305,7 +383,53 @@ mod tests {
             session_id: None,
             done_at: None,
             created_at: 1,
+            gate: None,
             extra: Map::new(),
+        }
+    }
+
+    #[test]
+    fn a_gate_holds_a_task_until_resolved() {
+        let gate = |question: &str| Edit::Gate {
+            id: "a".into(),
+            question: question.into(),
+            options: vec!["Yes".into(), "No".into()],
+        };
+        let (tasks, touched) = apply(vec![task("a")], &gate("Ship it?"), 5).unwrap();
+        let held = touched.unwrap();
+        assert_eq!(held.open_gate().unwrap().question, "Ship it?");
+        // The same gate again keeps when it was set.
+        let (tasks, touched) = apply(tasks, &gate("Ship it?"), 6).unwrap();
+        assert_eq!(touched.unwrap().open_gate().unwrap().created_at, 5);
+
+        let resolve = Edit::ResolveGate {
+            id: "a".into(),
+            answer: "Yes".into(),
+            by: "user",
+        };
+        let (tasks, touched) = apply(tasks, &resolve, 7).unwrap();
+        let task = touched.unwrap();
+        assert!(task.open_gate().is_none());
+        let made = task.gate.unwrap();
+        assert_eq!(made.answer.as_deref(), Some("Yes"));
+        assert_eq!(made.resolved_by.as_deref(), Some("user"));
+        assert!(apply(tasks.clone(), &resolve, 8).is_err());
+        // It round-trips through the file.
+        assert_eq!(parse_board(&serialize_board(&tasks)), tasks);
+
+        let done = task_done("b");
+        let held = Edit::Gate {
+            id: "b".into(),
+            question: "?".into(),
+            options: vec![],
+        };
+        assert!(apply(vec![done], &held, 9).is_err());
+    }
+
+    fn task_done(id: &str) -> Task {
+        Task {
+            done_at: Some(1),
+            ..task(id)
         }
     }
 

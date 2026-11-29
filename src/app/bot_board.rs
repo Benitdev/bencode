@@ -1,7 +1,8 @@
 //! A Bot's board on the app (`bots/board.rs`): `board.*` from its chat,
 //! `board.start` launching a task's session through `sessions.start` and
-//! linking the two, and the Overview's Board tab acting for the user (mark
-//! done, reopen, remove).
+//! linking the two, decision gates (`board.gate`, `board.resolveGate`), and
+//! the Overview's Board tab acting for the user (mark done, reopen, remove,
+//! choose a gate's answer, which goes back to the Bot).
 
 use gpui::Context;
 use serde_json::{Map, Value, json};
@@ -17,7 +18,7 @@ use crate::bots::board::{self, Column, Edit, PROMPT_MAX, TITLE_MAX, Task};
 const PROMPT_PREVIEW: usize = 300;
 
 /// `board.start`'s options, passed on to `sessions.start`.
-const START_OPTIONS: [&str; 9] = [
+const START_OPTIONS: [&str; 10] = [
     "harness",
     "model",
     "modelSettings",
@@ -27,6 +28,7 @@ const START_OPTIONS: [&str; 9] = [
     "worktreeBase",
     "worktreeCwd",
     "notifyOnComplete",
+    "silenceMinutes",
 ];
 
 impl BenCodeApp {
@@ -58,6 +60,20 @@ impl BenCodeApp {
         if let Some(session) = &task.session_id {
             view["sessionId"] = json!(session);
             view["sessionStatus"] = json!(state.map_or("Not loaded", |s| s.label()));
+            let asks: Vec<Value> = self
+                .worker_open_asks(session)
+                .iter()
+                .map(|ask| json!({ "askId": ask.id, "question": ask.question, "options": ask.options }))
+                .collect();
+            if !asks.is_empty() {
+                view["openQuestions"] = json!(asks);
+            }
+            if let Some(report) = self.worker_report(session) {
+                view["workerReport"] = report;
+            }
+        }
+        if let Some(gate) = &task.gate {
+            view["gate"] = serde_json::to_value(gate).unwrap_or(Value::Null);
         }
         view
     }
@@ -177,6 +193,20 @@ impl BenCodeApp {
             "board.remove" => Ok(Edit::Remove {
                 id: required(input.get("id"), "id", 256)?,
             }),
+            "board.gate" => Ok(Edit::Gate {
+                id: required(input.get("id"), "id", 256)?,
+                question: required(input.get("question"), "question", PROMPT_MAX)?,
+                options: crate::bots::coordination::options(input.get("options"))?,
+            }),
+            "board.resolveGate" => Ok(Edit::ResolveGate {
+                id: required(input.get("id"), "id", 256)?,
+                answer: required(
+                    input.get("answer"),
+                    "answer",
+                    crate::bots::coordination::ANSWER_MAX,
+                )?,
+                by: "bot",
+            }),
             _ => Err(format!("Unknown app action: {action}")),
         }
     }
@@ -212,6 +242,15 @@ impl BenCodeApp {
                 };
                 if task.done_at.is_some() {
                     return call.fail("That task is done; reopen it with board.update first", true);
+                }
+                if let Some(gate) = task.open_gate() {
+                    return call.fail(
+                        format!(
+                            "That task waits on a decision: {}. Resolve it with board.resolveGate first",
+                            gate.question
+                        ),
+                        true,
+                    );
                 }
                 // A retry of this call finds the session it made.
                 let retry = format!("app-{}-{}", caller.session, call.request.request_id);
@@ -281,6 +320,50 @@ impl BenCodeApp {
             },
             cx,
         );
+    }
+
+    /// The user's choice on a gate, from the Board: the task is let go and
+    /// its Bot hears the answer.
+    pub fn resolve_board_gate(&mut self, task: &str, answer: String, cx: &mut Context<Self>) {
+        let Some(bot) = self.bots.view.clone() else {
+            return;
+        };
+        let Some(dir) = bot_files_dir(&bot) else {
+            return;
+        };
+        let edit = Edit::ResolveGate {
+            id: task.to_string(),
+            answer,
+            by: "user",
+        };
+        let task = cx.background_executor().spawn(async move {
+            board::update_board(&dir, |tasks| {
+                let (next, touched) = board::apply(tasks, &edit, crate::app::now_ms())?;
+                Ok((next, touched))
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let landed = this.update(cx, |this, cx| {
+                match result {
+                    Ok(Some(task)) => {
+                        this.bots.overview.board_error = None;
+                        this.post_gate_notice(&bot, &task, cx);
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        log::warn!("could not resolve the gate: {err}");
+                        this.bots.overview.board_error = Some(err);
+                    }
+                }
+                this.refresh_bot_overview(&bot, cx);
+                cx.notify();
+            });
+            if let Err(err) = landed {
+                log::debug!("gate resolved after app drop: {err:#}");
+            }
+        })
+        .detach();
     }
 
     pub fn toggle_board_done(&mut self, cx: &mut Context<Self>) {

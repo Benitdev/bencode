@@ -15,6 +15,19 @@ tagging (`docs/releasing.md`).
   compilers, stack traces and agents write it (`src/app.rs:197`,
   `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
   nothing.
+- Sessions a bot starts can now report back to it: `report.ask` waits for
+  the bot's (or the user's) answer, `report.escalate` flags a problem,
+  `report.heartbeat` notes progress and `report.done` hands over an outcome
+  and summary, which joins the completion report. Questions and escalations
+  reach the bot as a hidden turn, queued while it works, and it answers with
+  `sessions.answer`; nothing else of `bencode app` opens to those sessions.
+  The bot also hears when a running session shows no activity for 15
+  minutes (`silenceMinutes` on `sessions.start` and `board.start`, 0 for
+  never).
+- A bot can hold a board task on a decision with `board.gate`: the Board
+  shows the question with its choices, a pick there goes back to the bot,
+  and `board.start` waits until the gate is resolved (`board.resolveGate`).
+  A session's open question shows under its task too, answerable in place.
 
 ## [0.2.5] - 2026-11-27
 

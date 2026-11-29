@@ -73,8 +73,8 @@ bencode/
     ├── notifications.rs      macOS notifications (UNUserNotificationCenter): permission, banners, clicks
     ├── sounds/               the cues (cuelume 0.2.2's recipes, rendered once and played with NSSound)
     ├── monocode_import/      the one-time copy of a MonoCode install's data
-    ├── app_cli/              `bencode app`: the CLI a Bot's agent runs, its socket server, the `artifacts.*` actions
-    ├── bots.rs, bots/        Bots (MonoCode's Monos): the roster's model, the context its turns carry; its files (`SOUL.md`, `MEMORY.md`, hash-checked saves), memory edits, habits, its board (`board.json`), its figure (`figure.rs`: body, eyes, gear and mood on a 12×12 grid) and its digest (`digest.rs`)
+    ├── app_cli/              `bencode app`: the CLI a Bot's agent runs, its socket server, the `artifacts.*` actions, `report.*`'s waits (`report.rs`)
+    ├── bots.rs, bots/        Bots (MonoCode's Monos): the roster's model, the context its turns carry; its files (`SOUL.md`, `MEMORY.md`, hash-checked saves), memory edits, habits, its board (`board.json`, decision gates), what its sessions report back and what each side is told (`coordination.rs`), its figure (`figure.rs`: body, eyes, gear and mood on a 12×12 grid) and its digest (`digest.rs`)
     ├── external_editor.rs    finding and launching VS Code, Cursor, Zed, …
     └── workspace.rs          the file index for Go to File: core's, here or on the project's machine
 ```
@@ -116,7 +116,7 @@ bencode/
 | `tab_scope.rs`, `tab_history.rs`, `workspace_nav.rs` | Which tabs belong to which project or worktree; Back / Forward |
 | `reminders.rs`, `model_catalog.rs` | Session reminders; live model catalogs |
 | `bots.rs` | Bots: create / open / delete / reset, the one in view (over the tabs), the Overview and settings dialog toggles, ⌘I and the Bot reopened at launch, its projects, the standing context a turn carries (soul and memory, each only when its session lacks that version) and its record, the account switch on a usage limit, the idle figures the clock wakes for |
-| `app_calls.rs`, `habits.rs`, `bot_sessions/` | `bencode app`'s calls: the socket's requests checked against the turn's token and dispatched; a Bot's habits run on schedule and on Run now, their posts in its chat; the sessions it starts, their worktrees and folders, and the report when one settles |
+| `app_calls.rs`, `habits.rs`, `bot_sessions/` | `bencode app`'s calls: the socket's requests checked against the turn's token and dispatched; a Bot's habits run on schedule and on Run now, their posts in its chat; the sessions it starts, their worktrees and folders, and the report when one settles; `bot_sessions/workers.rs`: those sessions reporting back (`report.*` only), their questions held until `sessions.answer`, their notices as hidden turns of the Bot, the silence watch |
 | `bot_board.rs` | A Bot's board: `board.*` from its chat, `board.start` launching a task's session through `sessions.start` and linking the two, the Board tab's Mark done / Reopen / Remove |
 | `bot_background.rs`, `bot_menu_bar.rs` | A Bot's own chat background (saved copy, drawn under the Haze); the menu bar icon kept to the roster and its picks |
 | `bot_files.rs`, `bot_overview.rs`, `bot_changes.rs` | A Bot's files on the app (soul field saved on blur with its conflict check, name field, memory facts added / reworded / forgotten, Reset Bot); its Overview (tab, width, the turn on Activity, documents, habits); the Changes tab's per-project status, stage, commit and push |

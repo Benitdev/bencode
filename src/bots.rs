@@ -17,6 +17,7 @@
 //! message of a few emoji stands alone, large (`emojiMessage.ts`).
 
 pub mod board;
+pub mod coordination;
 pub mod digest;
 pub mod figure;
 pub mod files;
@@ -743,7 +744,8 @@ pub fn bot_rules(name: &str, projects: &[(String, String)], app_cli: Option<&str
          soul.read>\"}}`. If the file changed meanwhile, read it again and reapply the requested \
          changes. Never change your soul on your own or edit its files directly.\n</soul_rules>\n\n\
          {APP_MEMORY_RULES}\n\n{HABITS_RULES}\n\n{DELEGATION_RULES}\n\n{HANDOFF_RULES}\n\n\
-         {COMPLETION_RULES}\n\n{BOARD_RULES}\n\n{}",
+         {COMPLETION_RULES}\n\n{BOARD_RULES}\n\n{}\n\n{}",
+        coordination::BOT_RULES,
         app_brief(cli)
     )
 }
@@ -1208,6 +1210,7 @@ mod tests {
         for rules in [
             "<habits_rules>",
             "<session_completion_rules>",
+            "<worker_rules>",
             "app memory.add",
             "app soul.read",
         ] {

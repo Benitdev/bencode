@@ -67,11 +67,15 @@ pub fn habit_post(block: &Block) -> Option<(&str, &str, i64)> {
 }
 
 /// MonoCode `isMonoCompletionPrompt`: the hidden turn the app writes when
-/// sessions a Bot started report back.
+/// sessions a Bot started report back (their results, or BenCode's
+/// worker notices: a question, an escalation, silence, a gate resolved).
 pub fn is_completion_prompt(block: &Block) -> bool {
     block.role == "user"
         && flag(block, "internal")
         && (block.extra.contains_key("monoSessionCompletion")
+            || block
+                .extra
+                .contains_key(crate::bots::coordination::NOTICE_KEY)
             || block
                 .extra
                 .get("appRequestId")
