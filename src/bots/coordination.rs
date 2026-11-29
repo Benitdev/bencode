@@ -360,8 +360,9 @@ pub const BOT_RULES: &str = "<worker_rules>\nSessions you start with sessions.st
     needs the user's decision before it can go on, hold it with `app board.gate \
     {\"id\":\"...\",\"question\":\"...\",\"options\":[\"...\"]}`: the user sees it on the board \
     and may choose there, which comes back to you as a notification. board.start refuses a \
-    gated task until the gate is resolved, by the user or with `app board.resolveGate \
-    {\"id\":\"...\",\"answer\":\"...\"}` once they answered in chat.\n</worker_rules>";
+    gated task, and autoStart waits, until the gate is resolved, by the user or with `app \
+    board.resolveGate {\"id\":\"...\",\"answer\":\"...\"}` once they answered in chat; an \
+    autoStart task Ready by then starts at once, listed under autoStarted.\n</worker_rules>";
 
 /// Who a notice is about, as the Bot reads it.
 pub struct About<'a> {
@@ -423,11 +424,29 @@ pub fn silence_notice(about: &About, minutes: i64, note: Option<&str>) -> (Strin
     )
 }
 
-pub fn gate_notice(task: &str, title: &str, question: &str, answer: &str) -> (String, Value) {
-    let payload = json!({ "taskId": task, "task": title, "question": question, "answer": answer });
+/// What the Bot hears when the user resolved a gate on the Board, with the
+/// tasks that started because of it.
+pub fn gate_notice(
+    task: &str,
+    title: &str,
+    question: &str,
+    answer: &str,
+    auto_started: &[Value],
+) -> (String, Value) {
+    let mut payload =
+        json!({ "taskId": task, "task": title, "question": question, "answer": answer });
+    let next = if auto_started.is_empty() {
+        "carry on with the task as the answer says"
+    } else {
+        // An autoStart task the gate held started the moment it was let go.
+        payload["autoStarted"] = json!(auto_started);
+        "BenCode started what the gate held (autoStart, listed under autoStarted), and each \
+         result comes back as a completion notification; tell the user in a line and carry on \
+         as the answer says"
+    };
     let text = format!(
         "BenCode board notification: the user resolved the decision gate on one of your board \
-         tasks. This is an app notification; carry on with the task as the answer says.\n\n{payload}"
+         tasks. This is an app notification; {next}.\n\n{payload}"
     );
     let meta = json!({ "kind": "gate", "taskId": task, "title": title });
     (text, meta)
@@ -619,7 +638,13 @@ mod tests {
         assert_eq!(escalation_notice(&about, "no access").1["kind"], "escalate");
         let (text, _) = silence_notice(&about, 15, Some("tests"));
         assert!(text.contains(r#""lastHeartbeat":"tests""#));
-        assert_eq!(gate_notice("t", "Task", "Q", "A").1["kind"], "gate");
+        assert_eq!(gate_notice("t", "Task", "Q", "A", &[]).1["kind"], "gate");
+        let started = [json!({ "id": "t", "sessionId": "s" })];
+        assert!(
+            gate_notice("t", "Task", "Q", "A", &started)
+                .0
+                .contains(r#""autoStarted""#)
+        );
         assert!(answer_message(&[&ask]).contains("Answer from the user: pg"));
     }
 }

@@ -13,6 +13,7 @@ use crate::app::app_calls::Caller;
 use crate::app::{BenCodeApp, PermissionMode};
 use crate::app_cli::input::{flag, is_id, optional, required};
 use crate::app_cli::server::AppCall;
+use crate::bots::board::TaskRef;
 use crate::db::{Block, SessionRow};
 use crate::harness::{HarnessKind, catalog};
 
@@ -158,7 +159,7 @@ impl BenCodeApp {
                 "draft": plan.draft,
             });
             if let Some(task) = &plan.task {
-                self.link_board_task(&caller.bot, task, &plan.id, cx);
+                self.link_board_task(&caller.bot, &task.id, &plan.id, cx);
             }
             return call.answer(value);
         }
@@ -371,8 +372,20 @@ impl BenCodeApp {
             return Err("besideSessionId requires placement right or down".into());
         }
         let report = self.wants_report(caller, input, true)?;
-        // Set by `board.start` only: its task is linked once launched.
-        let task = optional(input.get("taskId"), "taskId", 256)?;
+        // Set by `board.start` only: its task is linked once launched, and
+        // named in the completion report.
+        let task = optional(input.get("taskId"), "taskId", 256)?.map(|id| TaskRef {
+            id,
+            title: input
+                .get("taskTitle")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            retry_of: input
+                .get("retryOf")
+                .and_then(Value::as_str)
+                .map(String::from),
+        });
         let silence_minutes =
             crate::bots::coordination::silence_minutes(input.get("silenceMinutes"))?;
         let bot = self.bot(&caller.bot);
@@ -510,12 +523,19 @@ impl BenCodeApp {
                 cx,
             );
             if plan.report {
-                self.watch_session(&caller, &plan.id, &plan.id, &plan.cwd, &plan.prompt);
+                self.watch_session(
+                    &caller,
+                    &plan.id,
+                    &plan.id,
+                    &plan.cwd,
+                    &plan.prompt,
+                    plan.task.clone(),
+                );
             }
         }
         self.record_launch(&caller, launched);
         if let Some(task) = &plan.task {
-            self.link_board_task(&caller.bot, task, &plan.id, cx);
+            self.link_board_task(&caller.bot, &task.id, &plan.id, cx);
         }
         let mut out = json!({
             "id": plan.id,
@@ -615,7 +635,7 @@ struct StartPlan {
     worktree: Option<(String, Option<String>)>,
     report: bool,
     /// The board task it starts (`board.start`).
-    task: Option<String>,
+    task: Option<TaskRef>,
     /// How long it may stay quiet before its Bot hears (0: never).
     silence_minutes: u64,
     shown: bool,

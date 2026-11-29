@@ -374,7 +374,14 @@ impl BenCodeApp {
             cx,
         );
         if let Some(caller) = caller {
-            self.watch_session(caller, &receipt, &worker.session, &worker.project, &text);
+            self.watch_session(
+                caller,
+                &receipt,
+                &worker.session,
+                &worker.project,
+                &text,
+                None,
+            );
         }
         for ask in &asks {
             self.bot_sessions.workers.asks.mark_delivered(&ask.id);
@@ -405,11 +412,13 @@ impl BenCodeApp {
         self.post_to_bot(bot_session, receipt, input, cx);
     }
 
-    /// The user resolved a gate on the Board: the Bot carries on.
+    /// The user resolved a gate on the Board: the Bot carries on, told
+    /// what started on its own because of it.
     pub(crate) fn post_gate_notice(
         &mut self,
         bot: &str,
         task: &crate::bots::board::Task,
+        auto_started: &[Value],
         cx: &mut Context<Self>,
     ) {
         let (Some(bot_session), Some(gate)) = (
@@ -419,7 +428,8 @@ impl BenCodeApp {
             return;
         };
         let answer = gate.answer.as_deref().unwrap_or("");
-        let (text, meta) = coordination::gate_notice(&task.id, &task.title, &gate.question, answer);
+        let (text, meta) =
+            coordination::gate_notice(&task.id, &task.title, &gate.question, answer, auto_started);
         let receipt = format!("board-gate-{}-{}", task.id, gate.resolved_at.unwrap_or(0));
         self.post_notice(&bot_session, &receipt, text, meta, cx);
     }
