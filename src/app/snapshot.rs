@@ -20,7 +20,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use gpui::{AsyncWindowContext, Context, WeakEntity, Window, px, size};
+use gpui::{AsyncWindowContext, Context, Focusable, WeakEntity, Window, px, size};
 
 use crate::app::surfaces::Surface;
 use crate::app::{AgentRun, BenCodeApp, InspectorMode};
@@ -387,8 +387,16 @@ const SCENES: &[(&str, SetUp)] = &[
     }),
     ("command-palette", |app, window, cx| {
         app.open_quick_open_from(window, true, cx);
+        window.focus(&app.quick_open_input.read(cx).focus_handle(cx), cx);
+    }),
+    // ⌘K, its field with the keyboard (the caret and focus ring).
+    ("search", |app, window, cx| {
+        app.close_quick_open(cx);
+        app.open_search_modal(cx);
+        window.focus(&app.search_modal_input.read(cx).focus_handle(cx), cx);
     }),
     ("settings", |app, _, cx| {
+        app.close_search_modal(cx);
         app.close_quick_open(cx);
         app.close_surface(cx);
         app.open_settings(cx);

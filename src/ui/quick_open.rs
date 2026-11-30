@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bencode_ui::primitives::{Icon, IconName};
+use bencode_ui::primitives::Icon;
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use bencode_ui::typography::KbdCombo;
 use gpui::{
@@ -27,7 +27,7 @@ use crate::app::command_catalog::{PaletteCommand, Scope, palette};
 use crate::ui::composer::focus_later;
 use crate::ui::file_tree::resolve_entry_icon;
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, SearchField, Text, Tone as _};
 
 /// MonoCode `MAX_RECENTS`, `MAX_RESULTS`.
 const MAX_RECENTS: usize = 30;
@@ -726,26 +726,18 @@ impl BenCodeApp {
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(crate::ui::frost::dialog_frost(7.0, colors.surface, cx))
                     .child(
+                        // The app's search field, as Search (⌘K) heads with.
                         div().pb_1p5().child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py(px(10.0))
+                                .p_1p5()
                                 .border_b_1()
                                 .border_color(colors.border)
                                 .child(
-                                    Icon::new(IconName::Search)
-                                        .size(IconSize::Xs)
-                                        .color(colors.fg.ink(Ink::Secondary)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(Text::Md.px())
-                                        .child(self.quick_open_input.clone()),
+                                    SearchField::new("quick-open-field", &self.quick_open_input)
+                                        .height(30.0)
+                                        .text(Text::Md, IconSize::Xs),
                                 ),
                         ),
                     )

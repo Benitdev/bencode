@@ -15,6 +15,11 @@ tagging (`docs/releasing.md`).
 - Antigravity can create, search and update Backlog issues again: since
   0.1.59 one untyped field in those three tools made `agy` leave them out,
   so Gemini saw only the rest of the Backlog tools.
+- Text fields in frosted popovers and dialogs (Search, Go to File, the
+  command palette) show their caret again in the dark theme: the renderer
+  dropped a solid rectangle drawn after text over frosted glass. Search and
+  Go to File head with the navigator's search field, ringed in the accent
+  while it has the keyboard.
 
 - Sessions a bot starts can now report back to it: `report.ask` waits for
   the bot's (or the user's) answer, `report.escalate` flags a problem,

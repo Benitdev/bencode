@@ -881,7 +881,7 @@ impl MetalRenderer {
             .iter()
             .position(|quad| is_hole_punch(quad) || backdrop_sigma(quad).is_some())
             .unwrap_or(scene.quads.len());
-        bind_frame_inputs(&command_encoder, viewport_size, depth_scale, opaque_quads);
+        bind_frame_inputs(&command_encoder, viewport_size, depth_scale);
 
         self.draw_opaque_quads(opaque_quads, instance_bindings, &command_encoder);
         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
@@ -928,7 +928,12 @@ impl MetalRenderer {
                     while ix < range.end {
                         let quad = &scene.quads[ix];
                         if is_hole_punch(quad) {
-                            self.draw_quads(start..ix, instance_bindings, &command_encoder);
+                            self.draw_quads(
+                                start..ix,
+                                opaque_quads,
+                                instance_bindings,
+                                &command_encoder,
+                            );
                             self.draw_clear_quad(ix, instance_bindings, &command_encoder);
                             ix += 1;
                             start = ix;
@@ -946,7 +951,12 @@ impl MetalRenderer {
                             ..(ix + 1..range.end)
                                 .find(|&next| !same_frost(&scene.quads[next], quad))
                                 .unwrap_or(range.end);
-                        self.draw_quads(start..ix, instance_bindings, &command_encoder);
+                        self.draw_quads(
+                            start..ix,
+                            opaque_quads,
+                            instance_bindings,
+                            &command_encoder,
+                        );
                         command_encoder.endEncoding();
                         let pieces = &scene.quads[pieces];
                         let overlaps_hole = pieces.iter().any(|piece| {
@@ -971,18 +981,18 @@ impl MetalRenderer {
                             viewport_size,
                             None,
                         )?;
-                        bind_frame_inputs(
-                            &command_encoder,
-                            viewport_size,
-                            depth_scale,
-                            opaque_quads,
-                        );
+                        bind_frame_inputs(&command_encoder, viewport_size, depth_scale);
                         command_encoder.setDepthStencilState(Some(&self.depth_test_state));
                         // The pieces themselves are drawn next, as the tint.
                         start = ix;
                         ix += pieces.len();
                     }
-                    self.draw_quads(start..range.end, instance_bindings, &command_encoder)
+                    self.draw_quads(
+                        start..range.end,
+                        opaque_quads,
+                        instance_bindings,
+                        &command_encoder,
+                    )
                 }
                 PrimitiveBatch::Paths(range) => {
                     let tiles_start = path_tile_cursor;
@@ -1316,8 +1326,9 @@ impl MetalRenderer {
 
         command_encoder.setRenderPipelineState(&self.opaque_quads_pipeline_state);
         command_encoder.setDepthStencilState(Some(&self.depth_write_state));
+        bind_opaque_quad_count(command_encoder, quad_count);
         // SAFETY: The scene's quads match the shader layout and slot, and
-        // `bind_frame_inputs` bound `quad_count` as the shader's count.
+        // `quad_count` was just bound as the shader's count.
         // Metal retains the buffer, and writer.finish publishes its writes.
         unsafe {
             command_encoder.setVertexBuffer_offset_atIndex(
@@ -1473,9 +1484,12 @@ impl MetalRenderer {
         }
     }
 
+    /// `opaque_quads`: how many quads the opaque pass drew, which the quad
+    /// shader skips.
     fn draw_quads(
         &self,
         quads: Range<usize>,
+        opaque_quads: usize,
         instance_bindings: &InstanceBindings,
         command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     ) {
@@ -1484,6 +1498,7 @@ impl MetalRenderer {
         }
 
         command_encoder.setRenderPipelineState(&self.quads_pipeline_state);
+        bind_opaque_quad_count(command_encoder, opaque_quads);
         // SAFETY: The scene's quad range matches the uploaded shader layouts and slots.
         // Metal retains the buffers, and writer.finish publishes their writes.
         unsafe {
@@ -1827,19 +1842,16 @@ fn new_command_encoder_for_texture(
     Ok(command_encoder)
 }
 
-/// Binds what every pipeline of a pass reads: the viewport, the quads' depth
-/// scale and how many quads the opaque pass drew (the quad pass draws the
-/// opaque quads after them).
+/// Binds what every pipeline of a pass reads: the viewport and the quads'
+/// depth scale.
 fn bind_frame_inputs(
     command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     viewport_size: Size<DevicePixels>,
     depth_scale: f32,
-    opaque_quads: usize,
 ) {
-    let opaque_quads = opaque_quads as u32;
     // SAFETY: Metal copies the values, which match the vertex shaders'
-    // `GlobalInputIndex_ViewportSize`, `GlobalInputIndex_DepthScale` and
-    // `QuadInputIndex_QuadCount` arguments.
+    // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale`
+    // arguments.
     unsafe {
         command_encoder.setVertexBytes_length_atIndex(
             ptr::NonNull::from(&viewport_size).cast(),
@@ -1851,6 +1863,22 @@ fn bind_frame_inputs(
             mem::size_of_val(&depth_scale),
             GlobalInputIndex::DepthScale as usize,
         );
+    }
+}
+
+/// How many quads the opaque pass drew (the quad pass draws the opaque
+/// quads after them). Bound by each quad draw: a sprite batch uses the
+/// same slot for its atlas size (`SpriteInputIndex::AtlasTextureSize`),
+/// and a quad batch after it read that as the count, skipping every opaque
+/// rectangle below it, a text field's caret among them.
+fn bind_opaque_quad_count(
+    command_encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+    opaque_quads: usize,
+) {
+    let opaque_quads = opaque_quads as u32;
+    // SAFETY: Metal copies the value, which matches the quad shaders'
+    // `QuadInputIndex_QuadCount` argument.
+    unsafe {
         command_encoder.setVertexBytes_length_atIndex(
             ptr::NonNull::from(&opaque_quads).cast(),
             mem::size_of_val(&opaque_quads),
