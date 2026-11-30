@@ -23,12 +23,11 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value, json};
 
-use crate::harness::acp::{self, AcpParser, Dialect};
+use crate::harness::acp::{AcpParser, Dialect};
 use crate::harness::events::{AgentEvent, DoneStatus, TurnMetrics};
-use crate::harness::handle::HarnessProcessHandle;
-use crate::harness::process::{self, LineParser, ProcessSpec, StdinMode};
+use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::{HarnessResolver, cli_version};
-use crate::harness::{EventRx, PermissionPolicy, SpawnRequest, str_field};
+use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 
 const SUCCESS_STATUS: &str = "SUCCESS";
 /// `agy acp` came in 1.5.0; 1.5.1 stopped its turns hanging and its
@@ -36,22 +35,20 @@ const SUCCESS_STATUS: &str = "SUCCESS";
 const ACP_SINCE: [u64; 3] = [1, 5, 1];
 const SIGN_IN_HELP: &str = "Antigravity is not signed in. Run `agy` once in a terminal to sign in.";
 
-pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
+pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_antigravity_cli().unwrap_or_else(|| "agy".into());
     if speaks_acp(&program) {
-        return spawn_acp(req, program);
+        return spawn_acp(req, program, launch);
     }
     let spec = ProcessSpec {
         program,
         args: build_args(req),
         cwd: req.cwd.clone(),
         stdin: StdinMode::Null,
-        permission_responder: None,
-        can_steer: false,
         account: None,
         env: super::app_env(req),
     };
-    process::spawn(spec, AntigravityParser::default())
+    launch.spawn(spec, AntigravityParser::default())
 }
 
 // ---------------------------------------------------------------------------
@@ -93,7 +90,7 @@ static AGY: Dialect = Dialect {
     usage_limit,
 };
 
-fn spawn_acp(req: &SpawnRequest, program: PathBuf) -> Result<(HarnessProcessHandle, EventRx)> {
+fn spawn_acp(req: &SpawnRequest, program: PathBuf, launch: Launch) -> Result<()> {
     let mut parser = AcpParser::new(req, &AGY);
     let spec = ProcessSpec {
         program,
@@ -102,12 +99,10 @@ fn spawn_acp(req: &SpawnRequest, program: PathBuf) -> Result<(HarnessProcessHand
         stdin: StdinMode::Protocol {
             initial: format!("{}\n", parser.initialize()),
         },
-        permission_responder: Some(acp::permission_response),
-        can_steer: false,
         account: None,
         env: super::app_env(req),
     };
-    process::spawn(spec, parser)
+    launch.spawn(spec, parser)
 }
 
 /// Full access approves everything, as print mode's flag of the same name.
@@ -222,7 +217,9 @@ type Stamp = (PathBuf, Option<SystemTime>, u64);
 static SPEAKS_ACP: Mutex<Option<(Stamp, bool)>> = Mutex::new(None);
 
 /// Whether `program` runs `agy acp` (1.5.1 or later). Asks its version
-/// once per binary (60ms); model discovery asks first, off the UI thread.
+/// once per binary: 60ms warm, seconds just after login or an update macOS
+/// scans first. Model discovery asks at launch; a turn asks off the UI
+/// thread (`harness::spawn_in_background`).
 pub fn speaks_acp(program: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(program) else {
         return false;
@@ -537,6 +534,7 @@ fn usage_event(usage: &Value) -> AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::acp;
 
     /// Recorded from `agy -p "Reply with exactly: hi" --output-format stream-json`.
     const RECORDED: &[&str] = &[

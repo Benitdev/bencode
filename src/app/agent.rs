@@ -1099,7 +1099,8 @@ impl BenCodeApp {
                     (turn.handle, turn.events, Some(remote))
                 })
             } else {
-                harness::spawn(&spawn).map(|(handle, events)| (handle, events, None))
+                let (handle, events) = harness::spawn_in_background(spawn);
+                Ok((handle, events, None))
             }
             .map_err(|err| format!("Failed to start {label}: {err:#}"))
         });

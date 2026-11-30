@@ -460,7 +460,7 @@ fn codex_settings(rec: &Value) -> Vec<ModelSetting> {
 fn discover_antigravity() -> Result<Vec<ModelOption>> {
     let program =
         HarnessResolver::resolve_antigravity_cli().context("Antigravity is not installed")?;
-    // Off the UI thread, so a turn's start finds the answer kept.
+    // Kept, so a turn's launch need not ask.
     crate::harness::antigravity::speaks_acp(&program);
     let out = run_to_end(
         Command::new(program).arg("models"),

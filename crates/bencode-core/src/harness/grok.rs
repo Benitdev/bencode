@@ -12,10 +12,9 @@ use serde_json::{Value, json};
 
 use crate::harness::acp::{self, AcpParser, Dialect, available_models, model_id};
 use crate::harness::catalog::{ModelOption, ModelSetting, SettingKind};
-use crate::harness::handle::HarnessProcessHandle;
-use crate::harness::process::{self, ProcessSpec, StdinMode};
+use crate::harness::process::{Launch, ProcessSpec, StdinMode};
 use crate::harness::resolver::HarnessResolver;
-use crate::harness::{EventRx, HarnessKind, PermissionPolicy, SpawnRequest, str_field};
+use crate::harness::{HarnessKind, PermissionPolicy, SpawnRequest, str_field};
 
 /// MonoCode `AUTH_HELP`.
 pub const AUTH_HELP: &str =
@@ -49,7 +48,7 @@ fn parser(req: &SpawnRequest) -> AcpParser {
     AcpParser::new(req, &GROK)
 }
 
-pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
+pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_grok().unwrap_or_else(|| "grok".into());
     let mut parser = parser(req);
     let spec = ProcessSpec {
@@ -59,12 +58,10 @@ pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
         stdin: StdinMode::Protocol {
             initial: format!("{}\n", parser.initialize()),
         },
-        permission_responder: Some(acp::permission_response),
-        can_steer: super::can_steer(HarnessKind::Grok, req.compact),
         account: None,
         env: super::app_env(req),
     };
-    process::spawn(spec, parser)
+    launch.spawn(spec, parser)
 }
 
 /// MonoCode `grokEffort`.

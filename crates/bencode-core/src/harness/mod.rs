@@ -187,25 +187,70 @@ pub(crate) fn app_env_with_computer(req: &SpawnRequest) -> Vec<(String, String)>
     env
 }
 
-/// Starts one agent turn. Non-blocking apart from a fork/exec; safe to call
-/// from the UI thread or a background executor.
+/// Starts a local turn, waiting while the CLI is found (which may ask a
+/// copy its version), its profile set up and the process created: for a
+/// caller off the UI thread (the host, a translation). Launch errors come
+/// back here.
 pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
+    let (launch, handle, events) = launch_for(req);
+    start(req, launch)?;
+    Ok((handle, events))
+}
+
+/// Starts a local turn without waiting: what `spawn` waits for runs on the
+/// harness runtime, and a launch error arrives as `Error` then
+/// `Done(Failed)`. The handle works at once: a stop before the process
+/// exists means it is never started, a follow-up is sent once it is.
+pub fn spawn_in_background(req: SpawnRequest) -> (HarnessProcessHandle, EventRx) {
+    let (launch, handle, events) = launch_for(&req);
+    runtime::runtime().spawn_blocking(move || {
+        let errors = launch.event_tx.clone();
+        if let Err(err) = start(&req, launch) {
+            let message = format!("Failed to start {}: {err:#}", req.harness.label());
+            log::error!("{message}");
+            // The run was dropped: nobody is left to tell.
+            let _ = errors.send(AgentEvent::Error(message));
+            let _ = errors.send(AgentEvent::Done(DoneStatus::Failed));
+        }
+    });
+    (handle, events)
+}
+
+fn launch_for(req: &SpawnRequest) -> (process::Launch, HarnessProcessHandle, EventRx) {
+    process::Launch::new(
+        permission_responder(req.harness),
+        can_steer(req.harness, req.compact),
+    )
+}
+
+/// Finds `req.harness`'s CLI and starts it. May block.
+fn start(req: &SpawnRequest, launch: process::Launch) -> Result<()> {
     if !std::path::Path::new(&req.cwd).is_dir() {
         bail!("working directory does not exist: {}", req.cwd);
     }
     match req.harness {
-        HarnessKind::Claude => claude::spawn(req),
-        HarnessKind::Antigravity => antigravity::spawn(req),
-        HarnessKind::Codex => codex::spawn(req),
-        HarnessKind::Grok => grok::spawn(req),
-        HarnessKind::OpenCode => opencode::spawn(req),
+        HarnessKind::Claude => claude::spawn(req, launch),
+        HarnessKind::Antigravity => antigravity::spawn(req, launch),
+        HarnessKind::Codex => codex::spawn(req, launch),
+        HarnessKind::Grok => grok::spawn(req, launch),
+        HarnessKind::OpenCode => opencode::spawn(req, launch),
     }
 }
 
-/// Whether `harness` answers permission prompts through BenCode (its spawn
-/// gives the handle a responder): a remote turn's handle says the same.
+/// How BenCode answers `harness`'s permission prompts on its stdin, if it
+/// asks them there.
+fn permission_responder(harness: HarnessKind) -> Option<handle::PermissionResponder> {
+    match harness {
+        HarnessKind::Claude => Some(claude::permission_response),
+        HarnessKind::Grok | HarnessKind::Antigravity => Some(acp::permission_response),
+        HarnessKind::Codex | HarnessKind::OpenCode => None,
+    }
+}
+
+/// Whether `harness` answers permission prompts through BenCode (its
+/// handle has a responder): a remote turn's handle says the same.
 pub fn answers_permissions(harness: HarnessKind) -> bool {
-    matches!(harness, HarnessKind::Claude | HarnessKind::Grok)
+    permission_responder(harness).is_some()
 }
 
 /// Whether a turn of `harness` takes follow-ups while it runs
@@ -255,6 +300,41 @@ fn truncate_chars(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_launch_error_in_the_background_ends_the_turn() {
+        let req = SpawnRequest {
+            harness: HarnessKind::Claude,
+            cwd: "/nonexistent/bencode-test".into(),
+            prompt: "hi".into(),
+            model: None,
+            permission: PermissionPolicy::Ask,
+            resume_id: None,
+            disable_hooks: false,
+            attachments: Vec::new(),
+            plan: false,
+            compact: false,
+            settings: Default::default(),
+            account: None,
+            computer_turn: None,
+            mcp_servers: Vec::new(),
+            app: None,
+            system_prompt: None,
+        };
+        let (handle, mut events) = spawn_in_background(req);
+        assert!(handle.can_steer());
+        let got: Vec<AgentEvent> = runtime::runtime().block_on(async {
+            let mut got = Vec::new();
+            while let Some(event) = events.recv().await {
+                got.push(event);
+            }
+            got
+        });
+        assert!(
+            matches!(&got[..], [AgentEvent::Error(message), AgentEvent::Done(DoneStatus::Failed)]
+            if message.starts_with("Failed to start Claude Code: working directory does not exist"))
+        );
+    }
 
     #[test]
     fn harness_ids_round_trip() {

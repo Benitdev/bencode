@@ -17,12 +17,11 @@ use anyhow::Result;
 use serde_json::Value;
 
 use crate::harness::events::{AgentEvent, TurnMetrics};
-use crate::harness::handle::HarnessProcessHandle;
-use crate::harness::process::{self, LineParser, ProcessSpec, StdinMode};
+use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::HarnessResolver;
-use crate::harness::{EventRx, PermissionPolicy, SpawnRequest, str_field};
+use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 
-pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
+pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_opencode().unwrap_or_else(|| "opencode".into());
     let v2 = is_v2(&program);
     let args = if v2 {
@@ -35,8 +34,6 @@ pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
         args,
         cwd: req.cwd.clone(),
         stdin: StdinMode::Null,
-        permission_responder: None,
-        can_steer: false,
         account: None,
         // OpenCode 2's `run` takes its project from `$PWD`, not the
         // process' folder: BenCode's own would put the turn in the wrong one.
@@ -46,7 +43,7 @@ pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
             .chain(super::app_env_with_computer(req))
             .collect(),
     };
-    process::spawn(spec, OpenCodeParser::default())
+    launch.spawn(spec, OpenCodeParser::default())
 }
 
 /// The MCP servers BenCode offers as OpenCode's inline config, which it
@@ -131,8 +128,8 @@ fn build_args_v2(req: &SpawnRequest) -> Vec<String> {
 
 /// Whether the OpenCode at `program` is 2 or later. Asking it takes a
 /// process, so the answer is kept until the file changes (an update). The
-/// model catalog asks first, off the UI thread, so a turn's spawn finds it
-/// kept.
+/// model catalog asks at launch; a turn asks off the UI thread
+/// (`harness::spawn_in_background`).
 pub fn is_v2(program: &Path) -> bool {
     static SEEN: Mutex<Option<(PathBuf, Option<SystemTime>, bool)>> = Mutex::new(None);
     let modified = std::fs::metadata(program).and_then(|m| m.modified()).ok();

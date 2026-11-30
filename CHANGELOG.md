@@ -6,6 +6,13 @@ tagging (`docs/releasing.md`).
 
 ## [0.2.7] - Unreleased
 
+- Sending a message no longer freezes the window for a moment the first
+  time after BenCode starts. Finding the agent's CLI (and asking it its
+  version, which can take a second just after login or an update) now runs
+  in the background for every agent, not as Enter is pressed.
+- An Antigravity turn on a machine asks for permission in BenCode, with
+  Allow and Deny, as one on this computer does.
+
 - Sessions a bot starts can now report back to it: `report.ask` waits for
   the bot's (or the user's) answer, `report.escalate` flags a problem,
   `report.heartbeat` notes progress and `report.done` hands over an outcome

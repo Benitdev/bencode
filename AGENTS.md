@@ -160,7 +160,7 @@ edited files shows the review card (Undo, Keep, Review).
 
 ### Data flow
 
-A prompt goes through `app/agent.rs` to `harness::spawn`; the child runs on
+A prompt goes through `app/agent.rs` to `harness::spawn_in_background`; the child runs on
 the harness Tokio runtime, a pure `LineParser` turns its output into
 `AgentEvent`s, and a `cx.spawn` loop folds them into the session's blocks,
 saving through `db/` on the background executor. Git and filesystem state
@@ -240,7 +240,10 @@ BenCode's code, changed like the app's.
 ## 7. Subsystem invariants
 
 **Harness** (`crates/bencode-core/src/harness/`)
-- `harness::spawn(&SpawnRequest)` is the only way to start an agent. A
+- `harness::spawn(&SpawnRequest)` (waits for the launch, off the UI
+  thread) and `harness::spawn_in_background` (the UI's: finding the CLI,
+  its version checks and the process all run on the harness runtime) are
+  the only ways to start an agent. A
   harness is an argv builder plus a pure `LineParser` tested on recorded
   output (`tests/fixtures/`); process plumbing only in `process.rs`. Replies
   a protocol owes the CLI come from `take_replies`; a mid-turn follow-up
