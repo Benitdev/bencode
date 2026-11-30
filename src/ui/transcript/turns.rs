@@ -895,6 +895,7 @@ impl LayoutKey {
                 } else if block.role == "user" {
                     block.started_at.hash(&mut hasher);
                     crate::app_cli::artifacts::has_cards(block).hash(&mut hasher);
+                    crate::app_cli::cards::has_choices(block).hash(&mut hasher);
                     crate::app::bot_sessions::spawned_sessions(block)
                         .len()
                         .hash(&mut hasher);
@@ -906,6 +907,7 @@ impl LayoutKey {
             if bot {
                 super::bot::habit_post(block).hash(&mut hasher);
                 crate::app_cli::artifacts::has_cards(block).hash(&mut hasher);
+                crate::app_cli::cards::has_choices(block).hash(&mut hasher);
             }
             text(block).trim().is_empty().hash(&mut hasher);
             block.extra.contains_key("notice").hash(&mut hasher);
@@ -1060,10 +1062,10 @@ fn turn_rows(blocks: &[Arc<Block>], t: usize, turn: &TurnLayout, open: bool, row
     }
     if turn.bot
         && !turn.live
-        && (turn
-            .cards_block()
-            .is_some_and(|at| crate::app_cli::artifacts::has_cards(&blocks[at]))
-            || !turn.launches(blocks).is_empty())
+        && (turn.cards_block().is_some_and(|at| {
+            crate::app_cli::artifacts::has_cards(&blocks[at])
+                || crate::app_cli::cards::has_choices(&blocks[at])
+        }) || !turn.launches(blocks).is_empty())
     {
         rows.push(Row::Artifacts { turn: t });
     }

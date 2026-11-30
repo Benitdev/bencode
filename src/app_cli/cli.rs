@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::server::MAX_REQUEST;
 
 const USAGE: &str = r#"BenCode app access — for a bot's own conversation and its habits' runs.
+A session a bot's chat started may call the report.* actions and nothing else.
 
 Usage: {cli} ACTION [--json JSON | --input FILE|-] [--request-id ID]
 
@@ -86,6 +87,34 @@ Actions:
                   stop, archive and delete cannot target the calling session,
                   bot chats, habit runs or orchestration workers. Sessions
                   must belong to the chosen project.
+  sessions.answer {"sessionId":"...","askId":"...","answer":"..."}
+                  Bot only. Answer a question a session you started asked
+                  (it arrives as a worker notification). The session gets
+                  it at once if it is waiting, else as its next message.
+                  sessions.start and board.start take "silenceMinutes"
+                  (default 15, 0 for never): how long a running session may
+                  show no activity before you are told.
+  sessions.race {"prompt":"...","entrants":[{"harness":"claude"},
+                 {"harness":"codex","model":"codex:...","effort":"high"}],
+                 "worktreeBase":"main"}
+                  Race the same prompt on 2 to 4 entrants (harness, optional
+                  model and effort, as in sessions.start). Each runs in a new
+                  worktree and branch made from the same commit of
+                  worktreeBase (HEAD when omitted). Returns raceId and each
+                  entrant's sessionId, branch and worktree. Their results
+                  come back as one report once all have stopped, with each
+                  branch's diffstat. runtimeMode, notifyOnComplete and
+                  silenceMinutes work as in sessions.start, for each
+                  entrant. Reuse --request-id on retries.
+  sessions.keep {"raceId":"...","sessionId":"...","removeOthers":false}
+                  Bot only, and only after the user chose this entrant. Its
+                  uncommitted work is committed on its branch, which is
+                  then merged into the race's base branch (fast-forward
+                  when possible). Refused, with nothing changed, when the
+                  project is not on that branch, has uncommitted changes,
+                  or the merge conflicts. removeOthers:true also removes
+                  the other entrants' worktrees (stopping their agents);
+                  their threads and branches are kept.
   worktrees.list {}  Working copies in this project, with paths and branches.
   worktrees.create {"branch":"feature/name","base":"HEAD","existing":false}
                   Create a worktree on a named new branch from base (a branch
@@ -142,36 +171,88 @@ Actions:
                   Add only after the user agreed to it in this chat. kind is
                   hourly (with "minute"), daily, weekdays or weekly (with
                   "dayOfWeek", 0 = Sunday); time is local 24-hour HH:MM.
+                  A daily, weekdays or weekly habit may repeat through the
+                  day: "everyHours":4 (1-12) from time, up to "until":"20:00".
                   Each run is a hidden session that posts to this chat only
                   when it has something worth saying.
+                  Pass "trigger" instead of "schedule" to run once per event,
+                  polled every 5 minutes ("everyMinutes" 2-1440):
+                  {"kind":"github.prOpened","repo":"owner/name"}
+                  {"kind":"github.checksFailed","repo":"owner/name"} (repo
+                  optional: the user's open PRs anywhere)
+                  {"kind":"github.mention","repo":"owner/name"} (@<you> in an
+                  issue, PR or comment, or the label bot:<you>)
+                  {"kind":"backlog.assigned","project":"KEY"} (optional)
+                  {"kind":"backlog.mention","project":"KEY"} (optional)
+                  <you> is your name in lower case, words joined by "-".
+                  Only the user's own events run it; "allow":["login"] adds
+                  others. The event's link, title and text come with the run.
   habits.update  {"id":"...","name":"...","instructions":"...",
-                  "schedule":{...},"enabled":false}  Change or pause one.
+                  "schedule":{...},"trigger":{...},"enabled":false}  Change
+                  or pause one; "trigger":null puts it back on its schedule.
   habits.run     {"id":"..."}  Run one within a minute, to try it out.
   habits.remove  {"id":"..."}
   board.list     {}  Bot only. Your board: each task's id, title, project,
-                  column (todo, running, review, done) and session.
+                  column (todo, running, review, done) and session; a task
+                  not started has readiness (ready, or blocked with
+                  blockedBy), a retried one retryOf, a held one its gate.
   board.add      {"title":"Fix the login redirect","prompt":"...",
-                  "project":"..."}
+                  "project":"...","dependsOn":["task-..."],
+                  "autoStart":true,"startOptions":{"workspaceMode":"worktree"}}
                   Add a task to To do. prompt is the full brief its session
-                  gets (the title when omitted). Pass "sessionId" instead to
-                  put a session already started on the board.
+                  gets (the title when omitted). dependsOn names tasks that
+                  must be done first (no cycles); autoStart starts it once
+                  the last of them is marked done, with startOptions
+                  (board.start's options). Pass "sessionId" instead to put
+                  a session already started on the board.
                   Reuse --request-id on retries.
   board.start    {"id":"...","workspaceMode":"worktree"}
                   Start the task's session with its prompt and project and
                   link the two; it takes sessions.start's options (harness,
-                  model, effort, runtimeMode, workspace, notifyOnComplete).
+                  model, effort, runtimeMode, workspace, notifyOnComplete)
+                  over its startOptions. Refused while the task is blocked
+                  or its gate is open.
                   Its column then follows the session: Running while it
-                  works, Review once it stops. Reuse --request-id on retries.
+                  works, Review once it stops. On a task in Review it starts
+                  a new run, the earlier session kept as retryOf.
+                  Reuse --request-id on retries.
   board.update   {"id":"...","done":true}  Mark a reviewed task done, or
-                  done:false to reopen it. title changes it; prompt only
-                  before the task has started.
+                  done:false to reopen it. title changes it; prompt,
+                  dependsOn ([] clears it) and autoStart only before the
+                  task has started; startOptions any time. Marking a task
+                  done answers autoStarted with what that started; an open
+                  gate holds an autoStart task until it is resolved.
   board.remove   {"id":"..."}
-  chat.card      Bot or habit only. Post a card to the bot's chat:
-                  {"type":"pr","repo":"owner/repo","number":123,"note":"..."}
-                  {"type":"session","sessionId":"...","note":"..."}
+  board.gate     {"id":"...","question":"Ship behind a flag?",
+                  "options":["Flag","Ship"]}
+                  Hold a task on a decision for the user: it shows on the
+                  board, where the user may choose (you are told), and
+                  neither board.start nor autoStart starts the task until
+                  it is resolved.
+  board.resolveGate {"id":"...","answer":"..."}
+                  Resolve it yourself, once the user answered in chat. An
+                  autoStart task Ready by then starts (autoStarted).
+  chat.card      Bot or habit only. Offer replies under your message:
                   {"type":"choices","options":["First choice","Second choice"]}
-                  {"type":"habit","name":"...","instructions":"...",
-                   "schedule":{"kind":"daily","time":"09:00"}}
+                  1-4 options, each under 80 characters; the user sends one
+                  with a click. A later card replaces the turn's earlier one.
+                  A habit's choices show under its post, so they need a report.
+                  pr, session and habit cards (a habit's "schedule" or
+                  "trigger" as in habits.add) are not shown yet: say it in
+                  your reply instead.
+  report.ask     {"question":"...","options":["A","B"],"timeoutMs":100000}
+                  Session a bot started only. Ask the bot and wait for its
+                  (or the user's) answer: {"status":"answered","answer":...}.
+                  timeoutMs (default 100000, at most 3600000) should stay
+                  under your shell tool's limit; on "status":"timeout" call
+                  report.wait later, or end your turn and get the answer as
+                  your next message.
+  report.wait    {"askId":"...","timeoutMs":100000}  Wait again for an answer.
+  report.escalate {"reason":"..."}  Tell the bot you are blocked or something
+                  is wrong beyond your brief. Does not wait.
+  report.heartbeat {"note":"..."}  A progress note at a milestone.
+  report.done    {"outcome":"succeeded","summary":"..."}  Or "failed". Your
+                  last step: what you did, how you checked it, what is left.
 
 The output is one JSON line: {"ok":true,"result":...} or {"ok":false,"error":"..."}.
 Input must be a JSON object; unknown fields are rejected rather than ignored.
@@ -211,8 +292,14 @@ pub fn run(args: Vec<String>) -> i32 {
         );
         return 1;
     };
-    let line = json!({ "token": token, "action": action, "input": input, "requestId": request_id });
-    match super::server::call(Path::new(&socket), &line) {
+    let reply = if super::report::waits(&action) {
+        super::report::call_waiting(Path::new(&socket), &token, &action, input, &request_id)
+    } else {
+        let line =
+            json!({ "token": token, "action": action, "input": input, "requestId": request_id });
+        super::server::call(Path::new(&socket), &line)
+    };
+    match reply {
         Ok(reply) if reply.get("ok").and_then(Value::as_bool) == Some(true) => {
             println!("{reply}");
             0
@@ -385,6 +472,9 @@ mod tests {
         assert!(parse_args(&args(&["artifacts.read", "--json", "[1]"])).is_err());
         assert!(parse_args(&args(&["artifacts.read", "--request-id", "a b"])).is_err());
         assert!(help().contains("artifacts.write"));
+        for action in super::super::input::actions() {
+            assert!(help().contains(action), "{action} is not in the help");
+        }
     }
 
     #[test]

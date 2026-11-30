@@ -18,7 +18,7 @@ use crate::ui::tokens::Status;
 use crate::ui::tokens::{Fill, Text, Tone as _};
 use crate::ui::transcript::selection::OwnsPress;
 
-fn state_icon(state: Option<LaunchedState>, cx: &App) -> AnyElement {
+pub(crate) fn state_icon(state: Option<LaunchedState>, cx: &App) -> AnyElement {
     let fg = cx.theme().colors.fg;
     let icon = |name: IconName, color: gpui::Hsla| {
         Icon::new(name)

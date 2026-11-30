@@ -54,6 +54,12 @@ pub struct FilesState {
 }
 
 impl FilesState {
+    /// Whether the Soul field holds `id`'s soul without a version read to
+    /// save it over yet.
+    pub(crate) fn soul_unread(&self, id: &str) -> bool {
+        self.soul_of.as_deref() == Some(id) && self.soul_base.is_none()
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<BenCodeApp>) -> (Self, Vec<Subscription>) {
         let soul_input = cx.new(|cx| {
             TextInput::new(window, cx)

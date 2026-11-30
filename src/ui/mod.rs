@@ -55,6 +55,7 @@ pub mod pane_tree;
 pub mod project_theme;
 pub mod provider_icon;
 pub mod quick_open;
+pub mod race_view;
 pub mod quit_confirm;
 pub mod rail;
 pub mod region;

@@ -4,6 +4,71 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.7] - Unreleased
+
+- Sessions a bot starts can now report back to it: `report.ask` waits for
+  the bot's (or the user's) answer, `report.escalate` flags a problem,
+  `report.heartbeat` notes progress and `report.done` hands over an outcome
+  and summary, which joins the completion report. Questions and escalations
+  reach the bot as a hidden turn, queued while it works, and it answers with
+  `sessions.answer`; nothing else of `bencode app` opens to those sessions.
+  The bot also hears when a running session shows no activity for 15
+  minutes (`silenceMinutes` on `sessions.start` and `board.start`, 0 for
+  never).
+- A bot can hold a board task on a decision with `board.gate`: the Board
+  shows the question with its choices, a pick there goes back to the bot,
+  and `board.start` waits until the gate is resolved (`board.resolveGate`).
+  A session's open question shows under its task too, answerable in place.
+- A bot's board tasks can wait on each other: `dependsOn` on `board.add` and
+  `board.update` (refused when it would make a cycle or names no task),
+  each task in To do labelled Blocked, with the tasks holding it up, or
+  Ready. A task marked `autoStart` starts on its own, with its kept
+  `startOptions`, once the last task it waits on is marked done, and the
+  bot is told. `board.start` on a task in Review retries it in a new
+  session, keeping the earlier one; a completion report names the task it
+  ran. A Ready task starts from the Board tab.
+- Races: a Bot can run one prompt on two to four harnesses or models at
+  once (`bencode app sessions.race`), each in its own worktree and branch
+  from the same commit, and hears back once, when all have stopped, with
+  each branch's diffstat. The race's tab shows the entrants side by side
+  (state, branch, changed files, Open, Review) and keeps one: its branch is
+  merged into the base branch only when that branch is checked out with no
+  uncommitted changes, after a confirmation, optionally removing the other
+  worktrees. The Bot keeps one with `sessions.keep` once the user chose.
+- A Bot's habit can run on an event instead of the clock: a pull request
+  opening in a repository, checks failing on your open pull requests,
+  someone writing `@<bot>` or adding the label `bot:<bot>` on GitHub, an
+  issue assigned to you or `@<bot>` in a comment on Backlog. BenCode polls
+  with your `gh` sign-in and Backlog connection every 5 minutes (backing
+  off on errors and rate limits), runs each event once with its link,
+  title and text in the run's brief, and by default acts only on your own
+  events; a habit's "Asked by" list adds other logins. New habit, the
+  habit's page, `app habits.add` / `habits.update` (`"trigger"`) and
+  `chat.card`'s habit card take the new triggers.
+- A Bot's chat and its habits' runs now show in the Agents section, in
+  "Needs you" and in Next Agent Waiting on You under the Bot's name and
+  figure; a click opens the Bot's chat, where a habit's approval is
+  answered. A Bot's turn that ends while its chat is not in view, or a
+  habit's post, is kept as an unseen outcome until the chat is opened.
+- A Bot whose projects include one on another machine is told which, and
+  that its own tools (which run on this computer) cannot open those paths:
+  it reads their sessions through `bencode app` and starts a session there
+  for work on their files, and says so when it cannot look, instead of
+  guessing. `bencode app` itself stays off for turns on a machine.
+- Look around: a habit offered in a Bot's Habits tab that reads its
+  projects on weekdays every 4 hours from 08:00 to 20:00 (git status,
+  recent commits, pull requests and checks, CI, waiting sessions) and
+  suggests up to three things in its chat, changing nothing. A habit's
+  schedule can repeat through the day (`everyHours`, `until`), and a
+  read-only habit's run is refused every app call that would change
+  something.
+- `chat.card` choices: a Bot (or a habit's post) offers up to four replies
+  under its message, sent with one click while it is idle. Other card
+  types are refused with a hint, as before nothing was shown for them.
+- A new Bot can start from a template (Reviewer, Release manager, CI
+  watcher, Triage): its soul is filled in and its suggested habits are
+  added paused, so nothing runs until you turn one on.
+
 ## [0.2.6] - 2026-11-27
 
 - Frosted popovers and dialogs no longer show a faint second frame inside

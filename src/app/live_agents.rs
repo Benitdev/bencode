@@ -2,6 +2,11 @@
 //! navigator's Agents section lists, across every project. A thread is listed
 //! while its agent runs or waits on the user, and keeps its outcome after
 //! it finishes until it is looked at.
+//!
+//! BenCode's own: a Bot's chat is listed as any thread, under the Bot's
+//! name, and a run of one of its habits while it works or asks; either
+//! opens the Bot's chat, where a habit's approval is answered. A habit's
+//! run is gone once it ends, so what it posts is the Bot's chat's outcome.
 
 use gpui::Context;
 use std::sync::Arc;
@@ -26,6 +31,8 @@ pub struct LiveAgent {
     pub duration_ms: Option<i64>,
     pub needs_approval: bool,
     pub outcome: Option<DoneStatus>,
+    /// The Bot whose chat (or habit's run) this is: it opens that chat.
+    pub bot: Option<String>,
 }
 
 impl LiveAgent {
@@ -86,7 +93,18 @@ pub fn live_agent(session: &SessionRow, flags: RunFlags) -> Option<LiveAgent> {
             .and_then(|block| block.duration_ms),
         needs_approval: in_flight && flags.needs_approval,
         outcome,
+        bot: None,
     })
+}
+
+/// A Bot's chat or a habit's run as the list shows it: under the Bot's
+/// name (a run's thread is already titled "Bot · habit"), opening its chat.
+pub fn bot_agent(agent: LiveAgent, bot: &str, name: Option<&str>) -> LiveAgent {
+    LiveAgent {
+        title: name.map_or(agent.title, str::to_string),
+        bot: Some(bot.to_string()),
+        ..agent
+    }
 }
 
 /// MonoCode `compareLiveAgents`: those waiting on the user first, the
@@ -155,10 +173,10 @@ fn activity_label(blocks: &[Arc<Block>], cwd: &str) -> String {
 
 impl BenCodeApp {
     /// A turn ended in a thread not in view: it shows its outcome until
-    /// looked at. A Bot's chat and a habit's run are listed elsewhere.
-    pub(super) fn record_agent_outcome(&mut self, id: &str, outcome: DoneStatus) {
+    /// looked at. A habit's run is dropped as it ends: what it posts marks
+    /// the Bot's chat instead (`post_habit_message`).
+    pub(crate) fn record_agent_outcome(&mut self, id: &str, outcome: DoneStatus) {
         if self.selected_session_id.as_deref() != Some(id)
-            && !self.is_bot_session(id)
             && !self.is_habit_run(id)
             && self.sessions.iter().any(|session| session.id == id)
         {
@@ -167,16 +185,22 @@ impl BenCodeApp {
     }
 
     /// MonoCode `liveAgentsFromSessions`; empty while the card is off.
+    /// BenCode lists Bots' chats and habits' runs too (MonoCode's
+    /// `excludedIds` leaves them to their rail rows).
     pub fn live_agents(&self) -> Vec<LiveAgent> {
         if self.live_agents_off {
             return Vec::new();
         }
-        self.agents_in_flight()
+        self.agents_listed(true)
     }
 
-    /// The threads in flight or finished unseen, whether or not the Agents
-    /// section is on: what a bot's digest reads too.
+    /// The project threads in flight or finished unseen, whether or not the
+    /// Agents section is on: what a bot's digest reads (never Bots' own).
     pub fn agents_in_flight(&self) -> Vec<LiveAgent> {
+        self.agents_listed(false)
+    }
+
+    fn agents_listed(&self, bots: bool) -> Vec<LiveAgent> {
         let unseen = &self.unseen_agent_outcomes;
         if self.runs.is_empty() && unseen.is_empty() {
             return Vec::new();
@@ -184,17 +208,44 @@ impl BenCodeApp {
         let mut agents: Vec<LiveAgent> = self
             .sessions
             .iter()
-            // MonoCode `excludedIds`: a Bot's chat lives on its own rail row.
-            .filter(|session| !self.is_bot_session(&session.id) && !self.is_habit_run(&session.id))
-            .filter_map(|session| live_agent(session, self.run_flags(&session.id)))
+            .filter_map(|session| self.listed_agent(session, bots))
             .collect();
         sort_live_agents(&mut agents);
         agents
     }
 
+    /// One thread's entry; a Bot's chat or a habit's run only with `bots`.
+    fn listed_agent(&self, session: &SessionRow, bots: bool) -> Option<LiveAgent> {
+        let owner = self.agent_bot(&session.id);
+        if owner.is_some() && !bots {
+            return None;
+        }
+        let agent = live_agent(session, self.run_flags(&session.id))?;
+        let Some(bot_id) = owner else {
+            return Some(agent);
+        };
+        // A run's own title names its habit; a chat goes by the Bot's name.
+        let name = self
+            .bot_for_session(&session.id)
+            .map(crate::bots::Bot::display_name);
+        Some(bot_agent(agent, &bot_id, name.as_deref()))
+    }
+
+    /// The Bot a thread works for: its own chat, or a run of its habit.
+    pub(crate) fn agent_bot(&self, id: &str) -> Option<String> {
+        self.bot_for_session(id)
+            .map(|bot| bot.id.clone())
+            .or_else(|| self.habit_run_bot(id))
+    }
+
     /// MonoCode `onSelectLiveAgent`: leaves the open surface and shows the
-    /// thread, in whichever project it belongs to.
+    /// thread, in whichever project it belongs to; a Bot's chat or habit's
+    /// run opens the Bot, never a tab.
     pub fn select_live_agent(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(bot) = self.agent_bot(id) {
+            self.open_bot(&bot, cx);
+            return;
+        }
         self.open_session(id.to_string(), cx);
     }
 
@@ -203,14 +254,9 @@ impl BenCodeApp {
         let mut agents: Vec<_> = self
             .runs
             .iter()
-            // As the Agents section: a Bot's chat asks on its own rail row.
-            .filter(|(id, run)| {
-                run.pending_permission.is_some()
-                    && !self.is_bot_session(id)
-                    && !self.is_habit_run(id)
-            })
+            .filter(|(_, run)| run.pending_permission.is_some())
             .filter_map(|(id, _)| self.sessions.iter().find(|session| session.id == *id))
-            .filter_map(|session| live_agent(session, self.run_flags(&session.id)))
+            .filter_map(|session| self.listed_agent(session, true))
             .filter(|agent| agent.needs_approval)
             .collect();
         sort_live_agents(&mut agents);
@@ -218,19 +264,23 @@ impl BenCodeApp {
     }
 
     pub(crate) fn select_waiting_agent(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_habit_run(id) {
-            return;
-        }
         let Some(request) = self.pending_permission_for(id) else {
             return;
         };
         let question = request.tool == crate::app::QUESTION_TOOL;
         self.select_live_agent(id, cx);
-        self.question_focus_wanted = question;
-        if let Some(view) = self.transcripts.get(id) {
+        // A habit's run asks in its Bot's chat, which ends on the request.
+        let shown = match self.habits.runs.get(id) {
+            Some(run) => run.bot_session.clone(),
+            None => {
+                self.question_focus_wanted = question;
+                id.to_string()
+            }
+        };
+        if let Some(view) = self.transcripts.get(&shown) {
             view.list.scroll_to_end();
         }
-        self.redraw_thread(id, cx);
+        self.redraw_thread(&shown, cx);
     }
 
     pub(crate) fn select_next_waiting_agent(&mut self, cx: &mut Context<Self>) {
@@ -348,6 +398,21 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_chat_goes_by_its_name_and_a_habit_run_by_its_own_title() {
+        let mut row = session("chat", vec![user(100, None)]);
+        row.title = "claude · Hello there".into();
+        let chat = bot_agent(live_agent(&row, BUSY).unwrap(), "bot-1", Some("Pip"));
+        assert_eq!(chat.title, "Pip");
+        assert_eq!(chat.bot.as_deref(), Some("bot-1"));
+
+        let mut row = session("habit-run-1", vec![user(100, None)]);
+        row.title = "Pip · Look around".into();
+        let run = bot_agent(live_agent(&row, BUSY).unwrap(), "bot-1", None);
+        assert_eq!(run.title, "Pip · Look around");
+        assert_eq!(live_agent(&row, BUSY).unwrap().bot, None);
+    }
+
+    #[test]
     fn a_thread_whose_worktree_is_gone_is_not_in_flight() {
         let mut row = session("a", vec![user(100, None)]);
         row.worktree_removed = true;
@@ -366,6 +431,7 @@ mod tests {
             duration_ms: None,
             needs_approval,
             outcome: done.then_some(DoneStatus::Completed),
+            bot: None,
         };
         let mut agents = vec![
             agent("done", false, true, 1),

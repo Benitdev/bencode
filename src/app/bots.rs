@@ -71,6 +71,8 @@ pub struct BotsState {
     /// A Bot the rail's + made, kept only once its settings say Create:
     /// closing them otherwise takes it away.
     pub creating: Option<String>,
+    /// The template the Bot being created starts from (`bot_templates.rs`).
+    pub template: Option<&'static str>,
     /// The open Bot's chat is awaiting a reset confirmation.
     pub pending_reset: bool,
     /// Bot id awaiting Settings › Bots' Reset Bot confirmation.
@@ -113,6 +115,7 @@ impl BotsState {
             changes,
             pending_delete: None,
             creating: None,
+            template: None,
             pending_reset: false,
             pending_defaults: None,
             reset_error: None,
@@ -304,12 +307,16 @@ impl BenCodeApp {
         if self.bots.view.as_deref() == Some(id.as_str()) {
             self.open_bot_settings(SettingsSection::General, cx);
             self.bots.creating = Some(id);
+            self.bots.template = None;
         }
     }
 
-    /// The new Bot's Create: it stays, with what its settings hold.
+    /// The new Bot's Create: it stays, with what its settings hold and the
+    /// template's habits.
     pub fn confirm_new_bot(&mut self, cx: &mut Context<Self>) {
-        self.bots.creating = None;
+        if let Some(id) = self.bots.creating.take() {
+            self.apply_bot_template(&id, cx);
+        }
         self.close_bot_settings(cx);
     }
 

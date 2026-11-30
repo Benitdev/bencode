@@ -1029,6 +1029,10 @@ impl BenCodeApp {
             .find(|s| s.id == session_id)
             .map(|s| s.work_dir().to_string())
             .and_then(|cwd| self.app_access_for(session_id, &cwd));
+        if app.is_some() {
+            // A session a Bot started is watched for silence while it works.
+            self.follow_worker_turn(session_id, cx);
+        }
         // A Bot's standing rules, for a harness that holds them.
         let system_prompt = self.bot_system_prompt(session_id);
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {

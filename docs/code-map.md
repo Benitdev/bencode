@@ -22,6 +22,7 @@ bencode/
 │   ├── icons/                extra Hugeicons SVGs bencode-ui does not ship (ui/icons.rs)
 │   ├── file-icons/           Material Icon Theme SVGs and lookup tables (ui/file_tree/icons.rs)
 │   └── providers/            harness brand icons (ui/provider_icon.rs)
+├── docs/design/              designs not built yet (bot rooms, mobile companion)
 ├── docs/migration/           what is left open from the MonoCode port, migration notes
 ├── docs/releasing.md         cutting a release; signing and notarization
 ├── docs/remote-access.md     machines: connecting, what runs where, the loopback SSH test
@@ -73,8 +74,9 @@ bencode/
     ├── notifications.rs      macOS notifications (UNUserNotificationCenter): permission, banners, clicks
     ├── sounds/               the cues (cuelume 0.2.2's recipes, rendered once and played with NSSound)
     ├── monocode_import/      the one-time copy of a MonoCode install's data
-    ├── app_cli/              `bencode app`: the CLI a Bot's agent runs, its socket server, the `artifacts.*` actions
-    ├── bots.rs, bots/        Bots (MonoCode's Monos): the roster's model, the context its turns carry; its files (`SOUL.md`, `MEMORY.md`, hash-checked saves), memory edits, habits, its board (`board.json`), its figure (`figure.rs`: body, eyes, gear and mood on a 12×12 grid) and its digest (`digest.rs`)
+    ├── app_cli/              `bencode app`: the CLI a Bot's agent runs, its socket server, the `artifacts.*` actions, `chat.card` choices (`cards.rs`), `report.*`'s waits (`report.rs`)
+    ├── races.rs              races: one prompt run by several entrants, their diffstats, the report and Keep's checks (pure; `git/race.rs` runs git)
+    ├── bots.rs, bots/        Bots (MonoCode's Monos): the roster's model, the context its turns carry; its files (`SOUL.md`, `MEMORY.md`, hash-checked saves), memory edits, habits and their event triggers (`triggers.rs`, polls in `triggers/github.rs` and `triggers/backlog.rs`), its board (`board.json`, decision gates), what its sessions report back and what each side is told (`coordination.rs`), its figure (`figure.rs`: body, eyes, gear and mood on a 12×12 grid) and its digest (`digest.rs`); the habit presets and new-Bot templates (`templates.rs`)
     ├── external_editor.rs    finding and launching VS Code, Cursor, Zed, …
     └── workspace.rs          the file index for Go to File: core's, here or on the project's machine
 ```
@@ -116,10 +118,13 @@ bencode/
 | `tab_scope.rs`, `tab_history.rs`, `workspace_nav.rs` | Which tabs belong to which project or worktree; Back / Forward |
 | `reminders.rs`, `model_catalog.rs` | Session reminders; live model catalogs |
 | `bots.rs` | Bots: create / open / delete / reset, the one in view (over the tabs), the Overview and settings dialog toggles, ⌘I and the Bot reopened at launch, its projects, the standing context a turn carries (soul and memory, each only when its session lacks that version) and its record, the account switch on a usage limit, the idle figures the clock wakes for |
-| `app_calls.rs`, `habits.rs`, `bot_sessions/` | `bencode app`'s calls: the socket's requests checked against the turn's token and dispatched; a Bot's habits run on schedule and on Run now, their posts in its chat; the sessions it starts, their worktrees and folders, and the report when one settles |
-| `bot_board.rs` | A Bot's board: `board.*` from its chat, `board.start` launching a task's session through `sessions.start` and linking the two, the Board tab's Mark done / Reopen / Remove |
+| `app_calls.rs`, `habits.rs`, `habit_triggers.rs`, `bot_sessions/` | `bencode app`'s calls: the socket's requests checked against the turn's token and dispatched; a Bot's habits run on schedule, on Run now and on the events their triggers' poller finds, their posts in its chat; the sessions it starts, their worktrees and folders, and the report when one settles; `bot_sessions/workers.rs`: those sessions reporting back (`report.*` only), their questions held until `sessions.answer`, their notices as hidden turns of the Bot, the silence watch |
+| `races.rs`, `races/keep.rs` | Races: `sessions.race` starting each entrant through `sessions.start` in its own worktree, their diffstats (the Bot's report waits for them), `races.json`; Keep merging an entrant into the base branch and removing the other worktrees through the removal journal |
+| `bot_board.rs` | A Bot's board: `board.*` from its chat, `board.start` launching a task's session through `sessions.start` and linking the two (a task in Review again as a retry), decision gates (`board.gate`, `board.resolveGate`), the Board tab's Mark done / Reopen / Remove and a gate's choices |
+| `bot_board_start.rs` | Board tasks BenCode starts for a Bot: the Board tab's Start, and `autoStart` once a task's dependencies are done (never past an open gate), telling the Bot |
 | `bot_background.rs`, `bot_menu_bar.rs` | A Bot's own chat background (saved copy, drawn under the Haze); the menu bar icon kept to the roster and its picks |
 | `bot_files.rs`, `bot_overview.rs`, `bot_changes.rs` | A Bot's files on the app (soul field saved on blur with its conflict check, name field, memory facts added / reworded / forgotten, Reset Bot); its Overview (tab, width, the turn on Activity, documents, habits); the Changes tab's per-project status, stage, commit and push |
+| `bot_cards.rs`, `bot_templates.rs` | `chat.card` choices put on the turn that offered them (a habit's held for its post) and a clicked choice sent as the user's reply; a new Bot's template picked in its settings, its soul in the Soul field and its habits added paused on Create |
 | `bot_ask.rs`, `bot_digest.rs`, `summon.rs` | BenCode's own for Bots: Ask Bot About This Thread (the bot that works on the thread's project, opened with the thread as a card in its composer); the digest of its projects' threads waiting on the user or finished unseen, and what the user set aside; the summon shortcut, registered from Settings › Bots, opening or hiding the floating chat |
 | `alerts.rs` | Sounds and notifications: the Settings switches, the macOS permission, the project's mutes, what a banner says, a click opening its thread or reminder |
 | `harness_updates.rs` | The launch check for CLIs behind their latest release; Update / Update all through each CLI's own updater, then its models reloaded |
@@ -161,6 +166,7 @@ bencode/
 | `figure.rs`, `bot_digest.rs` | A bot's figure on screen: one canvas, a quad per run, a busy mark while it moves (`Look`: its mood and motion); the digest card over a bot's composer in either window |
 | `file_pane.rs` | The pane beside the chat and its tab strip |
 | `browser_pane.rs` | A browser tab: toolbar, address bar, the page's box |
+| `race_view.rs` | A race's tab: the entrants side by side, Keep and its confirmation; the race card under a Bot's launches |
 | `bots.rs`, `bot_settings.rs`, `bot_overview/`, `rail/bots.rs`, `bot_float/`, `bot_background.rs`, `launched_session.rs` | A Bot in the main area (chat, greeting, its confirmations); its settings dialog (General, Soul, Memory); its Overview beside the chat (Board, Documents, Habits, Changes, Activity); the rail's Bots section; the floating chat, a window and view of its own (`BotFloat`); its Background image dialog; the card of a session it started |
 | `editor_pane/` | Code editor: open files, saves, disk sync; a markdown file's Preview / Source (`preview.rs`); the toolbar's line blame and its card (`blame.rs`) |
 | `image_view.rs` | A picture's file pane tab (fitted, its size; a click opens the lightbox), and what diffs share to show a changed picture |

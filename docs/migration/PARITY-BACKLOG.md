@@ -33,7 +33,8 @@ Many agents, one person (principle 2)
 - [ ] P2 S Project colour from its name, so many projects read apart
 - [ ] P2 M Quick Composer, as "start an agent from anywhere" (the menu bar or a global key), not a copy of MonoCode's
 - [ ] P2 S Usage popover: Codex's banked resets
-- [ ] P2 M Automation event triggers: GitHub only (the Inbox's source)
+- [x] P2 M Automation event triggers, as Bots' habits on events (`bots/triggers.rs`, `app/habit_triggers.rs`): GitHub through `gh` (PR opened, my PR's checks failing, `@<bot>` or `bot:<bot>`) and Backlog (assigned to me, `@<bot>`), polled locally every 5 minutes with backoff, each event once, owner-only plus an allowlist. The Automations surface's own triggers stay open below (Batch F)
+- [ ] P2 M Habit triggers from Slack (`@<bot>` in a channel or DM) and Linear (`@<bot>` or the label `bot:<bot>`): each needs an app token or OAuth app of its own, so BenCode cannot poll with a sign-in it already has. Add one as a `triggers::Source` with its `TriggerKind`s and a poll module returning `TriggerEvent`s (as `triggers/github.rs`), its token read by that module, never argv
 
 Harness-neutral (principle 4)
 - [ ] P1 M Per-provider default model, Use by default, Show in picker (one `default_model` today)
@@ -53,14 +54,18 @@ Polish
 ### BenCode's own (proposed)
 
 New work, not in MonoCode. Each one is a design first.
-- [x] P1 M A Bot's board: tasks it splits a request into, each started as a session (`board.*`, `board.start`), under To do / Running / Review / Done in the Overview's Board tab (`bots/board.rs`, `app/bot_board.rs`, `ui/bot_overview/board.rs`). Open: Start from the Board tab, keys for the board, a task's id in the completion report
+- [x] P1 M A Bot's board: tasks it splits a request into, each started as a session (`board.*`, `board.start`), under To do / Running / Review / Done in the Overview's Board tab (`bots/board.rs`, `app/bot_board.rs`, `ui/bot_overview/board.rs`); dependencies (`dependsOn`, Blocked / Ready in To do), `autoStart`, retries of a task in Review, the task in its completion report, Start from the Board tab (`app/bot_board_start.rs`). Open: keys for the board
+- [x] P1 M Bots and the sessions they start, both ways (Orca's orchestration ask / worker_done / escalate / gates): a session a bot's chat started reaches `report.ask` (blocking, answered by the bot with `sessions.answer` or by the user on the Board), `report.wait`, `report.escalate`, `report.heartbeat`, `report.done` and nothing else; its questions, escalations and silence (15 minutes, `silenceMinutes`) reach the bot as hidden turns; `board.gate` / `board.resolveGate` hold a task on a decision shown on the Board, which neither `board.start`, Start nor `autoStart` passes (`bots/coordination.rs`, `app/bot_sessions/workers.rs`, `app_cli/report.rs`). Open: a free-text answer on the Board, worker reports for habit runs' sessions and sessions on machines, the report kept across a restart
 - [x] P1 M Bots: MonoCode's Monos under BenCode's own name, each going by a name of its own until named; figures in place of MonoCode's mascots (`bots/figure.rs`, `ui/figure.rs`: body, eyes, gear, colour; moods working, needs you, done, failed, asleep until a habit); the menu bar's `›_` mark with a dot while one needs you. Stored keys keep their Mono names
 - [x] P1 S Summon a bot from any app: ⌥Space (or ⌃⌥Space, ⇧⌥Space, off; Settings › Bots) opens or hides the floating chat (`app/summon.rs`, `hotkey.rs`)
 - [x] P1 M Ask Bot About This Thread: ⇧⌘I or a selection's Ask opens the bot for the thread's project with the thread, its latest exchange and the picked words as a composer card (`app/bot_ask.rs`, `ui/composer/thread_card.rs`)
 - [x] P1 M A bot's digest: its projects' threads waiting on the user (Allow / Deny in place, Answer) or finished unseen, over its composer in both windows, set aside with × until something new (`bots/digest.rs`, `app/bot_digest.rs`, `ui/bot_digest.rs`)
+- [x] P1 M Bots' starting points: templates for a new Bot (Reviewer, Release manager, CI watcher, Triage: a soul and paused habits, `bots/templates.rs`, `app/bot_templates.rs`), the Look around habit (read-only, weekdays every 4 hours, `everyHours` / `until` on a habit's schedule, `readOnly` refusing the run's app calls that change anything) and `chat.card` choices (`app_cli/cards.rs`, `app/bot_cards.rs`). Open: pr, session and habit cards; choices in the floating chat
+- [ ] P2 L Bot rooms: several Bots in one conversation (design: `docs/design/bot-rooms.md`)
+- [ ] P2 L Mobile companion: agents' status, replies, approvals and push from a phone (design: `docs/design/mobile-companion.md`)
 - [ ] P0 L Mission Control: every running agent across projects in one grid, its live tail, status, Stop, and approvals
 - [ ] P0 M Permission inbox: one queue of pending approvals across threads, answered by keys; per-project rules ("always allow `cargo test`")
-- [ ] P1 L Race / Compare: one prompt to two or three harnesses or models, each in its own worktree; the diffs side by side; keep one
+- [x] P1 L Race / Compare: one prompt to two to four harnesses or models, each in its own worktree from one commit (`sessions.race`); one report to the Bot with every branch's diffstat; the entrants side by side in a race tab (state, files, Open, Review) and Keep, a safe merge into the base branch, optionally removing the other worktrees (`sessions.keep` for the Bot) (`races.rs`, `git/race.rs`, `app/races.rs`, `ui/race_view.rs`). Open: starting a race from the composer (an entrant picker), a command and a thread chip to open a thread's race, the race card in the floating Bot chat, each entrant's diff inline in its column
 - [ ] P1 M Review feedback: comments on diff lines sent back to the agent as its next prompt
 - [ ] P2 L Checkpoint timeline: scrub a thread's file state tool call by tool call, restore to any point
 - [ ] P2 M Account routing: a per-provider order of accounts (and a fallback harness) for usage limits, the footer's forecast of the next limit

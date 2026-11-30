@@ -7,17 +7,22 @@
 //! Every action MonoCode's answers: sessions, worktrees and folders
 //! (`app/bot_sessions/`), notes (`notes.rs`), artifacts
 //! (`artifacts.rs`), the soul and memory (`memory.rs`), habits
-//! (`app/habits.rs`) and chat cards; `input.rs` checks what each takes.
+//! (`app/habits.rs`) and chat cards (`cards.rs`); `input.rs` checks what
+//! each takes. BenCode's own: the board (`app/bot_board.rs`), races
+//! (`app/races.rs`), and `report.*` for the sessions a Bot starts, whose
+//! waits are `report.rs`.
 //!
 //! The turn's credential reaches the CLI in `BENCODE_APP_TOKEN`, with the
 //! socket in `BENCODE_APP_SOCKET` (`SpawnRequest.app`). A token works only
 //! while a turn of its conversation runs.
 
 pub mod artifacts;
+pub mod cards;
 mod cli;
 pub mod input;
 pub mod memory;
 pub mod notes;
+mod report;
 pub mod server;
 
 use std::io::Read as _;
