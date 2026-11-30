@@ -4,7 +4,7 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [0.2.7] - Unreleased
+## [0.2.7] - 2026-11-30
 
 - Sending a message no longer freezes the window for a moment the first
   time after BenCode starts. Finding the agent's CLI (and asking it its
@@ -20,7 +20,6 @@ tagging (`docs/releasing.md`).
   dropped a solid rectangle drawn after text over frosted glass. Search and
   Go to File head with the navigator's search field, ringed in the accent
   while it has the keyboard.
-
 - Sessions a bot starts can now report back to it: `report.ask` waits for
   the bot's (or the user's) answer, `report.escalate` flags a problem,
   `report.heartbeat` notes progress and `report.done` hands over an outcome
