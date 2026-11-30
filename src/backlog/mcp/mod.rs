@@ -770,6 +770,40 @@ mod tests {
         assert!(err.contains("backlog_update_issue"), "{err}");
     }
 
+    /// Antigravity declares a tool to Gemini only when every property of
+    /// its schema says its type: one untyped field hid creating, searching
+    /// and updating issues from it.
+    #[test]
+    fn every_property_of_every_tool_is_typed() {
+        fn untyped(schema: &Value, path: &str, out: &mut Vec<String>) {
+            if let Some(props) = schema["properties"].as_object() {
+                for (name, prop) in props {
+                    let at = format!("{path}.{name}");
+                    if prop.get("type").is_none() {
+                        out.push(at.clone());
+                    }
+                    untyped(prop, &at, out);
+                }
+            }
+            if schema.get("items").is_some() {
+                if schema["items"].get("type").is_none() {
+                    out.push(format!("{path}[]"));
+                }
+                untyped(&schema["items"], &format!("{path}[]"), out);
+            }
+        }
+        let full = Backlog {
+            enabled: EnabledToolsets::all(),
+        };
+        let reply = server::handle(&full, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+            .unwrap();
+        let mut found = Vec::new();
+        for tool in reply["result"]["tools"].as_array().unwrap() {
+            untyped(&tool["inputSchema"], tool["name"].as_str().unwrap(), &mut found);
+        }
+        assert!(found.is_empty(), "untyped properties: {found:?}");
+    }
+
     #[test]
     fn tools_are_listed_with_schemas_and_toolset_filtering_works() {
         let full = Backlog {

@@ -64,7 +64,11 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
             "properties": {
                 "id": { "type": "integer", "description": "Custom field id (from backlog_get_project)." },
                 "name": { "type": "string", "description": "Custom field name (alternative to id)." },
+                // Every property is typed: Antigravity leaves out a tool
+                // whose schema has one that is not, and Gemini never sees it.
                 "value": {
+                    "type": ["string", "number", "array", "null"],
+                    "items": { "type": ["string", "integer"] },
                     "description": "String, number, item name/id, array of item names/ids, or null to clear.",
                 },
                 "otherValue": { "type": "string", "description": "Other text value for checkbox/radio fields." },
@@ -114,9 +118,13 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
                 "properties": {
                     "id": { "type": "integer" },
                     "type": { "type": "string", "enum": ["text", "numeric", "date", "list"] },
-                    "value": {},
-                    "min": {},
-                    "max": {},
+                    "value": {
+                        "type": ["string", "number", "array"],
+                        "items": { "type": ["string", "integer"] },
+                        "description": "text: the words; list: an item id or ids.",
+                    },
+                    "min": { "type": ["string", "number"], "description": "numeric: a number; date: YYYY-MM-DD." },
+                    "max": { "type": ["string", "number"], "description": "numeric: a number; date: YYYY-MM-DD." },
                 },
                 "required": ["id", "type"],
             },

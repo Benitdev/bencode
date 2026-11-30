@@ -12,6 +12,9 @@ tagging (`docs/releasing.md`).
   in the background for every agent, not as Enter is pressed.
 - An Antigravity turn on a machine asks for permission in BenCode, with
   Allow and Deny, as one on this computer does.
+- Antigravity can create, search and update Backlog issues again: since
+  0.1.59 one untyped field in those three tools made `agy` leave them out,
+  so Gemini saw only the rest of the Backlog tools.
 
 - Sessions a bot starts can now report back to it: `report.ask` waits for
   the bot's (or the user's) answer, `report.escalate` flags a problem,
