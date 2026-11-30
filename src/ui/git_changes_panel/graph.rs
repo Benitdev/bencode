@@ -4,6 +4,9 @@
 use super::*;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
+/// The graph card's corners.
+const CARD_RADIUS: f32 = 8.0;
+
 impl BenCodeApp {
     /// MonoCode `GraphResizeSash`.
     pub(super) fn render_graph_sash(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -65,7 +68,7 @@ impl BenCodeApp {
             .overflow_hidden()
             .mx_1p5()
             .mb_1p5()
-            .rounded(px(8.0))
+            .rounded(px(CARD_RADIUS))
             .bg(fg.fill(Fill::Faint))
             .map(|el| {
                 if open {
@@ -83,7 +86,16 @@ impl BenCodeApp {
                     .flex_none()
                     .items_center()
                     .gap_1()
-                    .map(|el| if open { el.h(px(28.0)) } else { el.flex_1() })
+                    // The card clips square, not to its corners: the hover
+                    // fill rounds itself, its top corners while the rows
+                    // show below it, all four while it is the whole card.
+                    .map(|el| {
+                        if open {
+                            el.h(px(28.0)).rounded_t(px(CARD_RADIUS))
+                        } else {
+                            el.flex_1().rounded(px(CARD_RADIUS))
+                        }
+                    })
                     .px_3()
                     .line_height(relative(1.0))
                     .cursor_pointer()

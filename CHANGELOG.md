@@ -11,6 +11,8 @@ tagging (`docs/releasing.md`).
   instead of reading almost opaque.
 - A note's Delete is a trash icon at the end of its top line, as an
   artifact's is, instead of a labelled button beside Add to chat.
+- The Graph header's hover fill follows the card's rounded corners
+  instead of showing square ones over them.
 
 ## [0.2.7] - 2026-11-30
 
