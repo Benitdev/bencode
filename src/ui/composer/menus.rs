@@ -27,6 +27,9 @@ pub struct MenuState {
     pub model_submenu: Option<Submenu>,
     pub setting_index: usize,
     pub model_tab: ModelTab,
+    /// Row indices also track the pointer, but only keyboard navigation
+    /// keeps a row highlighted after the pointer leaves it.
+    pub model_keyboard_highlight: bool,
     /// The models opened on their own, and by which trigger.
     pub models_only: Option<ModelsAnchor>,
     /// The model setting whose pill menu is open (MonoCode `SelectPill`),
@@ -57,6 +60,7 @@ impl MenuState {
             model_submenu: None,
             setting_index: 0,
             model_tab: ModelTab::default(),
+            model_keyboard_highlight: false,
             models_only: None,
             pill_menu: None,
             context_pinned: false,

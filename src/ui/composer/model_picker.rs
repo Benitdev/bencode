@@ -291,6 +291,7 @@ impl BenCodeApp {
         let menus = &mut self.composer_menus;
         menus.model_entry = None;
         menus.model_submenu = None;
+        menus.model_keyboard_highlight = false;
         // MonoCode `coerceModelPickerTab`: a hidden provider falls back to
         // Favorites.
         let rail = self.rail_harnesses();
@@ -318,6 +319,7 @@ impl BenCodeApp {
             .position(|m| m.key == current)
             .unwrap_or(0);
         self.composer_menus.recent_open = true;
+        self.composer_menus.model_keyboard_highlight = false;
         self.focus_composer_menu(cx);
         cx.notify();
     }
@@ -381,6 +383,7 @@ impl BenCodeApp {
     pub fn move_model_picker(&mut self, delta: isize, cx: &mut Context<Self>) {
         let len = self.visible_models(cx).len();
         if len > 0 {
+            self.composer_menus.model_keyboard_highlight = true;
             self.model_picker_index = self
                 .model_picker_index
                 .saturating_add_signed(delta)
@@ -400,6 +403,7 @@ impl BenCodeApp {
 
     fn select_model_tab(&mut self, tab: ModelTab, cx: &mut Context<Self>) {
         self.composer_menus.model_tab = tab;
+        self.composer_menus.model_keyboard_highlight = false;
         if let ModelTab::Harness(kind) = tab
             && self.composer_machine_id().is_none()
         {
@@ -561,6 +565,9 @@ impl BenCodeApp {
             ("escape", _) => self.close_model_picker(cx),
             _ => return false,
         }
+        if self.popover_open(ComposerPopover::Model) {
+            self.composer_menus.model_keyboard_highlight = true;
+        }
         cx.notify();
         true
     }
@@ -581,8 +588,17 @@ impl BenCodeApp {
             "escape" => self.close_model_picker(cx),
             _ => return false,
         }
+        if matches!(key, "up" | "down") {
+            self.composer_menus.model_keyboard_highlight = true;
+        }
         cx.notify();
         true
+    }
+
+    fn clear_model_keyboard_highlight(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.composer_menus.model_keyboard_highlight) {
+            cx.notify();
+        }
     }
 
     /// Model row at the top, followed by a subtle divider and the model's
@@ -595,9 +611,12 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let settings = self.ordered_menu_settings(current_key);
         let values = self.current_model_values();
-        let active = self.composer_menus.model_entry;
+        let active = self
+            .composer_menus
+            .model_entry
+            .filter(|_| self.composer_menus.model_keyboard_highlight);
+        let hover = colors.fg.fill(Fill::Hover);
         let row = |entry_ix: usize, id: SharedString| {
-            let hover = colors.fg.fill(Fill::Hover);
             div()
                 .id(id)
                 .flex()
@@ -612,9 +631,12 @@ impl BenCodeApp {
                 .when(active == Some(entry_ix), |el| {
                     el.bg(colors.fg.fill(Fill::Selected))
                 })
-                .when(active != Some(entry_ix), |el| el.hover(move |s| s.bg(hover)))
+                .when(active != Some(entry_ix), |el| {
+                    el.hover(move |s| s.bg(hover))
+                })
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered {
+                        this.clear_model_keyboard_highlight(cx);
                         this.composer_menus.model_entry = Some(entry_ix);
                         this.show_entry_submenu(entry_ix, cx);
                     }
@@ -628,6 +650,7 @@ impl BenCodeApp {
         let current_harness = catalog::harness_of(current_key);
         let model_row = row(0, "model-row".into())
             .on_click(cx.listener(|this, _, _, cx| {
+                this.clear_model_keyboard_highlight(cx);
                 this.composer_menus.model_entry = Some(0);
                 this.show_entry_submenu(0, cx);
             }))
@@ -655,9 +678,13 @@ impl BenCodeApp {
                 return self
                     .effort_control(setting, index, active == Some(entry_ix), cx)
                     .id(("model-effort-row", setting_ix))
+                    .when(active != Some(entry_ix), |el| {
+                        el.hover(move |s| s.bg(hover))
+                    })
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, _, window, cx| {
+                            this.clear_model_keyboard_highlight(cx);
                             this.composer_menus.model_entry = Some(entry_ix);
                             this.composer_menus.model_submenu = None;
                             window.focus(&this.composer_menus.focus, cx);
@@ -665,13 +692,15 @@ impl BenCodeApp {
                         }),
                     )
                     .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                        if *over
-                            && (this.composer_menus.model_entry != Some(entry_ix)
-                                || this.composer_menus.model_submenu.is_some())
-                        {
-                            this.composer_menus.model_entry = Some(entry_ix);
-                            this.composer_menus.model_submenu = None;
-                            cx.notify();
+                        if *over {
+                            this.clear_model_keyboard_highlight(cx);
+                            if this.composer_menus.model_entry != Some(entry_ix)
+                                || this.composer_menus.model_submenu.is_some()
+                            {
+                                this.composer_menus.model_entry = Some(entry_ix);
+                                this.composer_menus.model_submenu = None;
+                                cx.notify();
+                            }
                         }
                     }));
             }
@@ -696,6 +725,7 @@ impl BenCodeApp {
                 }
                 SettingKind::Select => base
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.clear_model_keyboard_highlight(cx);
                         this.composer_menus.model_entry = Some(entry_ix);
                         this.show_entry_submenu(entry_ix, cx);
                     }))
@@ -769,7 +799,10 @@ impl BenCodeApp {
     ) -> AnyElement {
         let colors = &cx.theme().colors;
         let current = setting.value(self.current_model_values()).to_string();
-        let active = self.composer_menus.setting_index;
+        let active = self
+            .composer_menus
+            .model_keyboard_highlight
+            .then_some(self.composer_menus.setting_index);
         let height = 2.0 + 8.0 + setting.options.len() as f32 * OPTION_HEIGHT;
         // Beside its row, lifted when it would run off the composer's foot.
         let top = (row_top - 1.0).min(menu_height + 40.0 - height);
@@ -793,12 +826,14 @@ impl BenCodeApp {
                     .cursor_pointer()
                     .text_size(Text::Md.px())
                     .text_color(colors.fg)
-                    .when(ix == active, |el| el.bg(colors.fg.fill(Fill::Selected)))
-                    .when(ix != active, |el| el.hover(move |s| s.bg(hover)))
+                    .when(active == Some(ix), |el| {
+                        el.bg(colors.fg.fill(Fill::Selected))
+                    })
+                    .when(active != Some(ix), |el| el.hover(move |s| s.bg(hover)))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered && this.composer_menus.setting_index != ix {
+                        if *hovered {
                             this.composer_menus.setting_index = ix;
-                            cx.notify();
+                            this.clear_model_keyboard_highlight(cx);
                         }
                     }))
                     .on_click({
@@ -1088,7 +1123,8 @@ impl BenCodeApp {
         let rows =
             models.iter().enumerate().map(|(ix, model)| {
                 let key = model.key.clone();
-                let highlighted = ix == self.model_picker_index;
+                let highlighted =
+                    self.composer_menus.model_keyboard_highlight && ix == self.model_picker_index;
                 let favorited = self.favorite_models.contains(&key);
                 let (pick_key, star_key) = (key.clone(), key.clone());
                 let group = SharedString::from(format!("model-row-{key}"));
@@ -1112,9 +1148,9 @@ impl BenCodeApp {
                     .when(highlighted, |el| el.bg(colors.fg.fill(Fill::Selected)))
                     .when(!highlighted, |el| el.hover(move |s| s.bg(hover)))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered && this.model_picker_index != ix {
+                        if *hovered {
                             this.model_picker_index = ix;
-                            cx.notify();
+                            this.clear_model_keyboard_highlight(cx);
                         }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_model(&pick_key, cx)))
@@ -1228,7 +1264,10 @@ impl BenCodeApp {
     ) -> gpui::Stateful<gpui::Div> {
         let colors = &cx.theme().colors;
         let current = self.current_model_key(cx);
-        let active = self.composer_menus.recent_index;
+        let active = self
+            .composer_menus
+            .model_keyboard_highlight
+            .then_some(self.composer_menus.recent_index);
         let rows = recent_menu_models(&self.recent_models, &current)
             .into_iter()
             .enumerate()
@@ -1255,12 +1294,14 @@ impl BenCodeApp {
                     .rounded(px(8.0))
                     .cursor_pointer()
                     .text_color(colors.fg)
-                    .when(ix == active, |el| el.bg(colors.fg.fill(Fill::Selected)))
-                    .when(ix != active, |el| el.hover(move |s| s.bg(hover)))
+                    .when(active == Some(ix), |el| {
+                        el.bg(colors.fg.fill(Fill::Selected))
+                    })
+                    .when(active != Some(ix), |el| el.hover(move |s| s.bg(hover)))
                     .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered && this.composer_menus.recent_index != ix {
+                        if *hovered {
                             this.composer_menus.recent_index = ix;
-                            cx.notify();
+                            this.clear_model_keyboard_highlight(cx);
                         }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_model(&pick_key, cx)))
