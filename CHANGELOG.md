@@ -4,7 +4,7 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [0.2.8] - Unreleased
+## [0.2.8] - 2026-11-30
 
 - Frosted popovers and menus use a lighter 30% base tint (matching dialogs,
   down from 72%), so they stay translucent over BenCode's dark glass panels
@@ -13,6 +13,8 @@ tagging (`docs/releasing.md`).
   artifact's is, instead of a labelled button beside Add to chat.
 - The Graph header's hover fill follows the card's rounded corners
   instead of showing square ones over them.
+- Menus and pickers clear the hover highlight as the pointer leaves a row.
+  Enter still follows the visible keyboard selection or the menu's default.
 
 ## [0.2.7] - 2026-11-30
 
