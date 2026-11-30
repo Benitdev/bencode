@@ -23,9 +23,10 @@ const BLUR: f32 = 24.0;
 /// How much of the base background a popup's frost lays over its blur.
 /// MonoCode's 2% of the content colour reads only over BenCode's own dark
 /// panels: over a bright picture or page the blur turns light and the
-/// light text vanishes. At this, a menu over white stays dark enough to
-/// read, and over the dark panels it looks as before.
-const POPOVER_BASE: f32 = 0.72;
+/// light text vanishes. Keeping this at the dialogs' 30% preserves the
+/// translucent glass over BenCode's panels while still toning down bright
+/// backdrops (browser cutouts add their own backing in the shader).
+const POPOVER_BASE: f32 = 0.30;
 
 /// A popup's frost: the base background, lifted by the content colour at
 /// 2% (MonoCode `.popover-backdrop`), over the blur; `opaque` where there

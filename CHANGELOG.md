@@ -6,6 +6,9 @@ tagging (`docs/releasing.md`).
 
 ## [0.2.8] - Unreleased
 
+- Frosted popovers and menus use a lighter 30% base tint (matching dialogs,
+  down from 72%), so they stay translucent over BenCode's dark glass panels
+  instead of reading almost opaque.
 - A note's Delete is a trash icon at the end of its top line, as an
   artifact's is, instead of a labelled button beside Add to chat.
 
