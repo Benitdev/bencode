@@ -4,6 +4,11 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.8] - Unreleased
+
+- A note's Delete is a trash icon at the end of its top line, as an
+  artifact's is, instead of a labelled button beside Add to chat.
+
 ## [0.2.7] - 2026-11-30
 
 - Sending a message no longer freezes the window for a moment the first
