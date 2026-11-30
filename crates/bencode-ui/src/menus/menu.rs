@@ -59,6 +59,7 @@ pub(super) struct Level {
     pub(super) name: SharedString,
     pub(super) row: Bounds<Pixels>,
     pub(super) panel: Bounds<Pixels>,
+    pub(super) pointer_mark: bool,
 }
 
 /// Where an open menu hangs: under its anchor box, or at a point.
@@ -131,13 +132,19 @@ fn first_of(menu: &Menu, at: Option<usize>) -> Level {
     }
 }
 
-/// Marks row `at` at `depth`; `open_sub` opens its submenu.
+pub(super) enum Mark {
+    Keyboard,
+    Hover,
+    OpenSubmenu,
+}
+
+/// Marks a row for keyboard navigation or while the pointer is over it.
 pub(super) fn mark(
     state: &Entity<Open>,
     menu: &Menu,
     depth: usize,
     at: usize,
-    open_sub: bool,
+    source: Mark,
     cx: &mut App,
 ) {
     state.update(cx, |open, cx| {
@@ -155,7 +162,8 @@ pub(super) fn mark(
             level.row = Bounds::default();
         }
         (level.at, level.name) = (Some(at), name);
-        if open_sub && sub {
+        level.pointer_mark = !matches!(source, Mark::Keyboard);
+        if matches!(source, Mark::OpenSubmenu) && sub {
             open.levels.push(Level::default());
         }
         cx.notify();
@@ -187,7 +195,7 @@ pub(super) fn choose(
     state.update(cx, |open, _| open.pending = None);
     if let Kind::Sub(sub) = &item.kind {
         let first = first_of(sub, sub.step(None, 1));
-        mark(state, menu, depth, at, false, cx);
+        mark(state, menu, depth, at, Mark::Keyboard, cx);
         state.update(cx, |open, cx| {
             open.levels.push(first);
             cx.notify();
@@ -226,13 +234,14 @@ fn keys(
         ("down" | "up", _) => {
             let by = if key == "down" { 1 } else { -1 };
             if let Some(to) = here.step(at, by) {
-                mark(state, menu, depth, to, false, cx);
+                mark(state, menu, depth, to, Mark::Keyboard, cx);
             }
         }
         ("right", Some(at)) if sub => choose(state, menu, depth, at, close, window, cx),
         ("enter" | "space", Some(at)) => choose(state, menu, depth, at, close, window, cx),
         ("left" | "escape", _) if depth > 0 => state.update(cx, |open, cx| {
             open.levels.pop();
+            open.levels[depth - 1].pointer_mark = false;
             cx.notify();
         }),
         ("escape", _) => close(window, cx),

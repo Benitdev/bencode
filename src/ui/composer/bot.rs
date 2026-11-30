@@ -577,7 +577,7 @@ impl BenCodeApp {
         let sections = menu.iter().map(|setting| {
             if let Some(index) = super::effort::index(setting, values) {
                 return self
-                    .effort_control(setting, index, false, cx)
+                    .effort_control(setting, index, cx)
                     .when(grouped, |el| el.mb(px(2.0)));
             }
             let current = setting.value(values).to_string();

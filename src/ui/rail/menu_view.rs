@@ -268,7 +268,7 @@ impl BenCodeApp {
         let submenu = self.rail_ui.submenu.as_ref()?;
         let entries = self.rail_submenu_entries(submenu.kind);
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "rail-submenu",
@@ -279,19 +279,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                let updated = hover_app.update(cx, |this, cx| {
-                    if let Some(s) = this.rail_ui.submenu.as_mut()
-                        && s.active != ix
-                    {
-                        s.active = ix;
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = updated {
-                    log::debug!("rail submenu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_rail_submenu(ix, cx)) {
                     log::debug!("rail submenu pick after app drop: {err:#}");

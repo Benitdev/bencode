@@ -27,7 +27,7 @@ use crate::app::command_catalog::{PaletteCommand, Scope, palette};
 use crate::ui::composer::focus_later;
 use crate::ui::file_tree::resolve_entry_icon;
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, SearchField, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, SearchField, Text, Tone as _};
 
 /// MonoCode `MAX_RECENTS`, `MAX_RESULTS`.
 const MAX_RECENTS: usize = 30;
@@ -609,13 +609,7 @@ impl BenCodeApp {
             .text_size(Text::Lg.px())
             .text_color(colors.fg)
             .cursor_pointer()
-            .when(highlighted, |el| el.bg(colors.fg.fill(Fill::Selected)))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.quick_open.active != index {
-                    this.quick_open.active = index;
-                    cx.notify();
-                }
-            }))
+            .ghost_surface(highlighted, colors.fg)
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.quick_open_pick(index, cx);
                 this.open_pending_quick_open(window, cx);

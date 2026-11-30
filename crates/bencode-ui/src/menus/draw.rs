@@ -1,6 +1,7 @@
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Role, Stateful, Styled, Window, canvas, div, prelude::*,
+    AnyElement, App, Bounds, Div, ElementId, Entity, HoverListenerMode, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Pixels, Role, Stateful, Styled, Window, canvas, div,
+    prelude::*,
 };
 
 use super::{
@@ -119,6 +120,7 @@ pub(super) fn panel(
                         row.on_mouse_move(move |event, _, cx| {
                             aim::hover(&hover, &hover_menu, (depth, ix), sub, event.position, cx)
                         })
+                        .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
                         .on_hover(move |hovered, _, cx| {
                             if !hovered {
                                 aim::leave(&left, (depth, ix), cx);

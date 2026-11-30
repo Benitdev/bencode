@@ -571,7 +571,7 @@ impl BenCodeApp {
         let menu = self.title_strip.menu.as_ref()?;
         let entries = self.tab_menu_entries(&menu.tab_id);
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         Some(explorer_menu::render_menu(
             explorer_menu::MenuView {
                 id: "title-tab-menu",
@@ -582,19 +582,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                let updated = hover_app.update(cx, |this, cx| {
-                    if let Some(menu) = this.title_strip.menu.as_mut()
-                        && menu.active != ix
-                    {
-                        menu.active = ix;
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = updated {
-                    log::debug!("tab menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_tab_menu(ix, cx)) {
                     log::debug!("tab menu pick after app drop: {err:#}");

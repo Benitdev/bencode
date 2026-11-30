@@ -268,7 +268,7 @@ impl BenCodeApp {
         let menu = self.changes_ui.menu.as_ref()?;
         let entries = self.git_menu_entries(menu.kind, cx);
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "git-menu",
@@ -282,19 +282,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                let updated = hover_app.update(cx, |this, cx| {
-                    if let Some(menu) = this.changes_ui.menu.as_mut()
-                        && menu.active != ix
-                    {
-                        menu.active = ix;
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = updated {
-                    log::debug!("git menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_git_menu(ix, cx)) {
                     log::debug!("git menu pick after app drop: {err:#}");

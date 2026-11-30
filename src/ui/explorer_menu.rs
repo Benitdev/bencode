@@ -3,15 +3,17 @@
 //! ↑/↓ move over the rows (wrapping), Enter or Space picks, Esc closes, and
 //! a mouse-down anywhere else dismisses it.
 
+use std::rc::Rc;
+
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
     AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, SharedString, Styled, anchored, deferred, div, prelude::*, relative, rgb,
+    Point, SharedString, Styled, Window, anchored, deferred, div, prelude::*, relative, rgb,
 };
 
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuAction {
@@ -183,12 +185,14 @@ const ROW_GAP: f32 = 12.0;
 const ROW_TEXT: f32 = 13.0;
 const ROW_HEIGHT: f32 = 28.0;
 
-/// Draws the menu in MonoCode's `ExplorerMenu` look, in a glass popover;
-/// rows report hovers and clicks by index. Every menu of the app's own is
-/// drawn here, so they all look alike.
+type OnHover = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Draws the menu in MonoCode's `ExplorerMenu` look, in a glass popover.
+/// The active row is the keyboard target. A menu with a flyout can also
+/// react to the pointer entering a row.
 pub fn render_menu(
     view: MenuView<'_>,
-    on_hover: impl Fn(usize, &mut gpui::Window, &mut App) + 'static,
+    on_hover: Option<OnHover>,
     on_pick: impl Fn(usize, &mut gpui::Window, &mut App) + 'static,
     on_dismiss: impl Fn(&mut gpui::Window, &mut App) + 'static,
     cx: &App,
@@ -204,7 +208,7 @@ const MENU_LAYER: usize = 3;
 pub fn render_menu_layered(
     view: MenuView<'_>,
     layer: usize,
-    on_hover: impl Fn(usize, &mut gpui::Window, &mut App) + 'static,
+    on_hover: Option<OnHover>,
     on_pick: impl Fn(usize, &mut gpui::Window, &mut App) + 'static,
     on_dismiss: impl Fn(&mut gpui::Window, &mut App) + 'static,
     cx: &App,
@@ -220,8 +224,7 @@ pub fn render_menu_layered(
     } = view;
     let theme = cx.theme();
     let colors = &theme.colors;
-    let on_hover = std::rc::Rc::new(on_hover);
-    let on_pick = std::rc::Rc::new(on_pick);
+    let on_pick = Rc::new(on_pick);
     let separator = || {
         // `my-1 h-px bg-content/10`
         div().my_1().h(px(1.0)).bg(colors.fg.fill(Fill::Strong))
@@ -231,14 +234,6 @@ pub fn render_menu_layered(
             return separator().into_any_element();
         };
         let highlighted = ix == active;
-        let red_300: Hsla = rgb(RED_300).into();
-        let red_500: Hsla = rgb(RED_500).into();
-        let hover_bg = if item.danger {
-            red_500.opacity(0.15)
-        } else {
-            // `hover:bg-content/5`
-            colors.fg.fill(Fill::Hover)
-        };
         let (hover, pick) = (on_hover.clone(), on_pick.clone());
         div()
             .id(SharedString::from(format!("{id}-row-{ix}")))
@@ -266,26 +261,25 @@ pub fn render_menu_layered(
                 } else if item.danger {
                     // `text-red-300/90 hover:bg-red-500/15`, highlighted
                     // `bg-red-500/20 text-red-300`.
+                    let red_300: Hsla = rgb(RED_300).into();
+                    let red_500: Hsla = rgb(RED_500).into();
                     if highlighted {
                         el.text_color(red_300).bg(red_500.opacity(0.2))
                     } else {
                         el.text_color(red_300.opacity(0.9))
-                            .hover(move |s| s.bg(hover_bg))
+                            .hover(move |s| s.bg(red_500.opacity(0.15)))
                     }
                 } else {
-                    let el = el.text_color(colors.fg);
-                    if highlighted {
-                        // `bg-selection text-content`
-                        el.bg(colors.fg.fill(Fill::Selected))
-                    } else {
-                        el.hover(move |s| s.bg(hover_bg))
-                    }
+                    el.text_color(colors.fg)
+                        .ghost_surface(highlighted, colors.fg)
                 }
             })
-            .on_hover(move |hovered, window, cx| {
-                if *hovered {
-                    hover(ix, window, cx);
-                }
+            .when_some(hover, |el, hover| {
+                el.on_hover(move |hovered, window, cx| {
+                    if *hovered {
+                        hover(ix, window, cx);
+                    }
+                })
             })
             .when(!item.disabled, |el| {
                 el.cursor_pointer()

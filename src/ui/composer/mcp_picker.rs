@@ -19,7 +19,7 @@ use crate::app::BenCodeApp;
 use crate::harness::catalog;
 use crate::ui::provider_icon::HarnessIcon;
 use crate::ui::settings_modal::SettingsTab;
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Ink, InteractiveSurface as _, Text, Tone as _};
 
 /// MonoCode `max-h-[min(184px,45vh)]` and its 44px rows.
 const LIST_MAX_HEIGHT: f32 = 184.0;
@@ -304,22 +304,10 @@ impl BenCodeApp {
             .px_2()
             .rounded(px(6.0))
             .text_color(if available { fg } else { fg.ink(Ink::Muted) })
-            .when(available && active, |el| el.bg(fg.fill(Fill::Selected)))
-            .when(available && !active, |el| {
-                el.cursor_pointer()
-                    .hover(move |s| s.bg(fg.fill(Fill::Hover)))
-            })
             .when(available, |el| {
-                el.on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if let Some(picker) = &mut this.mcp_picker
-                        && *hovered
-                        && picker.active != ix
-                    {
-                        picker.active = ix;
-                        this.redraw_composer(cx);
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_mcp_server(ix, cx)))
+                el.cursor_pointer()
+                    .ghost_surface(active, fg)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_mcp_server(ix, cx)))
             })
             .child(
                 div()

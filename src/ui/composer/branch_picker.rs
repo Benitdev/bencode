@@ -21,7 +21,7 @@ use crate::git;
 use crate::ui::app_callback::app_callback;
 use crate::ui::composer::ComposerPopover;
 use crate::ui::frost::{POPOVER_RADIUS, frost};
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
 
 /// MonoCode `MENU_WIDTH`, `MENU_MIN_HEIGHT`, `MENU_MAX_HEIGHT`.
 const MENU_WIDTH: f32 = 280.0;
@@ -291,7 +291,6 @@ impl BenCodeApp {
         let ui = &self.branch_picker;
         let rows = self.picker_rows(kind, cx);
         let query = self.branch_search_input.read(cx).text().to_string();
-        let selection = fg.fill(Fill::Selected);
         let search = div()
             .flex()
             .flex_none()
@@ -336,8 +335,7 @@ impl BenCodeApp {
         });
         let busy = ui.busy;
         let list = rows.into_iter().enumerate().map(|(ix, row)| {
-            let highlighted = ix == ui.active;
-            let hover = fg.fill(Fill::Hover);
+            let highlighted = ix == ui.active || row.selected;
             let picked = row.clone();
             div()
                 .id(("branch-row", ix))
@@ -350,19 +348,10 @@ impl BenCodeApp {
                 .rounded(px(8.0))
                 .text_size(Text::Md.px())
                 .text_color(fg)
-                .when(highlighted || row.selected, |el| el.bg(selection))
-                .when(!highlighted && !row.selected, |el| {
-                    el.hover(move |s| s.bg(hover))
-                })
+                .ghost_surface(highlighted, fg)
                 .when(busy, |el| el.opacity(0.6))
                 .when(!busy, |el| {
                     el.cursor_pointer()
-                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            if *hovered && this.branch_picker.active != ix {
-                                this.branch_picker.active = ix;
-                                this.redraw_composer(cx);
-                            }
-                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pick_branch_row(kind, picked.clone(), cx)
                         }))

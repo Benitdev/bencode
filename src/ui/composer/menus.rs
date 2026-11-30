@@ -27,8 +27,7 @@ pub struct MenuState {
     pub model_submenu: Option<Submenu>,
     pub setting_index: usize,
     pub model_tab: ModelTab,
-    /// Row indices also track the pointer, but only keyboard navigation
-    /// keeps a row highlighted after the pointer leaves it.
+    /// Whether the model menus should draw their keyboard cursor.
     pub model_keyboard_highlight: bool,
     /// The models opened on their own, and by which trigger.
     pub models_only: Option<ModelsAnchor>,
@@ -312,7 +311,7 @@ impl BenCodeApp {
     pub(super) fn render_workspace_menu(&self, cx: &Context<Self>) -> gpui::AnyElement {
         let entries = self.workspace_menu_entries(cx);
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         explorer_menu::render_menu(
             MenuView {
                 id: "composer-workspace-menu",
@@ -323,17 +322,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                let hovered = hover_app.update(cx, |this, cx| {
-                    if this.composer_menus.workspace_menu != Some(ix) {
-                        this.composer_menus.workspace_menu = Some(ix);
-                        this.redraw_composer(cx);
-                    }
-                });
-                if let Err(err) = hovered {
-                    log::debug!("workspace menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_workspace(ix, cx)) {
                     log::debug!("workspace pick after app drop: {err:#}");

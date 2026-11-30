@@ -110,8 +110,7 @@ impl BenCodeApp {
         ))
     }
 
-    fn hover_inbox_menu(&mut self, ix: usize, cx: &mut Context<Self>) {
-        self.rail_ui.inbox_active = ix;
+    fn update_inbox_submenu(&mut self, ix: usize, cx: &mut Context<Self>) {
         let entries = self.inbox_menu_entries(cx);
         let on_mute = matches!(
             entries.get(ix),
@@ -150,7 +149,10 @@ impl BenCodeApp {
                 self.mark_all_inbox_seen(cx);
                 self.close_rail_menu(cx);
             }
-            "mute" => self.hover_inbox_menu(ix, cx),
+            "mute" => {
+                self.rail_ui.inbox_active = ix;
+                self.update_inbox_submenu(ix, cx);
+            }
             "resume" => {
                 let ids = self.muted_notification_ids();
                 let now = crate::app::now_ms();
@@ -164,23 +166,35 @@ impl BenCodeApp {
     pub(super) fn render_inbox_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let at = self.rail_ui.inbox_menu?;
         let entries = self.inbox_menu_entries(cx);
+        let active = self
+            .rail_ui
+            .submenu
+            .as_ref()
+            .filter(|submenu| submenu.kind == SubmenuKind::InboxMute)
+            .and_then(|_| {
+                entries.iter().position(
+                    |entry| matches!(entry, MenuEntry::Item(action) if action.id == "mute"),
+                )
+            })
+            .unwrap_or(self.rail_ui.inbox_active);
         let entity = cx.entity().downgrade();
         let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "rail-inbox-menu",
                 entries: &entries,
-                active: self.rail_ui.inbox_active,
+                active,
                 place: MenuPlace::At(at),
                 width: SUBMENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                if let Err(err) = hover_app.update(cx, |this, cx| this.hover_inbox_menu(ix, cx)) {
+            Some(std::rc::Rc::new(move |ix, _, cx| {
+                if let Err(err) = hover_app.update(cx, |this, cx| this.update_inbox_submenu(ix, cx))
+                {
                     log::debug!("inbox menu hover after app drop: {err:#}");
                 }
-            },
+            })),
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_inbox_menu(ix, cx)) {
                     log::debug!("inbox menu pick after app drop: {err:#}");
