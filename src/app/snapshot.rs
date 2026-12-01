@@ -597,6 +597,19 @@ const SCENES: &[(&str, SetUp)] = &[
         app.rail_ui.theme_dialog = Some(path);
         cx.notify();
     }),
+    // Usage-limit notice over the composer with Switch account, Reset for free
+    // and Resume at reset, both wide and in a narrow pane beside a file and
+    // the inspector.
+    ("usage-limit", |app, _, cx| {
+        app.rail_ui.theme_dialog = None;
+        app.set_inspector_open(false, cx);
+        stage_usage_limit(app, cx);
+    }),
+    ("usage-limit-narrow", |app, window, cx| {
+        app.open_file_in_editor(FILE, window, cx);
+        app.show_inspector(InspectorMode::Changes, cx);
+        stage_usage_limit(app, cx);
+    }),
 ];
 
 /// The focused thread's tail as a model change leaves it, in memory only:
@@ -805,6 +818,80 @@ fn stage_usage(app: &mut BenCodeApp, cx: &mut Context<BenCodeApp>) {
         data.stage(target.provider, &target.account_id, limits);
         cx.notify();
     });
+}
+
+fn stage_usage_limit(app: &mut BenCodeApp, cx: &mut Context<BenCodeApp>) {
+    use crate::harness::accounts::ProviderAccount;
+    use crate::rate_limits::{
+        LimitResetGrant, LimitResets, ProviderRateLimits, RateLimitProvider, RateLimitStatus,
+    };
+    use crate::ui::composer::usage_limit::UsageLimit;
+
+    let Some(sid) = app.selected_session_id.clone() else {
+        return;
+    };
+    let now = crate::app::now_ms();
+    if let Some(session) = app.sessions.iter_mut().find(|s| s.id == sid) {
+        session.harness = "claude".to_string();
+    }
+    let account_id = app
+        .sessions
+        .iter()
+        .find(|s| s.id == sid)
+        .map(|s| app.session_account_id(s))
+        .unwrap_or_else(|| "default".to_string());
+    let accounts = app
+        .settings
+        .provider_accounts
+        .entry("claude".to_string())
+        .or_default();
+    if !accounts.iter().any(|a| a.id != account_id) {
+        accounts.push(ProviderAccount {
+            id: "snapshot-backup".to_string(),
+            provider: "claude".to_string(),
+            label: "Work".to_string(),
+        });
+    }
+    let grant = LimitResetGrant {
+        id: "snapshot-reset".to_string(),
+        label: "5-hour reset".to_string(),
+        resets_left: 1,
+        ends_at: Some(now + 7 * 24 * 3_600_000),
+        clears: vec!["five_hour".to_string()],
+        gives_back_weekly: false,
+        usable_now: true,
+        paused: false,
+        use_requires_limit: false,
+        blocking: Vec::new(),
+        kind: Some("session".to_string()),
+        unavailable_reason: None,
+    };
+    let limits = ProviderRateLimits {
+        session: None,
+        weekly: None,
+        fable: None,
+        monthly: None,
+        resets: Some(LimitResets {
+            eligible: true,
+            at_limit: true,
+            exhausted: Vec::new(),
+            grants: vec![grant],
+            next_grant_id: Some("snapshot-reset".to_string()),
+            cooldown_until: None,
+        }),
+        updated_at: now,
+        error: None,
+        status: RateLimitStatus::Ok,
+    };
+    app.usage_data.update(cx, |data, cx| {
+        data.stage(RateLimitProvider::Claude, &account_id, limits);
+        cx.notify();
+    });
+    app.thread_mut(&sid).usage_limit = Some(UsageLimit {
+        resets_at: Some(now + 4 * 3_600_000 + 18 * 60_000),
+        resume_at_reset: false,
+    });
+    cx.notify();
 }
 
 const AUTO_STANDUP: &str = "auto-snapshot-standup";
