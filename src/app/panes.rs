@@ -100,8 +100,9 @@ impl BenCodeApp {
             self.selected_model = model;
         }
         self.selected_session_id = focused;
-        if let Some(id) = &self.selected_session_id {
-            self.unseen_agent_outcomes.remove(id);
+        if let Some(id) = self.selected_session_id.clone() {
+            self.unseen_agent_outcomes.remove(&id);
+            self.load_session_transcript(&id, cx);
         }
         self.sync_prompt_placeholder(cx);
         if let Some((kind, account_id)) = self.selected_session().and_then(|session| {
@@ -745,7 +746,10 @@ impl BenCodeApp {
 /// disagree (for example, a thread created before live catalogs loaded).
 /// Threads that already have messages or a provider session id are untouched.
 pub(crate) fn repair_blank_session_harness(session: &mut SessionRow) -> bool {
-    if !session.blocks.is_empty() || session.provider_session_id.is_some() {
+    if session.unloaded_transcript.is_some()
+        || !session.blocks.is_empty()
+        || session.provider_session_id.is_some()
+    {
         return false;
     }
     let Some(harness) = catalog::harness_of(&session.model) else {

@@ -11,13 +11,13 @@
 //! are linked once, as they load: their first message holds the issue's
 //! URL (`backfill_backlog_links`).
 
-use std::path::Path;
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use gpui::Context;
 use serde::Deserialize;
 
 use crate::app::BenCodeApp;
-use crate::db::{Block, LinkedWorkItem, WorkItemKind};
+use crate::db::{AppDb, Block, LinkedWorkItem, SessionRow, WorkItemKind};
 use crate::github::WorkItem;
 use crate::work_items::Provider;
 
@@ -151,6 +151,52 @@ fn jira_links(
         .collect()
 }
 
+/// An absent block means the first prompt is still on disk.
+type FirstPrompt = (String, Option<Arc<Block>>);
+
+fn unlinked_first_prompts(
+    sessions: &[SessionRow],
+    searched: &mut HashSet<String>,
+) -> Vec<FirstPrompt> {
+    sessions
+        .iter()
+        .filter_map(|session| {
+            if session.linked_work_item.is_some() || !searched.insert(session.id.clone()) {
+                return None;
+            }
+            if session.unloaded_transcript.is_some() {
+                return session
+                    .has_user_message()
+                    .then(|| (session.id.clone(), None));
+            }
+            let block = session.blocks.iter().find(|b| b.role == "user")?;
+            Some((session.id.clone(), Some(block.clone())))
+        })
+        .collect()
+}
+
+fn read_first_prompts(prompts: Vec<FirstPrompt>, db: Option<&AppDb>) -> Vec<(String, Arc<Block>)> {
+    prompts
+        .into_iter()
+        .filter_map(|(id, block)| {
+            if let Some(block) = block {
+                return Some((id, block));
+            }
+            match db?.get_session(&id) {
+                Ok(Some(row)) => {
+                    let first = row.blocks.into_iter().find(|block| block.role == "user")?;
+                    Some((id, first))
+                }
+                Ok(None) => None,
+                Err(err) => {
+                    log::error!("could not read the first prompt of {id}: {err:#}");
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
 impl BenCodeApp {
     /// The connected Backlog space's host, once known.
     fn backlog_host(&self) -> Option<String> {
@@ -170,41 +216,8 @@ impl BenCodeApp {
         let Some(host) = self.backlog_host() else {
             return;
         };
-        let mut firsts = Vec::new();
-        for session in &self.sessions {
-            if session.linked_work_item.is_some()
-                || !self.item_threads.searched.insert(session.id.clone())
-            {
-                continue;
-            }
-            if let Some(block) = session.blocks.iter().find(|b| b.role == "user") {
-                firsts.push((session.id.clone(), block.clone()));
-            }
-        }
-        if firsts.is_empty() {
-            return;
-        }
-        let task = cx
-            .background_executor()
-            .spawn(async move { backlog_links(firsts, &host) });
-        cx.spawn(async move |this, cx| {
-            let found = task.await;
-            let landed = this.update(cx, |app, cx| {
-                for (id, item) in found {
-                    let unlinked = (app.sessions.iter())
-                        .find(|s| s.id == id)
-                        .is_some_and(|s| s.linked_work_item.is_none());
-                    let editing = app.link_dialog.as_ref().is_some_and(|d| d.session_id == id);
-                    if unlinked && !editing && !app.is_bot_session(&id) {
-                        app.set_session_link(&id, Some(item), cx);
-                    }
-                }
-            });
-            if let Err(err) = landed {
-                log::debug!("backlog links found after app drop: {err:#}");
-            }
-        })
-        .detach();
+        let prompts = unlinked_first_prompts(&self.sessions, &mut self.item_threads.searched);
+        self.backfill_tracker_links(prompts, host, backlog_links, cx);
     }
 
     /// Unlinked threads in memory whose first message holds an issue URL
@@ -213,23 +226,37 @@ impl BenCodeApp {
         let Some(host) = self.jira_host() else {
             return;
         };
-        let mut firsts = Vec::new();
-        for session in &self.sessions {
-            if session.linked_work_item.is_some()
-                || !self.item_threads.jira_searched.insert(session.id.clone())
-            {
-                continue;
-            }
-            if let Some(block) = session.blocks.iter().find(|b| b.role == "user") {
-                firsts.push((session.id.clone(), block.clone()));
-            }
-        }
-        if firsts.is_empty() {
+        let prompts = unlinked_first_prompts(&self.sessions, &mut self.item_threads.jira_searched);
+        self.backfill_tracker_links(prompts, host, jira_links, cx);
+    }
+
+    fn backfill_tracker_links(
+        &mut self,
+        prompts: Vec<FirstPrompt>,
+        host: String,
+        links: impl FnOnce(Vec<(String, Arc<Block>)>, &str) -> Vec<(String, LinkedWorkItem)>
+        + Send
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if prompts.is_empty() {
             return;
         }
-        let task = cx
-            .background_executor()
-            .spawn(async move { jira_links(firsts, &host) });
+        let path = prompts
+            .iter()
+            .any(|(_, block)| block.is_none())
+            .then(|| self.db.file_path())
+            .flatten();
+        let task = cx.background_executor().spawn(async move {
+            let db = path.and_then(|path| match AppDb::open_reader(&path) {
+                Ok(db) => Some(db),
+                Err(err) => {
+                    log::error!("could not open database to backfill thread links: {err:#}");
+                    None
+                }
+            });
+            links(read_first_prompts(prompts, db.as_ref()), &host)
+        });
         cx.spawn(async move |this, cx| {
             let found = task.await;
             let landed = this.update(cx, |app, cx| {
@@ -244,7 +271,7 @@ impl BenCodeApp {
                 }
             });
             if let Err(err) = landed {
-                log::debug!("jira links found after app drop: {err:#}");
+                log::debug!("tracker links found after app drop: {err:#}");
             }
         })
         .detach();

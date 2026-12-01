@@ -188,9 +188,7 @@ impl BenCodeApp {
 
     fn attach_remote_runs(&mut self, rows: Vec<SessionRow>, cx: &mut Context<Self>) {
         for row in rows {
-            if !self.sessions.iter().any(|s| s.id == row.id) {
-                self.sessions.push(row);
-            }
+            self.accept_loaded_session(row);
         }
         let records = self.remote_runs.clone();
         for record in records {

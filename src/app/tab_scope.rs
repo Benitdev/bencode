@@ -155,7 +155,7 @@ fn pane_in_project(sessions: &[SessionRow], pane_id: &str, project: &str) -> boo
 
 /// Mirrors MonoCode's `isBlankSession`.
 pub fn is_blank_session(session: &SessionRow, running: bool) -> bool {
-    !running && session.blocks.iter().all(|b| b.role != "user")
+    !running && session.unloaded_transcript.is_none() && !session.has_user_message()
 }
 
 /// What to show when `project` is selected on the rail: the focused pane if

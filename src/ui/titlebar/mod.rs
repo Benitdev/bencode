@@ -159,10 +159,7 @@ impl BenCodeApp {
                 .collect(),
             session_count: sessions.len(),
             multi_pane: ids.len() > 1,
-            blank: ids.len() == 1
-                && sessions
-                    .first()
-                    .is_none_or(|s| !s.blocks.iter().any(|b| b.role == "user")),
+            blank: ids.len() == 1 && sessions.first().is_none_or(|s| !s.has_user_message()),
             pinned: tab.pinned,
             draft: sessions.iter().any(|s| s.is_draft()),
             ..Default::default()

@@ -245,6 +245,20 @@ impl BenCodeApp {
         call: AppCall,
         cx: &mut Context<Self>,
     ) {
+        if matches!(action, "sessions.read" | "sessions.send")
+            && let Ok((_, id)) = self.project_session(&caller, &input)
+            && self.session_needs_transcript(&id)
+        {
+            self.with_session_transcript(&id, cx, move |app, loaded, cx| {
+                if loaded {
+                    // Recheck the caller's active turn and project access after the read.
+                    app.handle_app_call(call, cx);
+                } else {
+                    call.fail("Could not load that session's transcript", true);
+                }
+            });
+            return;
+        }
         let request_id = call.request.request_id.clone();
         let result = match action {
             "sessions.list" => self.require_project(&caller, &input).map(|cwd| {

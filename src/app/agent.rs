@@ -528,6 +528,12 @@ impl BenCodeApp {
     }
 
     pub(crate) fn submit_prompt_as(&mut self, queued: bool, cx: &mut Context<Self>) {
+        if self
+            .selected_session()
+            .is_some_and(|s| s.unloaded_transcript.is_some())
+        {
+            return;
+        }
         let typed = self.prompt_input.read(cx).text().trim().to_string();
         // MonoCode runs a lone `/compact` and opens the `/mcp` picker
         // instead of sending them; a lone `/clear` starts a fresh thread.
@@ -880,10 +886,14 @@ impl BenCodeApp {
     pub(crate) fn turn_blocked(&self, session_id: &str) -> Option<&'static str> {
         if self.worktree_removed(session_id) {
             Some("has no working copy")
-        } else if !self.sessions.iter().any(|s| s.id == session_id) {
-            Some("is not loaded")
         } else {
-            None
+            match self.sessions.iter().find(|s| s.id == session_id) {
+                None => Some("is not loaded"),
+                Some(session) if session.unloaded_transcript.is_some() => {
+                    Some("has not loaded its transcript")
+                }
+                Some(_) => None,
+            }
         }
     }
 
@@ -981,7 +991,7 @@ impl BenCodeApp {
     /// (Claude's `/compact`, Grok's own request) as a turn of its own,
     /// shown only as status lines.
     pub fn compact_context(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        if self.is_agent_running_in(session_id) {
+        if self.is_agent_running_in(session_id) || self.session_needs_transcript(session_id) {
             return;
         }
         let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) else {

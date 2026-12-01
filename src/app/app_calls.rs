@@ -139,7 +139,7 @@ impl BenCodeApp {
     }
 
     /// One `bencode app` call: whose turn sent it, then the action.
-    fn handle_app_call(&mut self, call: AppCall, cx: &mut Context<Self>) {
+    pub(super) fn handle_app_call(&mut self, call: AppCall, cx: &mut Context<Self>) {
         let session = self
             .app_access
             .tokens

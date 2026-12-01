@@ -35,7 +35,7 @@ use hits::{Found, HitKind, Marked, SearchHit, Sources};
 
 use crate::app::BenCodeApp;
 use crate::app::file_pane::PaneTab;
-use crate::db::SessionRow;
+use crate::db::{AppDb, SessionRow};
 use crate::ui::app_callback::app_callback;
 use crate::ui::composer::focus_later;
 use crate::ui::file_tree::resolve_entry_icon;
@@ -223,12 +223,20 @@ impl BenCodeApp {
             .iter()
             .map(|c| c.path.clone())
             .collect();
-        let find = move || {
+        let db_path = (scope.includes(SearchScope::Conversations)
+            && corpus
+                .sessions
+                .iter()
+                .any(|s| s.unloaded_transcript.is_some()))
+        .then(|| self.db.file_path())
+        .flatten();
+        let find = move |session_db: Option<&AppDb>| {
             hits::find(
                 &query,
                 scope,
                 &Sources {
                     sessions: &corpus.sessions,
+                    session_db,
                     files: &files,
                     recent_files: &recent_files,
                     projects: &corpus.projects,
@@ -239,14 +247,25 @@ impl BenCodeApp {
         };
         if self.search_query_empty(cx) {
             self.search.searching = None;
-            self.search.set(find());
+            self.search.set(find(None));
             self.redraw_search(cx);
             return;
         }
         let executor = cx.background_executor().clone();
         self.search.searching = Some(cx.spawn(async move |this, cx| {
             executor.timer(SEARCH_PAUSE).await;
-            let found = executor.spawn(async move { find() }).await;
+            let found = executor
+                .spawn(async move {
+                    let db = db_path.and_then(|path| match AppDb::open_reader(&path) {
+                        Ok(db) => Some(db),
+                        Err(err) => {
+                            log::error!("could not open database for transcript search: {err:#}");
+                            None
+                        }
+                    });
+                    find(db.as_ref())
+                })
+                .await;
             let landed = this.update(cx, |app, cx| {
                 app.search.searching = None;
                 app.search.set(found);

@@ -257,9 +257,26 @@ pub struct SessionRow {
     /// `blocks` vector and `upsert_session` refuses to write them back.
     #[serde(skip)]
     pub blocks_parse_failed: bool,
+    /// A sidebar row whose transcript is still on disk.
+    #[serde(skip)]
+    pub unloaded_transcript: Option<TranscriptSummary>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct TranscriptSummary {
+    has_user_message: bool,
+    is_draft: bool,
 }
 
 impl SessionRow {
+    /// Installs only the transcript, keeping newer sidebar edits on this row.
+    pub(crate) fn fill_transcript(&mut self, loaded: SessionRow) {
+        if self.unloaded_transcript.take().is_some() {
+            self.blocks = loaded.blocks;
+            self.blocks_parse_failed = loaded.blocks_parse_failed;
+        }
+    }
+
     /// Directory the thread's agent runs in: its worktree, else `cwd`
     /// (also once the worktree was deleted).
     pub fn work_dir(&self) -> &str {
@@ -271,11 +288,17 @@ impl SessionRow {
 
     /// MonoCode `has_user_message`: the thread was ever sent a prompt.
     pub fn has_user_message(&self) -> bool {
+        if let Some(summary) = self.unloaded_transcript {
+            return summary.has_user_message;
+        }
         self.blocks.iter().any(|b| b.role == "user")
     }
 
     /// MonoCode `draft`: a user block still saved as a draft.
     pub fn is_draft(&self) -> bool {
+        if let Some(summary) = self.unloaded_transcript {
+            return summary.is_draft;
+        }
         self.blocks.iter().any(|b| {
             b.role == "user" && b.extra.get("draft").and_then(Value::as_bool) == Some(true)
         })
@@ -429,14 +452,12 @@ const LATE_SESSION_COLUMNS: &[(&str, &str)] = &[
 const SESSION_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS sessions_recent_idx \
     ON sessions (updated_at DESC, id) WHERE inbox_ask IS NULL;";
 
-const SESSION_SELECT: &str =
-    "SELECT id, title, cwd, harness, model, created_at, updated_at, branch,
-        blocks_json, context_used, context_window, pinned, archived, provider_session_id,
+const SESSION_COLUMNS: &str = "id, title, cwd, harness, model, created_at, updated_at, branch,
+        context_used, context_window, pinned, archived, provider_session_id,
         runtime_mode, worktree_cwd, model_settings, worktree_removed, automation_id,
         linked_work_item_json,
         (SELECT summary FROM orchestration_sidebar WHERE lead_id = sessions.id),
-        provider_account_id, sidebar_hidden
-     FROM sessions";
+        provider_account_id, sidebar_hidden, has_user_message, is_draft";
 
 pub struct AppDb {
     conn: Connection,
@@ -520,15 +541,16 @@ impl AppDb {
     }
 
     pub fn list_recent_sessions(&self, limit: usize) -> Result<Vec<SessionRow>> {
-        let sql =
-            format!("{SESSION_SELECT} WHERE inbox_ask IS NULL ORDER BY updated_at DESC LIMIT ?1");
+        let sql = format!(
+            "SELECT {SESSION_COLUMNS}, blocks_json FROM sessions \
+                WHERE inbox_ask IS NULL ORDER BY updated_at DESC LIMIT ?1"
+        );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([limit as i64], unparsed_session)?;
         Ok(sessions_from_rows(rows)?)
     }
 
-    /// The project's `limit` most recent threads, leaving out `exclude`
-    /// (threads already in memory) so their transcripts are not parsed again.
+    /// The project's `limit` most recent sidebar rows, skipping rows already in memory.
     pub fn list_sessions_for_cwd(
         &self,
         cwd: &str,
@@ -539,7 +561,7 @@ impl AppDb {
         let workers = " AND NOT EXISTS (SELECT 1 FROM orchestration_workers w WHERE w.session_id = sessions.id)";
         let order = "ORDER BY updated_at DESC, id ASC";
         let sql = format!(
-            "{SESSION_SELECT} WHERE id IN (SELECT id FROM sessions \
+            "SELECT {SESSION_COLUMNS} FROM sessions WHERE id IN (SELECT id FROM sessions \
              WHERE (cwd = ?1 OR substr(cwd, 1, length(?2)) = ?2) \
              AND inbox_ask IS NULL{workers} {order} LIMIT ?3) \
              AND id NOT IN (SELECT value FROM json_each(?4)) {order}"
@@ -550,13 +572,16 @@ impl AppDb {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
             rusqlite::params![cwd, prefix, limit as i64, exclude],
-            unparsed_session,
+            session_metadata,
         )?;
-        Ok(sessions_from_rows(rows)?)
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<Option<SessionRow>> {
-        let sql = format!("{SESSION_SELECT} WHERE id = ?1 AND inbox_ask IS NULL");
+        let sql = format!(
+            "SELECT {SESSION_COLUMNS}, blocks_json FROM sessions \
+            WHERE id = ?1 AND inbox_ask IS NULL"
+        );
         Ok(self
             .conn
             .query_row(&sql, [session_id], session_from_row)
@@ -592,7 +617,15 @@ impl AppDb {
                 session.id
             );
         }
-        let blocks_json = serde_json::to_string(&session.blocks)?;
+        let blocks_json = if session.unloaded_transcript.is_some() {
+            anyhow::ensure!(
+                session.blocks.is_empty(),
+                "transcript modified before loading"
+            );
+            None
+        } else {
+            Some(serde_json::to_string(&session.blocks)?)
+        };
         let has_user_message = session.has_user_message();
         let is_draft = session.is_draft();
         let model_settings = session
@@ -601,20 +634,21 @@ impl AppDb {
             .map(serde_json::to_string)
             .transpose()?;
 
-        self.conn.execute(
+        let changed = self.conn.execute(
             "INSERT INTO sessions (
                 id, cwd, harness, model, title, blocks_json, created_at, updated_at,
                 branch, context_used, context_window, pinned, archived,
                 provider_session_id, runtime_mode, has_user_message, is_draft, worktree_cwd,
                 model_settings, provider_account_id
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                       COALESCE(?15, ?16), ?17, ?18, ?19, COALESCE(?20, '{}'), ?21)
+             ) SELECT ?1, ?2, ?3, ?4, ?5, COALESCE(?6, '[]'), ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                      COALESCE(?15, ?16), ?17, ?18, ?19, COALESCE(?20, '{}'), ?21
+                 WHERE ?6 IS NOT NULL OR EXISTS (SELECT 1 FROM sessions WHERE id = ?1)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 cwd = excluded.cwd,
                 harness = excluded.harness,
                 model = excluded.model,
-                blocks_json = excluded.blocks_json,
+                blocks_json = COALESCE(?6, sessions.blocks_json),
                 updated_at = excluded.updated_at,
                 branch = excluded.branch,
                 context_used = excluded.context_used,
@@ -623,8 +657,8 @@ impl AppDb {
                 archived = excluded.archived,
                 provider_session_id = excluded.provider_session_id,
                 runtime_mode = COALESCE(?15, sessions.runtime_mode),
-                has_user_message = excluded.has_user_message,
-                is_draft = excluded.is_draft,
+                has_user_message = CASE WHEN ?6 IS NULL THEN sessions.has_user_message ELSE ?17 END,
+                is_draft = CASE WHEN ?6 IS NULL THEN sessions.is_draft ELSE ?18 END,
                 worktree_cwd = excluded.worktree_cwd,
                 model_settings = COALESCE(?20, sessions.model_settings),
                 provider_account_id = excluded.provider_account_id",
@@ -652,6 +686,7 @@ impl AppDb {
                 session.provider_account_id,
             ],
         )?;
+        anyhow::ensure!(changed == 1, "session {} no longer exists", session.id);
         Ok(())
     }
 
@@ -1193,6 +1228,22 @@ fn ensure_session_columns(conn: &Connection) -> Result<()> {
     for (name, decl) in LATE_SESSION_COLUMNS {
         if !existing.iter().any(|col| col == name) {
             conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {name} {decl};"))?;
+            // Older imports may predate these sidebar flags. Populate them
+            // only when introducing the column so later lists can skip JSON.
+            let draft = match *name {
+                "has_user_message" => "",
+                "is_draft" => " AND json_extract(block.value, '$.draft') = 1",
+                _ => continue,
+            };
+            conn.execute_batch(&format!(
+                "UPDATE sessions SET {name} = EXISTS (
+                    SELECT 1 FROM json_each(CASE WHEN json_valid(blocks_json)
+                        THEN blocks_json ELSE '[]' END) AS block
+                    WHERE CASE WHEN block.type = 'object'
+                        THEN json_extract(block.value, '$.role') = 'user'{draft}
+                        ELSE 0 END
+                )"
+            ))?;
         }
     }
     Ok(())
@@ -1206,6 +1257,7 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
 
 /// The session's transcript, or a read-only row when it does not parse.
 fn with_blocks(mut session: SessionRow, parsed: serde_json::Result<Vec<Block>>) -> SessionRow {
+    session.unloaded_transcript = None;
     match parsed {
         Ok(blocks) => session.blocks = blocks.into_iter().map(Arc::new).collect(),
         Err(err) => {
@@ -1285,10 +1337,12 @@ fn sessions_from_rows(
 
 /// A session row with its transcript still as the stored text.
 fn unparsed_session(row: &Row<'_>) -> rusqlite::Result<(SessionRow, String)> {
-    let id: String = row.get(0)?;
-    let blocks_json: String = row.get(8)?;
-    let session = SessionRow {
-        id,
+    Ok((session_metadata(row)?, row.get(24)?))
+}
+
+fn session_metadata(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
+    Ok(SessionRow {
+        id: row.get(0)?,
         title: row.get(1)?,
         cwd: row.get(2)?,
         harness: row.get(3)?,
@@ -1296,40 +1350,43 @@ fn unparsed_session(row: &Row<'_>) -> rusqlite::Result<(SessionRow, String)> {
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
         branch: row.get(7)?,
-        context_used: row.get(9)?,
-        context_window: row.get(10)?,
-        pinned: row.get::<_, i64>(11)? != 0,
-        archived: row.get::<_, i64>(12)? != 0,
+        context_used: row.get(8)?,
+        context_window: row.get(9)?,
+        pinned: row.get::<_, i64>(10)? != 0,
+        archived: row.get::<_, i64>(11)? != 0,
         blocks: Vec::new(),
-        provider_session_id: row.get(13)?,
+        provider_session_id: row.get(12)?,
         provider_account_id: row
-            .get::<_, Option<String>>(21)?
+            .get::<_, Option<String>>(20)?
             .filter(|id| !id.is_empty()),
-        runtime_mode: row.get(14)?,
-        worktree_cwd: row.get(15)?,
+        runtime_mode: row.get(13)?,
+        worktree_cwd: row.get(14)?,
         model_settings: row
-            .get::<_, Option<String>>(16)?
+            .get::<_, Option<String>>(15)?
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|value| match value {
                 Value::Object(map) => Some(map),
                 _ => None,
             }),
-        worktree_removed: row.get::<_, Option<i64>>(17)?.unwrap_or(0) != 0,
+        worktree_removed: row.get::<_, Option<i64>>(16)?.unwrap_or(0) != 0,
         automation_id: row
-            .get::<_, Option<String>>(18)?
+            .get::<_, Option<String>>(17)?
             .filter(|id| !id.is_empty()),
         linked_work_item: row
-            .get::<_, Option<String>>(19)?
+            .get::<_, Option<String>>(18)?
             .as_deref()
             .and_then(LinkedWorkItem::from_json),
         orchestration: row
-            .get::<_, Option<String>>(20)?
+            .get::<_, Option<String>>(19)?
             .as_deref()
             .and_then(OrchestrationSummary::from_json),
-        sidebar_hidden: row.get::<_, Option<i64>>(22)?.unwrap_or(0) != 0,
+        sidebar_hidden: row.get::<_, Option<i64>>(21)?.unwrap_or(0) != 0,
         blocks_parse_failed: false,
-    };
-    Ok((session, blocks_json))
+        unloaded_transcript: Some(TranscriptSummary {
+            has_user_message: row.get::<_, Option<i64>>(22)?.unwrap_or(0) != 0,
+            is_draft: row.get::<_, Option<i64>>(23)?.unwrap_or(0) != 0,
+        }),
+    })
 }
 
 /// Required MonoCode `Automation` fields BenCode does not model, with the
@@ -2163,6 +2220,40 @@ mod tests {
         // The limit picks s1 and s2; s1 is already loaded, so only s2 comes back.
         let ids: Vec<String> = rows.into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["s2"]);
+    }
+
+    #[test]
+    fn saving_project_metadata_keeps_the_transcript_and_cannot_revive_a_deleted_thread() {
+        let db = monocode_db();
+        let mut row = session("older");
+        row.cwd = "/projects/app".into();
+        let mut block = Block::new("u", "user", "Keep this prompt");
+        block.extra.insert("draft".into(), Value::Bool(true));
+        row.blocks = vec![block.into()];
+        db.upsert_session(&row).unwrap();
+
+        let mut summary = db
+            .list_sessions_for_cwd(&row.cwd, 1, &[])
+            .unwrap()
+            .remove(0);
+        assert!(summary.unloaded_transcript.is_some() && summary.blocks.is_empty());
+        assert!(summary.has_user_message() && summary.is_draft());
+        summary.title = "Renamed before opening".into();
+        db.upsert_session(&summary).unwrap();
+
+        let full = db.get_session(&row.id).unwrap().unwrap();
+        assert_eq!(full.title, summary.title);
+        assert_eq!(full.blocks[0].text.as_deref(), Some("Keep this prompt"));
+        assert!(full.is_draft());
+        let mut hydrated = summary.clone();
+        hydrated.title = "Renamed during the read".into();
+        hydrated.fill_transcript(full);
+        assert_eq!(hydrated.title, "Renamed during the read");
+        assert!(hydrated.unloaded_transcript.is_none() && hydrated.is_draft());
+
+        db.delete_session(&row.id).unwrap();
+        assert!(db.upsert_session(&summary).is_err());
+        assert!(!db.session_exists(&row.id).unwrap());
     }
 
     #[test]

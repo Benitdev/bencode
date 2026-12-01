@@ -174,7 +174,7 @@ impl BenCodeApp {
         if let Some(id) = &session.provider_account_id {
             return id.clone();
         }
-        if session.blocks.iter().any(|block| block.role == "user") {
+        if session.has_user_message() {
             return DEFAULT_ACCOUNT_ID.into();
         }
         accounts::selected_account_id(
@@ -195,7 +195,7 @@ impl BenCodeApp {
         session: &SessionRow,
         harness: &str,
     ) -> Option<String> {
-        if !supports_accounts(harness) || !session.blocks.iter().any(|block| block.role == "user") {
+        if !supports_accounts(harness) || !session.has_user_message() {
             return None;
         }
         Some(accounts::selected_account_id(

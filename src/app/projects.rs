@@ -7,11 +7,13 @@
 //! sidebar call them on every render.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui::{Context, PathPromptOptions};
 
 use crate::app::BenCodeApp;
 use crate::app::tab_scope::{ProjectReturn, plan_project_return};
+use crate::app::thread_state::{TranscriptLoad, TranscriptReady, TranscriptWaiters};
 use crate::app::workspace_nav::WorkspaceRequest;
 use crate::db::{AppDb, SessionRow};
 
@@ -89,6 +91,117 @@ pub(super) fn recent_projects<'a>(
 }
 
 impl BenCodeApp {
+    pub(crate) fn session_needs_transcript(&self, id: &str) -> bool {
+        self.sessions
+            .iter()
+            .any(|row| row.id == id && row.unloaded_transcript.is_some())
+    }
+
+    pub(crate) fn load_session_transcript(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.session_needs_transcript(id) {
+            self.read_session_transcript(id, None, cx);
+        }
+    }
+
+    /// Queues work that needs the same transcript a pane may already be loading.
+    pub(crate) fn with_session_transcript(
+        &mut self,
+        id: &str,
+        cx: &mut Context<Self>,
+        ready: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
+        if self.session_needs_transcript(id) {
+            self.read_session_transcript(id, Some(Box::new(ready)), cx);
+        } else {
+            let loaded = self
+                .sessions
+                .iter()
+                .any(|row| row.id == id && !row.blocks_parse_failed);
+            ready(self, loaded, cx);
+        }
+    }
+
+    fn read_session_transcript(
+        &mut self,
+        id: &str,
+        ready: Option<TranscriptReady>,
+        cx: &mut Context<Self>,
+    ) {
+        if let TranscriptLoad::Loading(waiters) = &self.thread_mut(id).transcript_load {
+            waiters.borrow_mut().extend(ready);
+            return;
+        }
+        let waiters: TranscriptWaiters = Rc::new(ready.into_iter().collect::<Vec<_>>().into());
+        self.thread_mut(id).transcript_load = TranscriptLoad::Loading(waiters.clone());
+        self.redraw_thread(id, cx);
+        let id = id.to_string();
+        let query_id = id.clone();
+        self.db_then(
+            cx,
+            move |db| db.get_session(&query_id),
+            move |this, result, cx| {
+                let current = this.thread(&id).is_some_and(|state| {
+                    matches!(&state.transcript_load, TranscriptLoad::Loading(active)
+                        if Rc::ptr_eq(active, &waiters))
+                });
+                let loaded = current && this.finish_session_transcript(&id, result, cx);
+                for ready in waiters.take() {
+                    ready(this, loaded, cx);
+                }
+            },
+        );
+    }
+
+    fn finish_session_transcript(
+        &mut self,
+        id: &str,
+        result: anyhow::Result<Option<SessionRow>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.session_needs_transcript(id) {
+            match result {
+                Ok(Some(row)) if !row.blocks_parse_failed => self.accept_loaded_session(row),
+                Ok(Some(_)) => {} // The database already logged the parse failure.
+                Ok(None) => log::warn!("thread {id} disappeared while loading its transcript"),
+                Err(err) => log::error!("could not load transcript for {id}: {err:#}"),
+            }
+        }
+        let loaded = self.sessions.iter().any(|row| {
+            row.id == id && row.unloaded_transcript.is_none() && !row.blocks_parse_failed
+        });
+        self.thread_mut(id).transcript_load = if loaded {
+            TranscriptLoad::Idle
+        } else {
+            TranscriptLoad::Failed
+        };
+        if loaded {
+            if let Some(session) = self.sessions.iter_mut().find(|row| row.id == id)
+                && crate::app::panes::repair_blank_session_harness(session)
+            {
+                self.persist_session(id);
+            }
+            self.backfill_backlog_links(cx);
+            self.backfill_jira_links(cx);
+            cx.notify();
+        } else {
+            self.redraw_thread(id, cx);
+        }
+        loaded
+    }
+
+    /// Recovered turns can supply a transcript while the sidebar already has
+    /// the row. Keep metadata edits made while the read was in flight.
+    pub(super) fn accept_loaded_session(&mut self, row: SessionRow) {
+        match self
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == row.id)
+        {
+            Some(session) => session.fill_transcript(row),
+            None => self.sessions.push(row),
+        }
+    }
+
     /// Selecting a project on the rail (MonoCode `openProjects` followed by
     /// `workspaceNavigation.selectProject`): land on a tab of that project,
     /// then on its focused worktree.
@@ -211,8 +324,8 @@ impl BenCodeApp {
         self.current_cwd = cwd;
     }
 
-    /// Adds the threads not in memory yet: `project`'s most recent ones
-    /// and the current project's folder members. SQLite is read on the
+    /// Adds `project`'s sidebar rows and the current project's folder
+    /// members that are absent from memory. SQLite is read on the
     /// background executor through its own read-only connection (an
     /// in-memory database is read in place) and applied on the UI thread.
     pub(crate) fn load_sessions_in_background(

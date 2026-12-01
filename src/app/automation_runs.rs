@@ -303,6 +303,19 @@ impl BenCodeApp {
         run_id: &str,
         cx: &mut Context<Self>,
     ) {
+        if self.session_needs_transcript(session_id) {
+            let auto = auto.clone();
+            let id = session_id.to_string();
+            let run_id = run_id.to_string();
+            self.with_session_transcript(session_id, cx, move |app, loaded, cx| {
+                if loaded && !app.is_agent_running_in(&id) {
+                    app.begin_automation_run(&auto, &id, &run_id, cx);
+                } else {
+                    app.fail_automation_start(run_id, "Could not open the previous thread.", cx);
+                }
+            });
+            return;
+        }
         let input = TurnInput {
             text: auto.prompt.clone(),
             unattended: true,
@@ -311,15 +324,7 @@ impl BenCodeApp {
         self.send_turn(session_id, input, cx);
         let (run, thread) = (run_id.to_string(), session_id.to_string());
         if !self.is_agent_running_in(session_id) {
-            // send_prompt already explains the failure inside the thread.
-            self.db_write("close automation run", move |db| {
-                db.finish_automation_run(
-                    &run,
-                    RunStatus::Failed,
-                    Some("The agent could not start."),
-                )
-            });
-            self.refresh_automations(cx);
+            self.fail_automation_start(run, "The agent could not start.", cx);
             return;
         }
         let now = now_ms();
@@ -332,6 +337,13 @@ impl BenCodeApp {
             started_at: now,
         };
         self.attach_automation_run(session_id, link);
+        self.refresh_automations(cx);
+    }
+
+    fn fail_automation_start(&mut self, run: String, reason: &'static str, cx: &mut Context<Self>) {
+        self.db_write("close automation run", move |db| {
+            db.finish_automation_run(&run, RunStatus::Failed, Some(reason))
+        });
         self.refresh_automations(cx);
     }
 }

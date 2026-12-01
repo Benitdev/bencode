@@ -2,7 +2,9 @@
 //! (MonoCode keeps these on the `Session`, `features/sessions/model/session.ts`,
 //! and drops them in `sessionRemoval.ts`).
 
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+
+use gpui::Context;
 
 use crate::app::{BenCodeApp, TurnInput};
 use crate::harness::Attachment;
@@ -11,8 +13,20 @@ use crate::ui::composer::mcp_tags::McpTag;
 use crate::ui::composer::question::QuestionUi;
 use crate::ui::composer::usage_limit::UsageLimit;
 
+pub(super) type TranscriptReady = Box<dyn FnOnce(&mut BenCodeApp, bool, &mut Context<BenCodeApp>)>;
+pub(super) type TranscriptWaiters = Rc<RefCell<Vec<TranscriptReady>>>;
+
+#[derive(Default)]
+pub(crate) enum TranscriptLoad {
+    #[default]
+    Idle,
+    Loading(TranscriptWaiters),
+    Failed,
+}
+
 #[derive(Default)]
 pub struct ThreadState {
+    pub(crate) transcript_load: TranscriptLoad,
     /// The composer has Plan mode / Draft on.
     pub plan_mode: bool,
     pub draft_mode: bool,
