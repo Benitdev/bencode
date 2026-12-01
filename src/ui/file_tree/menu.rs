@@ -31,9 +31,8 @@ impl BenCodeApp {
     ) {
         self.file_tree.edit = None;
         self.file_tree.selected_path = Some(target.path.clone());
-        let entries = self.tree_menu_entries(&target);
         self.file_tree.menu = Some(TreeMenu {
-            active: explorer_menu::first_item(&entries),
+            active: None,
             target,
             position,
         });
@@ -165,7 +164,11 @@ impl BenCodeApp {
                     menu.active = explorer_menu::step(&entries, active, dir);
                 }
             }
-            "enter" | "space" => self.pick_tree_menu(active, cx),
+            "enter" | "space" => {
+                if let Some(ix) = active {
+                    self.pick_tree_menu(ix, cx);
+                }
+            }
             "escape" => {
                 self.close_tree_menu(cx);
                 focus_later(self.file_tree_focus.clone(), cx);
@@ -180,7 +183,18 @@ impl BenCodeApp {
         let menu = self.file_tree.menu.as_ref()?;
         let entries = self.tree_menu_entries(&menu.target);
         let entity = cx.entity().downgrade();
-        let (pick_app, close_app) = (entity.clone(), entity);
+        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let on_hover = menu.active.is_some().then(|| {
+            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = hover_app.update(cx, |this, cx| {
+                    if let Some(m) = this.file_tree.menu.as_mut()
+                        && m.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
+        });
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "explorer-menu",
@@ -191,7 +205,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            None,
+            on_hover,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_tree_menu(ix, cx)) {
                     log::debug!("explorer menu pick after app drop: {err:#}");

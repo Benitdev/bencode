@@ -117,19 +117,23 @@ fn item_indices(entries: &[MenuEntry]) -> Vec<usize> {
         .collect()
 }
 
-/// MonoCode `itemIndexAt(items, 0, 1)`: the first row.
-pub fn first_item(entries: &[MenuEntry]) -> usize {
-    item_indices(entries).first().copied().unwrap_or(0)
-}
-
-/// MonoCode `move`: the next row in `dir`, wrapping, disabled rows included.
-pub fn step(entries: &[MenuEntry], active: usize, dir: isize) -> usize {
+/// Moves the active row by `dir`, wrapping across separators; from `None`,
+/// `↓` lands on the first row and `↑` on the last.
+pub fn step(entries: &[MenuEntry], active: Option<usize>, dir: isize) -> Option<usize> {
     let rows = item_indices(entries);
     if rows.is_empty() {
-        return active;
+        return None;
     }
-    let from = rows.iter().position(|ix| *ix == active).unwrap_or(0) as isize;
-    rows[(from + dir).rem_euclid(rows.len() as isize) as usize]
+    match active.and_then(|cur| rows.iter().position(|ix| *ix == cur)) {
+        Some(from) => Some(rows[(from as isize + dir).rem_euclid(rows.len() as isize) as usize]),
+        None => {
+            if dir >= 0 {
+                rows.first().copied()
+            } else {
+                rows.last().copied()
+            }
+        }
+    }
 }
 
 /// The picked row's id, unless it is disabled.
@@ -165,7 +169,7 @@ pub enum MenuPlace {
 pub struct MenuView<'a> {
     pub id: &'static str,
     pub entries: &'a [MenuEntry],
-    pub active: usize,
+    pub active: Option<usize>,
     pub place: MenuPlace,
     pub width: f32,
     pub focus: &'a gpui::FocusHandle,
@@ -233,7 +237,7 @@ pub fn render_menu_layered(
         let MenuEntry::Item(item) = entry else {
             return separator().into_any_element();
         };
-        let highlighted = ix == active;
+        let highlighted = active == Some(ix);
         let (hover, pick) = (on_hover.clone(), on_pick.clone());
         div()
             .id(SharedString::from(format!("{id}-row-{ix}")))
@@ -427,10 +431,13 @@ mod tests {
     #[test]
     fn arrows_skip_separators_and_wrap() {
         let e = entries();
-        assert_eq!(first_item(&e), 0);
-        assert_eq!(step(&e, 0, 1), 2);
-        assert_eq!(step(&e, 3, 1), 0);
-        assert_eq!(step(&e, 0, -1), 3);
+        assert_eq!(step(&e, None, 1), Some(0));
+        assert_eq!(step(&e, None, -1), Some(3));
+        assert_eq!(step(&e, Some(0), 1), Some(2));
+        assert_eq!(step(&e, Some(3), 1), Some(0));
+        assert_eq!(step(&e, Some(0), -1), Some(3));
+        assert_eq!(step(&[], None, 1), None);
+        assert_eq!(step(&[MenuEntry::Separator], None, -1), None);
     }
 
     #[test]

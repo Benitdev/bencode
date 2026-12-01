@@ -71,7 +71,7 @@ impl BenCodeApp {
         self.sidebar_menu = Some(SidebarMenu {
             kind: SidebarMenuKind::Worktrees,
             position: Point::new(at.x - px(12.0), at.y + px(14.0)),
-            active: 0,
+            active: None,
         });
         cx.notify();
     }

@@ -268,7 +268,18 @@ impl BenCodeApp {
         let submenu = self.rail_ui.submenu.as_ref()?;
         let entries = self.rail_submenu_entries(submenu.kind);
         let entity = cx.entity().downgrade();
-        let (pick_app, close_app) = (entity.clone(), entity);
+        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let on_hover = submenu.active.is_some().then(|| {
+            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = hover_app.update(cx, |this, cx| {
+                    if let Some(s) = this.rail_ui.submenu.as_mut()
+                        && s.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
+        });
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "rail-submenu",
@@ -279,7 +290,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            None,
+            on_hover,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_rail_submenu(ix, cx)) {
                     log::debug!("rail submenu pick after app drop: {err:#}");

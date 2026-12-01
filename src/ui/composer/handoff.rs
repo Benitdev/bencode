@@ -213,7 +213,7 @@ pub struct HandoffMenu {
     pub user: Option<usize>,
     pub end: usize,
     pub position: Point<Pixels>,
-    pub active: usize,
+    pub active: Option<usize>,
 }
 
 /// MonoCode `harnessForTurn`: the agent that ran the turn.
@@ -284,12 +284,12 @@ impl BenCodeApp {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let mut menu = HandoffMenu {
+        let menu = HandoffMenu {
             session_id: session_id.to_string(),
             user,
             end,
             position,
-            active: 0,
+            active: None,
         };
         // A target whose account has listed nothing yet is asked now.
         if let Some(session) = self.sessions.iter().find(|s| s.id == session_id) {
@@ -301,7 +301,6 @@ impl BenCodeApp {
                 }
             }
         }
-        menu.active = explorer_menu::first_item(&self.handoff_entries(&menu));
         self.composer_menus.handoff = Some(menu);
         self.focus_composer_menu(cx);
         cx.notify();
@@ -330,7 +329,11 @@ impl BenCodeApp {
                 }
                 cx.notify();
             }
-            "enter" | "space" => self.pick_handoff(menu.active, cx),
+            "enter" | "space" => {
+                if let Some(ix) = menu.active {
+                    self.pick_handoff(ix, cx);
+                }
+            }
             "escape" => {
                 self.close_handoff_menu(cx);
             }
@@ -420,7 +423,18 @@ impl BenCodeApp {
             .filter(|m| m.session_id == session_id && m.end == end)?;
         let entries = self.handoff_entries(menu);
         let entity = cx.entity().downgrade();
-        let (pick_app, close_app) = (entity.clone(), entity);
+        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let on_hover = menu.active.is_some().then(|| {
+            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = hover_app.update(cx, |this, cx| {
+                    if let Some(m) = this.composer_menus.handoff.as_mut()
+                        && m.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
+        });
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "handoff-menu",
@@ -431,7 +445,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            None,
+            on_hover,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_handoff(ix, cx)) {
                     log::debug!("handoff pick after app drop: {err:#}");

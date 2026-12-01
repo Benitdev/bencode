@@ -56,7 +56,7 @@ const TAB_MENU_WIDTH: f32 = 244.0;
 struct TabMenu {
     tab_id: String,
     position: gpui::Point<gpui::Pixels>,
-    active: usize,
+    active: Option<usize>,
 }
 
 /// A tab sweeping shut after it closed.
@@ -468,18 +468,17 @@ impl BenCodeApp {
         entries
     }
 
-    /// Right-click on a tab: its menu at the pointer, first row lit.
+    /// Right-click on a tab: its menu at the pointer.
     fn open_tab_menu(
         &mut self,
         tab_id: &str,
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        let entries = self.tab_menu_entries(tab_id);
         self.title_strip.menu = Some(TabMenu {
             tab_id: tab_id.to_string(),
             position,
-            active: explorer_menu::first_item(&entries),
+            active: None,
         });
         self.focus_composer_menu(cx);
         cx.notify();
@@ -557,7 +556,11 @@ impl BenCodeApp {
                     menu.active = explorer_menu::step(&entries, active, dir);
                 }
             }
-            "enter" | "space" => self.pick_tab_menu(active, cx),
+            "enter" | "space" => {
+                if let Some(ix) = active {
+                    self.pick_tab_menu(ix, cx);
+                }
+            }
             "escape" => {
                 self.close_tab_menu(cx);
             }
@@ -571,7 +574,18 @@ impl BenCodeApp {
         let menu = self.title_strip.menu.as_ref()?;
         let entries = self.tab_menu_entries(&menu.tab_id);
         let entity = cx.entity().downgrade();
-        let (pick_app, close_app) = (entity.clone(), entity);
+        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let on_hover = menu.active.is_some().then(|| {
+            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = hover_app.update(cx, |this, cx| {
+                    if let Some(m) = this.title_strip.menu.as_mut()
+                        && m.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
+        });
         Some(explorer_menu::render_menu(
             explorer_menu::MenuView {
                 id: "title-tab-menu",
@@ -582,7 +596,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            None,
+            on_hover,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_tab_menu(ix, cx)) {
                     log::debug!("tab menu pick after app drop: {err:#}");

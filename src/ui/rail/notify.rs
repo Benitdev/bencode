@@ -94,7 +94,7 @@ impl BenCodeApp {
     pub(super) fn open_inbox_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.close_rail_menu(cx);
         self.close_sidebar_menu(cx);
-        self.rail_ui.inbox_active = explorer_menu::first_item(&self.inbox_menu_entries(cx));
+        self.rail_ui.inbox_active = None;
         self.rail_ui.inbox_menu = Some(at);
         self.focus_composer_menu(cx);
         cx.notify();
@@ -111,6 +111,7 @@ impl BenCodeApp {
     }
 
     fn update_inbox_submenu(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.rail_ui.inbox_active = None;
         let entries = self.inbox_menu_entries(cx);
         let on_mute = matches!(
             entries.get(ix),
@@ -124,13 +125,10 @@ impl BenCodeApp {
             (true, Some(row)) => {
                 let position = Point::new(row.right() + px(4.0), row.top() - px(MENU_INSET));
                 if self.rail_ui.submenu.is_none() {
-                    let active = explorer_menu::first_item(
-                        &self.rail_submenu_entries(SubmenuKind::InboxMute),
-                    );
                     self.rail_ui.submenu = Some(super::state::RailSubmenu {
                         kind: SubmenuKind::InboxMute,
                         position,
-                        active,
+                        active: None,
                     });
                 }
             }
@@ -150,7 +148,7 @@ impl BenCodeApp {
                 self.close_rail_menu(cx);
             }
             "mute" => {
-                self.rail_ui.inbox_active = ix;
+                self.rail_ui.inbox_active = Some(ix);
                 self.update_inbox_submenu(ix, cx);
             }
             "resume" => {
@@ -176,7 +174,7 @@ impl BenCodeApp {
                     |entry| matches!(entry, MenuEntry::Item(action) if action.id == "mute"),
                 )
             })
-            .unwrap_or(self.rail_ui.inbox_active);
+            .or(self.rail_ui.inbox_active);
         let entity = cx.entity().downgrade();
         let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
         Some(explorer_menu::render_menu(

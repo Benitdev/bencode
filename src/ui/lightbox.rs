@@ -25,7 +25,7 @@ const MENU_WIDTH: f32 = 200.0;
 /// keys.
 pub struct LightboxMenu {
     position: Point<Pixels>,
-    active: usize,
+    active: Option<usize>,
 }
 
 fn menu_entries() -> Vec<MenuEntry> {
@@ -87,7 +87,7 @@ impl BenCodeApp {
     fn open_lightbox_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.lightbox_menu = Some(LightboxMenu {
             position,
-            active: explorer_menu::first_item(&menu_entries()),
+            active: None,
         });
         self.focus_composer_menu(cx);
         cx.notify();
@@ -111,8 +111,9 @@ impl BenCodeApp {
                 menu.active = explorer_menu::step(&entries, menu.active, dir);
             }
             "enter" | "space" => {
-                let active = menu.active;
-                self.pick_lightbox_menu(active, cx);
+                if let Some(active) = menu.active {
+                    self.pick_lightbox_menu(active, cx);
+                }
             }
             "escape" => self.lightbox_menu = None,
             _ => return false,
@@ -163,7 +164,18 @@ impl BenCodeApp {
     fn render_lightbox_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.lightbox_menu.as_ref()?;
         let entity = cx.entity().downgrade();
-        let (pick_app, close_app) = (entity.clone(), entity);
+        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let on_hover = menu.active.is_some().then(|| {
+            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = hover_app.update(cx, |this, cx| {
+                    if let Some(m) = this.lightbox_menu.as_mut()
+                        && m.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
+        });
         Some(explorer_menu::render_menu_layered(
             MenuView {
                 id: "lightbox-menu",
@@ -175,7 +187,7 @@ impl BenCodeApp {
                 header: None,
             },
             LIGHTBOX_LAYER + 1,
-            None,
+            on_hover,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_lightbox_menu(ix, cx)) {
                     log::debug!("lightbox menu pick after app drop: {err:#}");

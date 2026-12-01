@@ -14,6 +14,10 @@ use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView}
 /// MonoCode `WorkspacePicker` popover width.
 const WORKSPACE_MENU_WIDTH: f32 = 240.0;
 
+pub struct WorkspaceMenu {
+    pub active: Option<usize>,
+}
+
 pub struct MenuState {
     /// Focused while a keyboard-driven menu (access, model) is open.
     pub focus: FocusHandle,
@@ -37,7 +41,7 @@ pub struct MenuState {
     /// The context meter's card, pinned open by a click.
     pub context_pinned: bool,
     /// The checkout menu of a new thread, and its highlighted row.
-    pub workspace_menu: Option<usize>,
+    pub workspace_menu: Option<WorkspaceMenu>,
     /// The recent-models menu (⌘.) and its highlighted row.
     pub recent_open: bool,
     pub recent_index: usize,
@@ -249,8 +253,7 @@ impl BenCodeApp {
             self.refocus_prompt(cx);
         } else {
             self.close_composer_popovers(cx);
-            self.composer_menus.workspace_menu =
-                Some(explorer_menu::first_item(&self.workspace_menu_entries(cx)));
+            self.composer_menus.workspace_menu = Some(WorkspaceMenu { active: None });
             self.focus_composer_menu(cx);
         }
         self.redraw_composer(cx);
@@ -286,18 +289,27 @@ impl BenCodeApp {
     }
 
     fn workspace_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some(active) = self.composer_menus.workspace_menu else {
+        let Some(menu) = self.composer_menus.workspace_menu.as_ref() else {
             return false;
         };
+        let active = menu.active;
         let entries = self.workspace_menu_entries(cx);
         match key {
             "down" => {
-                self.composer_menus.workspace_menu = Some(explorer_menu::step(&entries, active, 1))
+                if let Some(menu) = self.composer_menus.workspace_menu.as_mut() {
+                    menu.active = explorer_menu::step(&entries, active, 1);
+                }
             }
             "up" => {
-                self.composer_menus.workspace_menu = Some(explorer_menu::step(&entries, active, -1))
+                if let Some(menu) = self.composer_menus.workspace_menu.as_mut() {
+                    menu.active = explorer_menu::step(&entries, active, -1);
+                }
             }
-            "enter" | "space" => self.pick_workspace(active, cx),
+            "enter" | "space" => {
+                if let Some(ix) = active {
+                    self.pick_workspace(ix, cx);
+                }
+            }
             "escape" => {
                 self.composer_menus.workspace_menu = None;
                 self.refocus_prompt(cx);
@@ -310,19 +322,35 @@ impl BenCodeApp {
 
     pub(super) fn render_workspace_menu(&self, cx: &Context<Self>) -> gpui::AnyElement {
         let entries = self.workspace_menu_entries(cx);
+        let active = self
+            .composer_menus
+            .workspace_menu
+            .as_ref()
+            .and_then(|menu| menu.active);
         let entity = cx.entity().downgrade();
-        let (pick_app, close_app) = (entity.clone(), entity);
+        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let on_hover = active.is_some().then(|| {
+            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = hover_app.update(cx, |this, cx| {
+                    if let Some(menu) = this.composer_menus.workspace_menu.as_mut()
+                        && menu.active.take().is_some()
+                    {
+                        this.redraw_composer(cx);
+                    }
+                });
+            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
+        });
         explorer_menu::render_menu(
             MenuView {
                 id: "composer-workspace-menu",
                 entries: &entries,
-                active: self.composer_menus.workspace_menu.unwrap_or(0),
+                active,
                 place: MenuPlace::Above,
                 width: WORKSPACE_MENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            None,
+            on_hover,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_workspace(ix, cx)) {
                     log::debug!("workspace pick after app drop: {err:#}");

@@ -43,7 +43,7 @@ pub enum SidebarMenuKind {
 pub struct SidebarMenu {
     pub kind: SidebarMenuKind,
     pub position: Point<Pixels>,
-    pub active: usize,
+    pub active: Option<usize>,
 }
 
 impl BenCodeApp {
@@ -82,13 +82,11 @@ impl BenCodeApp {
         cx: &mut Context<Self>,
     ) {
         self.cancel_inline_rename(cx);
-        let mut menu = SidebarMenu {
+        self.sidebar_menu = Some(SidebarMenu {
             kind,
             position,
-            active: 0,
-        };
-        menu.active = explorer_menu::first_item(&self.sidebar_menu_entries(&menu.kind));
-        self.sidebar_menu = Some(menu);
+            active: None,
+        });
         self.focus_composer_menu(cx);
         cx.notify();
     }
@@ -142,7 +140,7 @@ impl BenCodeApp {
         self.sidebar_menu = Some(SidebarMenu {
             kind: SidebarMenuKind::Filter,
             position,
-            active: 0,
+            active: None,
         });
         cx.notify();
     }
@@ -397,7 +395,11 @@ impl BenCodeApp {
                     menu.active = explorer_menu::step(&entries, active, dir);
                 }
             }
-            "enter" | "space" => self.pick_sidebar_menu(active, cx),
+            "enter" | "space" => {
+                if let Some(ix) = active {
+                    self.pick_sidebar_menu(ix, cx);
+                }
+            }
             "escape" => {
                 self.close_sidebar_menu(cx);
                 self.refocus_prompt(cx);
@@ -429,7 +431,18 @@ impl BenCodeApp {
             _ => None,
         };
         let entity = cx.entity().downgrade();
-        let (pick_app, close_app) = (entity.clone(), entity);
+        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let on_hover = menu.active.is_some().then(|| {
+            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
+                let _ = hover_app.update(cx, |this, cx| {
+                    if let Some(m) = this.sidebar_menu.as_mut()
+                        && m.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
+        });
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "sidebar-menu",
@@ -444,7 +457,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header,
             },
-            None,
+            on_hover,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_sidebar_menu(ix, cx)) {
                     log::debug!("sidebar menu pick after app drop: {err:#}");

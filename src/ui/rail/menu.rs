@@ -232,17 +232,21 @@ impl BenCodeApp {
         &mut self,
         key: &str,
         entries: &[MenuEntry],
-        active: usize,
+        active: Option<usize>,
         cx: &mut Context<Self>,
         pick: impl FnOnce(&mut Self, usize, &mut Context<Self>),
-        set: impl FnOnce(&mut Self, usize),
+        set: impl FnOnce(&mut Self, Option<usize>),
     ) -> bool {
         match key {
             "down" | "up" => {
                 let dir = if key == "down" { 1 } else { -1 };
                 set(self, explorer_menu::step(entries, active, dir));
             }
-            "enter" | "space" => pick(self, active, cx),
+            "enter" | "space" => {
+                if let Some(ix) = active {
+                    pick(self, ix, cx);
+                }
+            }
             _ => return false,
         }
         cx.notify();
@@ -441,11 +445,10 @@ impl BenCodeApp {
         {
             return;
         }
-        let active = explorer_menu::first_item(&self.rail_submenu_entries(kind));
         self.rail_ui.submenu = Some(RailSubmenu {
             kind,
             position,
-            active,
+            active: None,
         });
         cx.notify();
     }

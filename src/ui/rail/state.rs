@@ -40,7 +40,7 @@ pub enum SubmenuKind {
 pub struct RailSubmenu {
     pub kind: SubmenuKind,
     pub position: Point<Pixels>,
-    pub active: usize,
+    pub active: Option<usize>,
 }
 
 /// MonoCode `NotificationMuteDatePicker`: who it mutes and the date and
@@ -81,7 +81,7 @@ pub struct RailUi {
     pub menu_error: Option<String>,
     /// MonoCode `InboxNotificationMenu`, at the pointer.
     pub inbox_menu: Option<Point<Pixels>>,
-    pub inbox_active: usize,
+    pub inbox_active: Option<usize>,
     pub mute_picker: Option<MutePicker>,
     pub removing: Option<RemoveProject>,
     /// The project whose Theme colors dialog is open.
@@ -143,7 +143,7 @@ impl RailUi {
             custom_color_open: false,
             menu_error: None,
             inbox_menu: None,
-            inbox_active: 0,
+            inbox_active: None,
             mute_picker: None,
             removing: None,
             theme_dialog: None,
