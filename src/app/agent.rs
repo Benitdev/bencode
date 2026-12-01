@@ -1998,12 +1998,14 @@ pub(super) fn tool_kind(name: &str) -> &'static str {
     match name.to_ascii_lowercase().as_str() {
         "bash" | "shell" | "run_command" | "exec" => "execute",
         "edit"
+        | "edit_file"
         | "multiedit"
         | "write"
+        | "write_file"
         | "notebookedit"
         | "write_to_file"
         | "replace_file_content" => "edit",
-        "read" | "view_file" => "read",
+        "read" | "read_file" | "view_file" => "read",
         "grep" | "glob" | "websearch" | "grep_search" | "find_by_name" | "search_web" => "search",
         "task" | "agent" | "invoke_subagent" => "agent",
         "skill" => "skill",

@@ -432,13 +432,14 @@ fn with_common_keys(name: &str, input: &Value) -> Value {
         ("url", &["Url", "URL"][..]),
         ("description", &["toolSummary", "toolAction"][..]),
     ];
+    let non_empty = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
     for (key, from) in aliases {
-        if out.get(key).is_some_and(Value::is_string) {
+        if out.get(key).is_some_and(non_empty) {
             continue;
         }
         if let Some(value) = from
             .iter()
-            .find_map(|name| params.get(*name).filter(|v| v.is_string()))
+            .find_map(|name| params.get(*name).filter(|v| non_empty(v)))
         {
             out.insert(key.to_string(), value.clone());
         }

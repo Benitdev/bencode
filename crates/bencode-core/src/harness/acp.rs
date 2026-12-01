@@ -1523,19 +1523,20 @@ impl ToolFields {
             ("description", &["toolSummary", "toolAction", "Role"]),
             ("prompt", &["Prompt"]),
         ];
+        let non_empty = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
         for (key, spellings) in aliases {
-            if input.get(key).is_some_and(Value::is_string) {
+            if input.get(key).is_some_and(non_empty) {
                 continue;
             }
             if let Some(value) = spellings
                 .iter()
-                .find_map(|name| input.get(*name).filter(|v| v.is_string()).cloned())
+                .find_map(|name| input.get(*name).filter(|v| non_empty(v)).cloned())
             {
                 input.insert(key.into(), value);
             }
         }
-        if !input.get("path").is_some_and(Value::is_string)
-            && !input.get("file_path").is_some_and(Value::is_string)
+        if !input.get("path").is_some_and(non_empty)
+            && !input.get("file_path").is_some_and(non_empty)
             && let Some(location) = &self.location
         {
             input.insert("path".into(), json!(location));
