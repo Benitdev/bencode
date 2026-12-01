@@ -788,6 +788,8 @@ impl BenCodeApp {
         for doc in self.diff_docs.values() {
             doc.remeasure();
         }
+        self.notes.list.remeasure();
+        self.automations.list.remeasure();
         self.save_settings(cx);
         cx.refresh_windows();
         cx.notify();

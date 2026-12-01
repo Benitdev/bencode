@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use bencode_ui::forms::{InputEvent, TextInput};
-use gpui::{App, AppContext, Context, Entity, Window};
+use gpui::{App, AppContext, Context, Entity, ListAlignment, ListState, Window};
 
 use super::note_images::{
     insert_images_markdown, is_note_image, remove_note_images, save_note_images,
@@ -69,6 +69,10 @@ pub struct NotesState {
     /// Counts list loads; `listed` is the newest one shown.
     list_requests: u64,
     listed: u64,
+    /// Virtualized note list state and the matched note IDs/indices it holds.
+    pub list: ListState,
+    pub list_keys: Vec<String>,
+    pub list_indices: Vec<usize>,
 }
 
 impl NotesState {
@@ -99,6 +103,9 @@ impl NotesState {
             autosave_generation: 0,
             list_requests: 0,
             listed: 0,
+            list: ListState::new(0, ListAlignment::Top, crate::ui::scale::px(240.0)),
+            list_keys: Vec::new(),
+            list_indices: Vec::new(),
         }
     }
 

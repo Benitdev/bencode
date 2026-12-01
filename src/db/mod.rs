@@ -426,8 +426,13 @@ const LATE_SESSION_COLUMNS: &[(&str, &str)] = &[
 /// from before that column only has once `ensure_session_columns` ran. Being
 /// late, the column is stored after the transcript, so without the index a
 /// list reads every thread's transcript to reach it.
-const SESSION_INDEX_SQL: &str = "CREATE INDEX IF NOT EXISTS sessions_recent_idx \
-    ON sessions (updated_at DESC, id) WHERE inbox_ask IS NULL;";
+const SESSION_INDEX_SQL: &str = "\
+    CREATE INDEX IF NOT EXISTS sessions_recent_idx \
+        ON sessions (updated_at DESC, id) WHERE inbox_ask IS NULL;\
+    CREATE INDEX IF NOT EXISTS sessions_cwd_recent_idx \
+        ON sessions (cwd, updated_at DESC, id) WHERE inbox_ask IS NULL;\
+    CREATE INDEX IF NOT EXISTS sessions_provider_id_idx \
+        ON sessions (provider_session_id) WHERE provider_session_id IS NOT NULL;";
 
 const SESSION_SELECT: &str =
     "SELECT id, title, cwd, harness, model, created_at, updated_at, branch,
@@ -540,18 +545,37 @@ impl AppDb {
         let order = "ORDER BY updated_at DESC, id ASC";
         let sql = format!(
             "{SESSION_SELECT} WHERE id IN (SELECT id FROM sessions \
-             WHERE (cwd = ?1 OR substr(cwd, 1, length(?2)) = ?2) \
-             AND inbox_ask IS NULL{workers} {order} LIMIT ?3) \
-             AND id NOT IN (SELECT value FROM json_each(?4)) {order}"
+             WHERE (cwd = ?1 OR (cwd >= ?2 AND cwd < ?3)) \
+             AND inbox_ask IS NULL{workers} {order} LIMIT ?4) \
+             AND id NOT IN (SELECT value FROM json_each(?5)) {order}"
         );
-        // A prefix comparison, not LIKE: `_` and `%` are common in folder names.
-        let prefix = format!("{}/", cwd.trim_end_matches('/'));
+        // Sargable binary prefix range: ASCII `'0'` is `'/' + 1`.
+        let base = cwd.trim_end_matches('/');
+        let (prefix, prefix_end) = if cwd.is_empty() {
+            ("\0".to_string(), "\0".to_string())
+        } else {
+            (format!("{base}/"), format!("{base}0"))
+        };
         let exclude = serde_json::to_string(exclude)?;
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            rusqlite::params![cwd, prefix, limit as i64, exclude],
+            rusqlite::params![cwd, prefix, prefix_end, limit as i64, exclude],
             unparsed_session,
         )?;
+        Ok(sessions_from_rows(rows)?)
+    }
+
+    /// Loads multiple sessions by ID in one query with parallel block parsing.
+    pub fn get_sessions_by_ids(&self, ids: &[String]) -> Result<Vec<SessionRow>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let sql = format!(
+            "{SESSION_SELECT} WHERE id IN (SELECT value FROM json_each(?1)) AND inbox_ask IS NULL"
+        );
+        let ids_json = serde_json::to_string(ids)?;
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map([ids_json], unparsed_session)?;
         Ok(sessions_from_rows(rows)?)
     }
 
@@ -2126,11 +2150,14 @@ mod tests {
         s3.cwd = "/projects/other".to_string();
         let mut s4 = session("s4");
         s4.cwd = "/projects/apps".to_string();
+        let mut s5 = session("s5");
+        s5.cwd = "/projects/app-2".to_string();
 
         db.upsert_session(&s1).unwrap();
         db.upsert_session(&s2).unwrap();
         db.upsert_session(&s3).unwrap();
         db.upsert_session(&s4).unwrap();
+        db.upsert_session(&s5).unwrap();
 
         let app_sessions = db.list_sessions_for_cwd("/projects/app", 10, &[]).unwrap();
         let ids: Vec<String> = app_sessions.into_iter().map(|s| s.id).collect();
@@ -2138,6 +2165,18 @@ mod tests {
         assert!(ids.contains(&"s1".to_string()));
         assert!(ids.contains(&"s2".to_string()));
         assert!(!ids.contains(&"s3".to_string()));
+        assert!(!ids.contains(&"s5".to_string()));
+
+        let root_sessions = db.list_sessions_for_cwd("/", 10, &[]).unwrap();
+        assert_eq!(root_sessions.len(), 5);
+
+        let batched = db
+            .get_sessions_by_ids(&["s1".into(), "s3".into(), "missing".into()])
+            .unwrap();
+        let batch_ids: Vec<String> = batched.into_iter().map(|s| s.id).collect();
+        assert_eq!(batch_ids.len(), 2);
+        assert!(batch_ids.contains(&"s1".to_string()));
+        assert!(batch_ids.contains(&"s3".to_string()));
 
         let other_sessions = db
             .list_sessions_for_cwd("/projects/other", 10, &[])

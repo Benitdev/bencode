@@ -112,8 +112,9 @@ fn curl(config: &str) -> Result<String> {
 
 fn request_config(url: &str, headers: &[(&str, &str)], send: Send, timeout: Duration) -> String {
     // globoff: `[` and `{` in a URL are sent as written.
+    // Restrict transfers and redirects to HTTPS only.
     let mut config = format!(
-        "globoff\nurl = {}\nmax-time = {}\nwrite-out = \"\\n%{{http_code}}\"\n",
+        "globoff\nproto = \"=https\"\nproto-redir = \"=https\"\nurl = {}\nmax-time = {}\nwrite-out = \"\\n%{{http_code}}\"\n",
         quoted(url),
         timeout.as_secs().max(1)
     );
@@ -201,7 +202,7 @@ mod tests {
         );
         assert_eq!(
             config,
-            "globoff\nurl = \"https://example.com/usage\"\nmax-time = 10\nwrite-out = \"\\n%{http_code}\"\n\
+            "globoff\nproto = \"=https\"\nproto-redir = \"=https\"\nurl = \"https://example.com/usage\"\nmax-time = 10\nwrite-out = \"\\n%{http_code}\"\n\
              header = \"Authorization: Bearer a\\\"b\\\\cd\"\n"
         );
     }
@@ -231,6 +232,8 @@ mod tests {
         };
         let config = request_config("https://example.com/f", &[], follow, Duration::from_secs(5));
         assert!(config.contains("\nlocation\n"));
+        assert!(config.contains("\nproto = \"=https\"\n"));
+        assert!(config.contains("\nproto-redir = \"=https\"\n"));
         let plain = request_config(
             "https://example.com/f",
             &[],

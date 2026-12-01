@@ -1414,9 +1414,12 @@ impl BenCodeApp {
                     .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
                         if let Some((start_x, start_width)) = this.inbox(cx).resizing {
                             let x = crate::ui::scale::logical(event.position.x);
-                            this.inbox_state.as_mut(cx).list_width =
+                            let width =
                                 (start_width + x - start_x).clamp(MIN_LIST_WIDTH, MAX_LIST_WIDTH);
-                            cx.notify();
+                            if (width - this.inbox(cx).list_width).abs() > f32::EPSILON {
+                                this.inbox_mut(cx, |inbox| inbox.list_width = width);
+                                this.redraw_regions(&[crate::ui::region::Region::Surface], cx);
+                            }
                         }
                     }))
                     .on_mouse_up(
@@ -1513,7 +1516,7 @@ impl BenCodeApp {
 
 /// A Refresh button's place while its load runs: the spinner, in the
 /// button's footprint.
-pub(super) fn refreshing(id: &'static str, cx: &gpui::App) -> AnyElement {
+pub(super) fn refreshing(_id: &'static str, cx: &gpui::App) -> AnyElement {
     let theme = cx.theme();
     div()
         .size(theme.control_height(ControlSize::Sm))
@@ -1521,18 +1524,13 @@ pub(super) fn refreshing(id: &'static str, cx: &gpui::App) -> AnyElement {
         .flex_none()
         .items_center()
         .justify_center()
-        .child(loading_icon(id, theme.colors.fg.ink(Ink::Secondary)))
+        .child(loading_icon(theme.colors.fg.ink(Ink::Secondary), cx))
         .into_any_element()
 }
 
-/// MonoCode's `animate-spin` loader at the Inbox's small size.
-pub(super) fn loading_icon(id: &'static str, color: gpui::Hsla) -> AnyElement {
-    crate::ui::git_changes_panel::spinning_icon(
-        id.into(),
-        IconName::LoaderCircle,
-        IconSize::Xs,
-        color,
-    )
+/// MonoCode's `animate-spin` loader at the Inbox's small size, stepped on `MarkLayer`.
+pub(super) fn loading_icon(color: gpui::Hsla, cx: &gpui::App) -> AnyElement {
+    crate::ui::spinner::spinning_icon(IconName::LoaderCircle, IconSize::Xs, color, cx)
 }
 
 /// Whether `path` is a folder on disk: for actions and background work,

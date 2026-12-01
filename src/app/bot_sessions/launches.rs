@@ -28,6 +28,17 @@ pub struct SpawnedSession {
     pub model: String,
 }
 
+fn is_valid_spawned(session_id: &str, cwd: &str, harness: &str, model: &str) -> bool {
+    !session_id.is_empty()
+        && session_id.len() <= 512
+        && session_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && !cwd.trim().is_empty()
+        && HarnessKind::from_id(harness).is_some()
+        && !model.trim().is_empty()
+}
+
 /// The launch cards on one block (MonoCode `sanitizeMonoSpawnedSessions`).
 pub fn spawned_sessions(block: &Block) -> Vec<SpawnedSession> {
     let mut out: Vec<SpawnedSession> = Vec::new();
@@ -42,20 +53,50 @@ pub fn spawned_sessions(block: &Block) -> Vec<SpawnedSession> {
         let Ok(entry) = serde_json::from_value::<SpawnedSession>(item.clone()) else {
             continue;
         };
-        let valid = !entry.session_id.is_empty()
-            && entry.session_id.len() <= 512
-            && entry
-                .session_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            && !entry.cwd.trim().is_empty()
-            && HarnessKind::from_id(&entry.harness).is_some()
-            && !entry.model.trim().is_empty();
-        if valid && !out.iter().any(|known| known.session_id == entry.session_id) {
+        if is_valid_spawned(&entry.session_id, &entry.cwd, &entry.harness, &entry.model)
+            && !out.iter().any(|known| known.session_id == entry.session_id)
+        {
             out.push(entry);
         }
     }
     out
+}
+
+/// Zero-allocation count of valid, unique launch cards on `block`
+/// (matching `spawned_sessions(block).len()`).
+pub fn spawned_sessions_count(block: &Block) -> usize {
+    let Some(list) = block
+        .extra
+        .get("monoSpawnedSessions")
+        .and_then(Value::as_array)
+    else {
+        return 0;
+    };
+    let mut seen: Vec<&str> = Vec::with_capacity(list.len());
+    for item in list {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let Some(session_id) = obj.get("sessionId").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(cwd) = obj.get("cwd").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(harness) = obj.get("harness").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(model) = obj.get("model").and_then(Value::as_str) else {
+            continue;
+        };
+        if obj.get("title").and_then(Value::as_str).is_none() {
+            continue;
+        }
+        if is_valid_spawned(session_id, cwd, harness, model) && !seen.contains(&session_id) {
+            seen.push(session_id);
+        }
+    }
+    seen.len()
 }
 
 /// Whether a block holds launch cards (cheap).
@@ -674,6 +715,29 @@ mod tests {
         assert!(record_spawned(&mut blocks, &launched));
         assert!(record_spawned(&mut blocks, &launched));
         assert_eq!(spawned_sessions(&blocks[0]), vec![launched.clone()]);
+        assert_eq!(spawned_sessions_count(&blocks[0]), 1);
         assert_eq!(chat_launches(&blocks), vec![launched]);
+    }
+
+    #[test]
+    fn spawned_sessions_count_matches_deserialized_len() {
+        let mut block = Block::new("u1", "user", "go");
+        block.extra.insert(
+            "monoSpawnedSessions".into(),
+            serde_json::json!([
+                // valid
+                {"sessionId": "s1", "cwd": "/a", "title": "A", "harness": "claude", "model": "claude:opus"},
+                // duplicate
+                {"sessionId": "s1", "cwd": "/a", "title": "A", "harness": "claude", "model": "claude:opus"},
+                // invalid harness
+                {"sessionId": "s2", "cwd": "/a", "title": "B", "harness": "nope", "model": "m"},
+                // missing title
+                {"sessionId": "s3", "cwd": "/a", "harness": "claude", "model": "claude:opus"},
+                // valid second
+                {"sessionId": "s4_ok-2", "cwd": "/b", "title": "B", "harness": "codex", "model": "codex:gpt-5"}
+            ]),
+        );
+        assert_eq!(spawned_sessions(&block).len(), 2);
+        assert_eq!(spawned_sessions_count(&block), 2);
     }
 }

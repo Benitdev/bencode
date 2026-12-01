@@ -9,7 +9,8 @@ use bencode_ui::menus::{DropdownMenu, Menu, MenuItem};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, prelude::*,
+    AnyElement, Context, FontWeight, Hsla, IntoElement, ParentElement, Styled, div, list,
+    prelude::*,
 };
 
 use jiff::tz::TimeZone;
@@ -26,13 +27,13 @@ use crate::schedule::schedule_label;
 use crate::ui::app_callback::{app_callback, app_callback_with};
 use crate::ui::provider_icon::HarnessIcon;
 use crate::ui::scale::px;
-use crate::ui::scrollbar::Scrolled;
+use crate::ui::scrollbar::ScrollBar;
 use crate::ui::spinner::ring;
 use crate::ui::tokens::{Fill, Ink, Status, Text, Tone as _};
 
 impl BenCodeApp {
-    pub(super) fn render_automation_list(&self, cx: &Context<Self>) -> impl IntoElement {
-        let colors = &cx.theme().colors;
+    pub(super) fn render_automation_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let fg_muted = cx.theme().colors.fg_muted;
         let query = self
             .automations
             .filter_input
@@ -40,8 +41,7 @@ impl BenCodeApp {
             .text()
             .trim()
             .to_lowercase();
-        let now = now_ms();
-        let cards: Vec<AnyElement> = self
+        let matched: Vec<usize> = self
             .automations
             .items
             .iter()
@@ -49,15 +49,24 @@ impl BenCodeApp {
             .filter(|(_, auto)| {
                 automation_matches(auto, &self.rail_project_label(&auto.cwd), &query)
             })
-            .map(|(ix, auto)| self.render_automation_card(ix, auto, now, cx))
+            .map(|(ix, _)| ix)
             .collect();
-        let list = if cards.is_empty() {
+        let keys: Vec<String> = matched
+            .iter()
+            .map(|&ix| self.automations.items[ix].id.clone())
+            .collect();
+        if self.automations.list_keys != keys {
+            self.automations.list.reset(keys.len());
+            self.automations.list_keys = keys;
+        }
+        self.automations.list_indices = matched;
+        let list_el = if self.automations.list_indices.is_empty() {
             div()
                 .px_3()
                 .py_8()
                 .text_center()
                 .text_size(Text::Base.px())
-                .text_color(colors.fg_muted)
+                .text_color(fg_muted)
                 .child(if query.is_empty() {
                     "No automations yet"
                 } else {
@@ -65,16 +74,26 @@ impl BenCodeApp {
                 })
                 .into_any_element()
         } else {
-            let cards = div()
-                .id("automation-cards")
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
+            let gutter = crate::ui::scrollbar::gutter(&self.automations.list);
+            div()
+                .relative()
                 .size_full()
-                .p(px(6.0))
-                .overflow_y_scroll()
-                .children(cards);
-            Scrolled::new("automation-cards-scrollbar", cards).into_any_element()
+                .child(
+                    div().size_full().pr(gutter).child(
+                        list(
+                            self.automations.list.clone(),
+                            cx.processor(|this, ix: usize, _, cx| {
+                                this.render_automation_list_row(ix, cx)
+                            }),
+                        )
+                        .size_full(),
+                    ),
+                )
+                .child(ScrollBar::new(
+                    "automation-cards-scrollbar",
+                    &self.automations.list,
+                ))
+                .into_any_element()
         };
         div()
             .flex()
@@ -112,7 +131,27 @@ impl BenCodeApp {
                     .pt(px(6.0))
                     .child(self.render_overview_entry(cx)),
             )
-            .child(div().flex_1().min_h_0().child(list))
+            .child(div().flex_1().min_h_0().child(list_el))
+    }
+
+    fn render_automation_list_row(&self, row_ix: usize, cx: &Context<Self>) -> AnyElement {
+        let Some(&item_ix) = self.automations.list_indices.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let Some(auto) = self.automations.items.get(item_ix) else {
+            return div().into_any_element();
+        };
+        let total = self.automations.list_indices.len();
+        div()
+            .px(px(6.0))
+            .pt(if row_ix == 0 { px(6.0) } else { px(0.0) })
+            .pb(if row_ix + 1 == total {
+                px(6.0)
+            } else {
+                px(2.0)
+            })
+            .child(self.render_automation_card(item_ix, auto, now_ms(), cx))
+            .into_any_element()
     }
 
     /// Pause all: for a day, three, a week, until a date, or Resume all.

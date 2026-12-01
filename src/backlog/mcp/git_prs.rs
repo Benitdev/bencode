@@ -174,7 +174,7 @@ pub(super) fn list_pull_requests(args: &Value) -> Result<String, String> {
 
 pub(super) fn parse_pr_status(value: &Value) -> Result<i64, String> {
     match value {
-        Value::Number(n) if matches!(n.as_i64(), Some(1 | 2 | 3)) => Ok(n.as_i64().unwrap()),
+        Value::Number(n) if matches!(n.as_i64(), Some(1..=3)) => Ok(n.as_i64().unwrap()),
         Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
             "open" | "1" => Ok(1),
             "closed" | "2" => Ok(2),

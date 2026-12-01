@@ -101,7 +101,7 @@ impl MenuTarget {
 pub struct TreeMenu {
     pub target: MenuTarget,
     pub position: Point<Pixels>,
-    pub active: usize,
+    pub active: Option<usize>,
 }
 
 /// One root's folding and selection, kept while another root shows
@@ -346,8 +346,7 @@ impl BenCodeApp {
 
     pub fn render_file_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let cwd = self.sync_tree_root(cx);
-        let colors = cx.theme().colors.clone();
-        let fg = colors.fg;
+        let fg = cx.theme().colors.fg;
         if matches!(cwd.trim(), "" | "~") {
             return div()
                 .px_3()

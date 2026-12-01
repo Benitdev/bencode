@@ -247,15 +247,17 @@ impl BenCodeApp {
         // MonoCode `ModelPicker triggerLabel="Choose another model"`.
         let open = self.composer_menus.models_only == Some(ModelsAnchor::UsageLimit);
         let model = super::composer_chip(
-            "bot-limit-model",
-            HarnessIcon::new(&session.harness)
-                .size(px(16.0))
-                .into_any_element(),
-            px(16.0),
-            "Choose another model".to_string(),
-            None,
-            open,
-            240.0,
+            super::ComposerChip {
+                id: "bot-limit-model",
+                icon: HarnessIcon::new(&session.harness)
+                    .size(px(16.0))
+                    .into_any_element(),
+                icon_size: px(16.0),
+                label: "Choose another model".to_string(),
+                detail: None,
+                open,
+                max_width: 240.0,
+            },
             cx,
         )
         .on_click(

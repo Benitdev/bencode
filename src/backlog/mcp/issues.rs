@@ -133,7 +133,7 @@ pub(super) fn search_issues(args: &Value) -> Result<String, String> {
             wanted,
             "issue type",
             scoped_project.as_ref(),
-            |pid| issue_types(pid),
+            issue_types,
         )?;
         for id in ids {
             query.push(("issueTypeId[]".into(), id.to_string()));

@@ -191,7 +191,7 @@ fn drawn_fallback_text_stays_inside_the_frame() {
             .render_single_frame(svg.as_bytes(), 4.0)
             .expect("draws");
         let pixels = image.as_bytes(0).expect("pixels");
-        pixels.chunks_exact(4).filter(|pixel| pixel[3] > 16).count()
+        pixels.as_chunks::<4>().0.iter().filter(|pixel| pixel[3] > 16).count()
     };
     // The last is in gpui's bundled IBM Plex Sans alone.
     for source in [r"\text{中文}", r"\text{한글}", "\\text{\u{ECE0}}"] {

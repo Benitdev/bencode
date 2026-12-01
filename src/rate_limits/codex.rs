@@ -27,7 +27,7 @@ pub fn fetch(account: Option<&AccountProfile>, now: i64) -> Fetched {
             if !limits.has_windows() && result.is_object() {
                 return Fetched::Unavailable("No Codex usage data".into());
             }
-            Fetched::Limits(limits)
+            Fetched::Limits(Box::new(limits))
         }
         Err(error) => failure(&format!("{error:#}")),
     }

@@ -724,14 +724,14 @@ impl BenCodeApp {
                 .as_ref()
                 .is_some_and(|pending| pending.key == key && pending.field == field)
         };
-        let spinner = |id: &'static str| loading_icon(id, fg.ink(Ink::Muted)).into_any_element();
+        let spinner = || loading_icon(fg.ink(Ink::Muted), cx);
 
         // Assignees (with "Assign to me" icon or saving spinner beside the name).
         let me = options.map(|o| o.me.as_str()).unwrap_or("");
         let assigned_to_me =
             !me.is_empty() && item.assignees.iter().any(|a| a.eq_ignore_ascii_case(me));
         let assignee_accessory = if saving(GithubEditField::Assignees) || options_loading {
-            Some(spinner("github-assignees-loading"))
+            Some(spinner())
         } else if !assigned_to_me && !busy && !me.is_empty() {
             let assign_key = key.clone();
             Some(
@@ -849,7 +849,7 @@ impl BenCodeApp {
         };
         rows.push(property_with(
             "Labels",
-            saving(GithubEditField::Labels).then(|| spinner("github-labels-loading")),
+            saving(GithubEditField::Labels).then(&spinner),
             labels_picker,
             cx,
         ));
@@ -931,7 +931,7 @@ impl BenCodeApp {
             };
             rows.push(property_with(
                 "Reviewers",
-                saving(GithubEditField::Reviewers).then(|| spinner("github-reviewers-loading")),
+                saving(GithubEditField::Reviewers).then(spinner),
                 reviewers_value,
                 cx,
             ));

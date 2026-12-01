@@ -577,15 +577,46 @@ impl BenCodeApp {
                 return;
             }
             match journal {
-                Ok(Some(journal)) => this.remove_detached_worktree(
-                    path,
-                    main,
-                    project,
-                    kept,
-                    journal,
-                    sessions_deleted,
-                    cx,
-                ),
+                Ok(Some(journal)) => {
+                    let deleted_path = path.clone();
+                    let deleted_main = main.clone();
+                    this.execute_detached_worktree_removal(
+                        DetachedWorktreeRemoval {
+                            path,
+                            main,
+                            project,
+                            kept,
+                            journal,
+                            cleanup_label: "worktree journal cleanup (retries on restart)",
+                            warn_prefix: "delete worktree",
+                        },
+                        move |this, outcome, cx| match outcome {
+                            DetachedWorktreeOutcome::Removed => {
+                                this.worktree_deletion = None;
+                                this.worktree_deleted(&deleted_path, &deleted_main, cx);
+                            }
+                            DetachedWorktreeOutcome::Kept {
+                                remove_error,
+                                restore_error,
+                            } => {
+                                let mut message = remove_error;
+                                if let Some(restore) = restore_error {
+                                    message = format!(
+                                        "{message}. Sessions remain detached until recovery on restart: {restore}"
+                                    );
+                                }
+                                if sessions_deleted {
+                                    message = format!(
+                                        "The sessions were deleted, but the worktree was kept. {message}"
+                                    );
+                                }
+                                this.abandon_worktree_deletion(message, cx);
+                                this.sync_prompt_placeholder(cx);
+                            }
+                        },
+                        cx,
+                    );
+                }
                 Ok(None) => this.abandon_worktree_deletion(
                     "Some sessions could not be deleted, so the worktree was kept.".into(),
                     cx,
@@ -594,20 +625,45 @@ impl BenCodeApp {
             }
         });
     }
+}
 
+pub(crate) struct DetachedWorktreeRemoval {
+    pub path: String,
+    pub main: String,
+    pub project: String,
+    pub kept: Vec<String>,
+    pub journal: Vec<SessionBeforeRemoval>,
+    pub cleanup_label: &'static str,
+    pub warn_prefix: &'static str,
+}
+
+pub(crate) enum DetachedWorktreeOutcome {
+    Removed,
+    Kept {
+        remove_error: String,
+        restore_error: Option<String>,
+    },
+}
+
+impl BenCodeApp {
     /// Deletion, last step: the kept threads are detached in the database;
-    /// detaches them here and runs `git worktree remove --force`.
-    #[allow(clippy::too_many_arguments)]
-    fn remove_detached_worktree(
+    /// detaches them here, runs `git worktree remove --force`, and either
+    /// clears the journal or rolls back the detached sessions on failure.
+    pub(crate) fn execute_detached_worktree_removal(
         &mut self,
-        path: String,
-        main: String,
-        project: String,
-        kept: Vec<String>,
-        journal: Vec<SessionBeforeRemoval>,
-        sessions_deleted: bool,
+        req: DetachedWorktreeRemoval,
+        on_done: impl FnOnce(&mut Self, DetachedWorktreeOutcome, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
+        let DetachedWorktreeRemoval {
+            path,
+            main,
+            project,
+            kept,
+            journal,
+            cleanup_label,
+            warn_prefix,
+        } = req;
         let before: Vec<SessionRow> = self
             .sessions
             .iter()
@@ -623,7 +679,7 @@ impl BenCodeApp {
         }
         cx.notify();
         let task = cx.background_executor().spawn({
-            let (project, path) = (project.clone(), path.clone());
+            let path = path.clone();
             async move { remove_worktree(&project, &path, true) }
         });
         cx.spawn(async move |this, cx| {
@@ -633,48 +689,53 @@ impl BenCodeApp {
                     // The threads are already durably detached; a leftover
                     // journal entry is settled on the next launch.
                     let done = path.clone();
-                    this.db_write("worktree journal cleanup (retries on restart)", move |db| {
+                    this.db_write(cleanup_label, move |db| {
                         db.finish_worktree_removal(&done, &[])
                     });
-                    this.worktree_deletion = None;
-                    this.worktree_deleted(&path, &main, cx);
+                    on_done(this, DetachedWorktreeOutcome::Removed, cx);
                 }
                 Err(err) => {
-                    log::warn!("delete worktree {path}: {err:#}");
-                    let mut message = format!("{err:#}");
+                    log::warn!("{warn_prefix} {path}: {err:#}");
+                    let remove_error = format!("{err:#}");
                     let kept_path = path.clone();
                     this.db_then(
                         cx,
                         move |db| db.finish_worktree_removal(&kept_path, &journal),
                         move |this, restored, cx| {
-                            match restored {
+                            let restore_error = match restored {
                                 Ok(()) => {
                                     for before in &before {
-                                        if let Some(s) = this.sessions.iter_mut().find(|s| s.id == before.id) {
+                                        if let Some(s) =
+                                            this.sessions.iter_mut().find(|s| s.id == before.id)
+                                        {
                                             restore_session(s, before);
                                         }
                                         // As above: what the database holds is this again.
                                         this.persist_session(&before.id);
                                     }
+                                    None
                                 }
                                 Err(restore) => {
-                                    log::error!("could not restore the threads of {path}: {restore:#}");
-                                    message = format!(
-                                        "{message}. Sessions remain detached until recovery on restart: {restore:#}"
+                                    log::error!(
+                                        "could not restore the threads of {path}: {restore:#}"
                                     );
+                                    Some(format!("{restore:#}"))
                                 }
-                            }
-                            if sessions_deleted {
-                                message = format!("The sessions were deleted, but the worktree was kept. {message}");
-                            }
-                            this.abandon_worktree_deletion(message, cx);
-                            this.sync_prompt_placeholder(cx);
+                            };
+                            on_done(
+                                this,
+                                DetachedWorktreeOutcome::Kept {
+                                    remove_error,
+                                    restore_error,
+                                },
+                                cx,
+                            );
                         },
                     );
                 }
             });
             if let Err(err) = landed {
-                log::debug!("worktree deletion after app drop: {err:#}");
+                log::debug!("{warn_prefix} after app drop: {err:#}");
             }
         })
         .detach();

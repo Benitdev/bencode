@@ -195,10 +195,7 @@ impl BenCodeApp {
                         .gap_2()
                         .text_size(Text::Base.px())
                         .text_color(fg.ink(Ink::Muted))
-                        .child(super::loading_icon(
-                            "inbox-comments-loading",
-                            fg.ink(Ink::Muted),
-                        ))
+                        .child(super::loading_icon(fg.ink(Ink::Muted), cx))
                         .child("Loading comments"),
                 );
             }
@@ -228,10 +225,7 @@ impl BenCodeApp {
                     ))
                 })
                 .when(loading, |el| {
-                    el.child(super::loading_icon(
-                        "inbox-comments-reloading",
-                        fg.ink(Ink::Faint),
-                    ))
+                    el.child(super::loading_icon(fg.ink(Ink::Faint), cx))
                 }),
         )
     }

@@ -136,6 +136,9 @@ impl BenCodeApp {
             .cloned()
             .collect();
         self.forget_diff_docs(closed, cx);
+        self.blame
+            .histories
+            .retain(|key, _| self.file_pane.get(key).is_some());
         // A file whose tab went (a preview opened over it) goes with it,
         // unless it holds unsaved edits.
         let orphans: Vec<String> = (self.editor.files.iter())

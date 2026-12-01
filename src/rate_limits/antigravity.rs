@@ -90,13 +90,13 @@ pub fn fetch(group: &str, now: i64) -> Fetched {
         Err(error) => return Fetched::Error(error),
     };
     if summary.has_windows() {
-        return Fetched::Limits(summary);
+        return Fetched::Limits(Box::new(summary));
     }
     match post(&token.access_token, "retrieveUserQuota", &request) {
         Ok(body) => {
             let limits = parse_model_quotas(&body, group, now);
             if limits.has_windows() {
-                Fetched::Limits(limits)
+                Fetched::Limits(Box::new(limits))
             } else {
                 Fetched::Error("Antigravity usage response was unexpected".into())
             }

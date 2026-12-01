@@ -350,7 +350,7 @@ impl ProviderRateLimits {
 /// What one read of a provider came back with.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fetched {
-    Limits(ProviderRateLimits),
+    Limits(Box<ProviderRateLimits>),
     /// Not installed, not signed in, or no subscription.
     Unavailable(String),
     Error(String),
@@ -364,7 +364,7 @@ impl Fetched {
         now: i64,
     ) -> ProviderRateLimits {
         match self {
-            Self::Limits(limits) => limits,
+            Self::Limits(limits) => *limits,
             Self::Unavailable(error) => ProviderRateLimits::unavailable(error, now),
             Self::Error(error) => ProviderRateLimits::error(error, previous, now),
         }

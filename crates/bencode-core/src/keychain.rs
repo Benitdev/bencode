@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_OUTPUT: u64 = 256 * 1024;
 
 /// What `security` printed, and whether it succeeded.
 pub struct Output {
@@ -21,10 +22,59 @@ pub fn run(args: &[&str]) -> Result<Output, String> {
     run_with_input(args, None)
 }
 
+fn spawn_reader(
+    pipe: Option<impl Read + Send + 'static>,
+    label: &'static str,
+) -> Option<std::thread::JoinHandle<String>> {
+    let mut pipe = pipe?;
+    Some(std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Err(err) = pipe.by_ref().take(MAX_OUTPUT).read_to_end(&mut buf) {
+            log::debug!("keychain {label}: {err}");
+        }
+        // Drain any remaining bytes so the child never stalls on a full pipe.
+        if let Err(err) = std::io::copy(&mut pipe, &mut std::io::sink()) {
+            log::debug!("keychain {label} drain: {err}");
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    }))
+}
+
+fn finish_reader(handle: Option<std::thread::JoinHandle<String>>, label: &'static str) -> String {
+    let Some(handle) = handle else {
+        return String::new();
+    };
+    match handle.join() {
+        Ok(text) => text,
+        Err(_) => {
+            log::debug!("keychain {label} reader panicked");
+            String::new()
+        }
+    }
+}
+
+fn reap_child(child: &mut std::process::Child) {
+    if let Err(err) = child.kill() {
+        log::debug!("security already exited: {err}");
+    }
+    if let Err(err) = child.wait() {
+        log::debug!("security wait: {err}");
+    }
+}
+
 /// Runs `security` with `input` on its stdin: `security -i` reads its
 /// commands there, so a secret it writes never shows on an argv.
 pub fn run_with_input(args: &[&str], input: Option<&str>) -> Result<Output, String> {
-    let mut child = Command::new("security")
+    run_command_with_input("security", args, input, TIMEOUT)
+}
+
+fn run_command_with_input(
+    program: &str,
+    args: &[&str],
+    input: Option<&str>,
+    timeout: Duration,
+) -> Result<Output, String> {
+    let mut child = Command::new(program)
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -35,44 +85,42 @@ pub fn run_with_input(args: &[&str], input: Option<&str>) -> Result<Output, Stri
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| err.to_string())?;
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
-        // Dropping stdin afterwards ends `security -i`'s command list.
-        stdin
-            .write_all(input.as_bytes())
-            .map_err(|err| format!("could not write to security: {err}"))?;
+    let stdout_reader = spawn_reader(child.stdout.take(), "stdout");
+    let stderr_reader = spawn_reader(child.stderr.take(), "stderr");
+    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take())
+        && let Err(err) = stdin.write_all(input.as_bytes())
+    {
+        drop(stdin);
+        reap_child(&mut child);
+        let _ = finish_reader(stdout_reader, "stdout");
+        let _ = finish_reader(stderr_reader, "stderr");
+        return Err(format!("could not write to security: {err}"));
     }
     let started = Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
-                let (mut stdout, mut stderr) = (String::new(), String::new());
-                if let Some(mut pipe) = child.stdout.take()
-                    && let Err(read) = pipe.read_to_string(&mut stdout)
-                {
-                    log::debug!("security stdout: {read}");
-                }
-                if let Some(mut pipe) = child.stderr.take()
-                    && let Err(read) = pipe.read_to_string(&mut stderr)
-                {
-                    log::debug!("security stderr: {read}");
-                }
+                let stdout = finish_reader(stdout_reader, "stdout");
+                let stderr = finish_reader(stderr_reader, "stderr");
                 return Ok(Output {
                     ok: status.success(),
                     stdout: stdout.trim().to_string(),
                     stderr: stderr.trim().to_string(),
                 });
             }
-            Ok(None) if started.elapsed() > TIMEOUT => {
-                if let Err(err) = child.kill() {
-                    log::debug!("security already exited: {err}");
-                }
-                if let Err(err) = child.wait() {
-                    log::debug!("security wait: {err}");
-                }
+            Ok(None) if started.elapsed() > timeout => {
+                reap_child(&mut child);
+                let _ = finish_reader(stdout_reader, "stdout");
+                let _ = finish_reader(stderr_reader, "stderr");
                 return Err("the Keychain did not answer".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(40)),
-            Err(err) => return Err(err.to_string()),
+            Err(err) => {
+                reap_child(&mut child);
+                let _ = finish_reader(stdout_reader, "stdout");
+                let _ = finish_reader(stderr_reader, "stderr");
+                return Err(err.to_string());
+            }
         }
     }
 }
@@ -120,4 +168,32 @@ pub fn delete_claude_credentials(config_dir: &std::path::Path) -> Result<(), Str
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn large_output_drains_without_deadlock_and_timeouts_reap() {
+        // Output > 64 KiB (larger than macOS pipe buffer) must drain cleanly.
+        let out = run_command_with_input(
+            "sh",
+            &[
+                "-c",
+                "dd if=/dev/zero bs=1024 count=128 2>/dev/null | tr '\\0' 'x'",
+            ],
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(out.ok);
+        assert_eq!(out.stdout.len(), 128 * 1024);
+
+        // Broken stdin pipe when child exits before reading must fail cleanly and reap child.
+        let big_input = "a".repeat(512 * 1024);
+        let err = run_command_with_input("true", &[], Some(&big_input), Duration::from_secs(2));
+        assert!(err.is_err());
+    }
 }

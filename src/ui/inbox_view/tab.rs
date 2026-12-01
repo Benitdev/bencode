@@ -288,7 +288,7 @@ impl BenCodeApp {
                     .gap_2()
                     .text_size(Text::Base.px())
                     .text_color(muted)
-                    .child(loading_icon("work-item-loading", muted))
+                    .child(loading_icon(muted, cx))
                     .child("Loading…")
                     .into_any_element()
             }

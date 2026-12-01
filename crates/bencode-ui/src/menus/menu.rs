@@ -330,7 +330,18 @@ pub(crate) fn hang(
     });
     let (up_menu, up_state, up_close) = (menu.clone(), state.clone(), close.clone());
     let (down_menu, down_state, down_close) = (menu.clone(), state.clone(), close.clone());
-    let root = draw::panel(id, menu, state, 0, &close, head, window, cx)
+    let root = draw::panel(
+        draw::PanelArgs {
+            id,
+            menu,
+            state,
+            depth: 0,
+            close: &close,
+            head,
+        },
+        window,
+        cx,
+    )
         .track_focus(&focus)
         .when(!spaced, |root| {
             root.capture_action(move |_: &Up, window, cx| {
@@ -420,8 +431,19 @@ pub(crate) fn hang(
                     .position(from)
                     .snap_to_window()
                     .child(
-                        draw::panel(id, menu, state, level, &close, None, window, cx)
-                            .mt_neg_1()
+                        draw::panel(
+                            draw::PanelArgs {
+                                id,
+                                menu,
+                                state,
+                                depth: level,
+                                close: &close,
+                                head: None,
+                            },
+                            window,
+                            cx,
+                        )
+                        .mt_neg_1()
                             .with_animation(
                                 (id.clone(), format!("sub-{level}")),
                                 enter.clone(),

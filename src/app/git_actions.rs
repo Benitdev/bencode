@@ -477,7 +477,7 @@ impl BenCodeApp {
         let ids: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| s.work_dir() == cwd && self.transcripts.contains_key(&s.id))
+            .filter(|s| s.work_dir() == cwd && self.tabs.tab_of(&s.id).is_some())
             .filter(|s| {
                 let reviewed = self
                     .checkpoints

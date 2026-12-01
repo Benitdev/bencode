@@ -4,23 +4,24 @@
 use bencode_ui::buttons::{ButtonVariant, IconButton};
 use bencode_ui::primitives::{IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize};
-use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, prelude::*};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, div, list, prelude::*,
+};
 
 use crate::app::notes::{note_matches, note_preview, note_project};
 use crate::app::{BenCodeApp, now_ms};
 use crate::db::Note;
 use crate::ui::relative_time;
 use crate::ui::scale::px;
-use crate::ui::scrollbar::Scrolled;
+use crate::ui::scrollbar::ScrollBar;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
 /// MonoCode shows this many tags on a card, then "+N".
 const CARD_TAGS: usize = 3;
 
 impl BenCodeApp {
-    pub(super) fn render_notes_list(&self, cx: &Context<Self>) -> impl IntoElement {
-        let colors = &cx.theme().colors;
-        let fg = colors.fg;
+    pub(super) fn render_notes_list(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let fg = cx.theme().colors.fg;
         let query = self
             .notes
             .filter_input
@@ -28,15 +29,23 @@ impl BenCodeApp {
             .text()
             .trim()
             .to_lowercase();
-        let now = now_ms();
-        let cards: Vec<AnyElement> = self
+        let matched: Vec<usize> = self
             .notes
             .items
             .iter()
             .enumerate()
             .filter(|(_, note)| note_matches(note, &query))
-            .map(|(ix, note)| self.render_note_card(ix, note, now, cx))
+            .map(|(ix, _)| ix)
             .collect();
+        let keys: Vec<String> = matched
+            .iter()
+            .map(|&ix| self.notes.items[ix].id.clone())
+            .collect();
+        if self.notes.list_keys != keys {
+            self.notes.list.reset(keys.len());
+            self.notes.list_keys = keys;
+        }
+        self.notes.list_indices = matched;
         let quiet = |text: String| {
             div()
                 .px_3()
@@ -46,23 +55,30 @@ impl BenCodeApp {
                 .child(text)
                 .into_any_element()
         };
-        let list = match (&self.notes.load_error, cards.is_empty()) {
+        let list_el = match (&self.notes.load_error, self.notes.list_indices.is_empty()) {
             (Some(error), true) if self.notes.items.is_empty() => quiet(error.clone()),
             (_, true) if !query.is_empty() => quiet("No matching notes".to_string()),
             (_, true) => quiet(
                 "No notes yet. Save a turn from the transcript, or create one here.".to_string(),
             ),
             (_, false) => {
-                let cards = div()
-                    .id("note-cards")
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
+                let gutter = crate::ui::scrollbar::gutter(&self.notes.list);
+                div()
+                    .relative()
                     .size_full()
-                    .p(px(6.0))
-                    .overflow_y_scroll()
-                    .children(cards);
-                Scrolled::new("note-cards-scrollbar", cards).into_any_element()
+                    .child(
+                        div().size_full().pr(gutter).child(
+                            list(
+                                self.notes.list.clone(),
+                                cx.processor(|this, ix: usize, _, cx| {
+                                    this.render_note_list_row(ix, cx)
+                                }),
+                            )
+                            .size_full(),
+                        ),
+                    )
+                    .child(ScrollBar::new("note-cards-scrollbar", &self.notes.list))
+                    .into_any_element()
             }
         };
         div()
@@ -90,7 +106,27 @@ impl BenCodeApp {
                             .on_click(cx.listener(|this, _, _, cx| this.create_new_note(cx))),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(list))
+            .child(div().flex_1().min_h_0().child(list_el))
+    }
+
+    fn render_note_list_row(&self, row_ix: usize, cx: &Context<Self>) -> AnyElement {
+        let Some(&item_ix) = self.notes.list_indices.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let Some(note) = self.notes.items.get(item_ix) else {
+            return div().into_any_element();
+        };
+        let total = self.notes.list_indices.len();
+        div()
+            .px(px(6.0))
+            .pt(if row_ix == 0 { px(6.0) } else { px(0.0) })
+            .pb(if row_ix + 1 == total {
+                px(6.0)
+            } else {
+                px(2.0)
+            })
+            .child(self.render_note_card(item_ix, note, now_ms(), cx))
+            .into_any_element()
     }
 
     /// MonoCode `NoteCard`.

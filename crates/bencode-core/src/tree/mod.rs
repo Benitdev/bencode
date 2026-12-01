@@ -33,13 +33,26 @@ const CHECK_IGNORE_NONE: i32 = 1;
 /// MonoCode gives up looking for a free "copy N" name after this many.
 const MAX_COPY_ATTEMPTS: u32 = 1000;
 
-/// Refuses the root itself and any `..`: every change below names an
-/// entry inside the project.
+/// Refuses the root itself, leading slashes, absolute paths and any `..`:
+/// every change below names an entry inside the project.
 fn entry_rel(rel: &str) -> Result<&str, String> {
-    if rel.is_empty() || rel.split('/').any(|p| p == ".." || p == ".") {
+    if rel.is_empty()
+        || rel.starts_with('/')
+        || Path::new(rel).is_absolute()
+        || rel.split(['/', '\\']).any(|p| p == ".." || p == ".")
+    {
         return Err(format!("{rel:?} is not an entry inside the project."));
     }
     Ok(rel)
+}
+
+/// Validates a folder path relative to the project root (allowing `""` for root).
+fn dir_rel(rel: &str) -> Result<&str, String> {
+    if rel.is_empty() {
+        Ok(rel)
+    } else {
+        entry_rel(rel)
+    }
 }
 
 /// The deepest existing folder of `path`, resolved through symlinks, must
@@ -53,7 +66,10 @@ fn ensure_inside(root: &Path, path: &Path) -> Result<(), String> {
             break;
         }
     }
-    let resolved = std::fs::canonicalize(&probe).unwrap_or(probe);
+    // Fail closed if `probe` cannot be canonicalized (e.g. a dangling symlink).
+    let Ok(resolved) = std::fs::canonicalize(&probe) else {
+        return Err("A file or folder must stay inside the project.".into());
+    };
     if resolved.starts_with(&canonical_root) {
         Ok(())
     } else {
@@ -73,7 +89,9 @@ fn abs(root: &Path, rel: &str) -> PathBuf {
 /// hidden, `.git` and git-ignored names marked. A folder that cannot be read
 /// is an error the tree shows under it.
 pub fn list_dir(root: &Path, rel_dir: &str) -> Result<Vec<FsEntry>, String> {
+    let rel_dir = dir_rel(rel_dir)?;
     let dir = abs(root, rel_dir);
+    ensure_inside(root, &dir)?;
     let reader = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut out = Vec::new();
     for entry in reader.flatten() {
@@ -243,6 +261,7 @@ fn resolve_under(root: &Path, parent: &str, name: &str) -> Result<String, String
 /// MonoCode `create_path`: a file or folder (nested folders made on the
 /// way). Returns the new entry's relative path.
 pub fn create(root: &Path, parent: &str, name: &str, is_dir: bool) -> Result<String, String> {
+    let parent = dir_rel(parent)?;
     let rel = resolve_under(root, parent, name)?;
     let dest = abs(root, &rel);
     let label = segments(name).pop().unwrap_or_default();
@@ -400,10 +419,12 @@ fn dir_contains(dir: &Path, inner: &Path) -> bool {
 /// MonoCode `copy_path_sync`: copies `from` (absolute, so Finder files
 /// work too) into `dest_parent` under a free name. Returns the copy.
 pub fn copy_into(root: &Path, from: &Path, dest_parent: &str) -> Result<String, String> {
+    let dest_parent = dir_rel(dest_parent)?;
     if from.symlink_metadata().is_err() {
         return Err(format!("{}: No such file or directory", from.display()));
     }
     let dest_dir = abs(root, dest_parent);
+    ensure_inside(root, &dest_dir)?;
     if !dest_dir.is_dir() {
         return Err(format!("{} is not a folder", dest_dir.display()));
     }
@@ -413,7 +434,6 @@ pub fn copy_into(root: &Path, from: &Path, dest_parent: &str) -> Result<String, 
     let label = from
         .file_name()
         .map_or_else(|| "copy".to_string(), |n| n.to_string_lossy().into_owned());
-    ensure_inside(root, &dest_dir)?;
     let name = unique_name_in(&dest_dir, &label);
     let dest = dest_dir.join(&name);
     if let Err(err) = copy_recursive(from, &dest) {
@@ -440,11 +460,14 @@ pub fn copy_into(root: &Path, from: &Path, dest_parent: &str) -> Result<String, 
 /// name. Returns where it went.
 pub fn move_into(root: &Path, rel: &str, dest_parent: &str) -> Result<String, String> {
     let rel = entry_rel(rel)?;
+    let dest_parent = dir_rel(dest_parent)?;
     let from = abs(root, rel);
+    ensure_inside(root, from.parent().unwrap_or(root))?;
     if from.symlink_metadata().is_err() {
         return Err(format!("{}: No such file or directory", from.display()));
     }
     let dest_dir = abs(root, dest_parent);
+    ensure_inside(root, &dest_dir)?;
     if !dest_dir.is_dir() {
         return Err(format!("{} is not a folder", dest_dir.display()));
     }
@@ -459,7 +482,6 @@ pub fn move_into(root: &Path, rel: &str, dest_parent: &str) -> Result<String, St
     if dest_rel == rel {
         return Ok(rel.to_string());
     }
-    ensure_inside(root, &dest_dir)?;
     if dest.symlink_metadata().is_ok() {
         return Err(already_exists(&name));
     }
@@ -602,6 +624,41 @@ mod tests {
         delete(&root, "link").unwrap();
         assert!(root.join("link").symlink_metadata().is_err());
         assert!(secret.is_file());
+
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_containment_blocks_leading_slashes_move_symlinks_and_dangling_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = temp_dir("containment-root");
+        let outside = temp_dir("containment-outside");
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "keep").unwrap();
+        let outside_str = outside.to_str().unwrap();
+        let secret_str = secret.to_str().unwrap();
+
+        // Leading slashes / absolute paths must never escape `root`.
+        assert!(list_dir(&root, outside_str).is_err());
+        assert!(list_dir(&root, "/").is_err());
+        assert!(create(&root, outside_str, "x.txt", false).is_err());
+        assert!(copy_into(&root, &secret, outside_str).is_err());
+        assert!(move_into(&root, secret_str, "").is_err());
+        assert!(move_into(&root, "secret.txt", outside_str).is_err());
+
+        // `move_into` must refuse to follow a symlinked folder out of `root`.
+        symlink(&outside, root.join("out-link")).unwrap();
+        assert!(list_dir(&root, "out-link").is_err());
+        assert!(move_into(&root, "out-link/secret.txt", "").is_err());
+        assert!(secret.is_file());
+
+        // A dangling symlink pointing outside `root` must fail closed.
+        symlink(outside.join("missing-dir"), root.join("dangling")).unwrap();
+        assert!(create(&root, "dangling", "new.txt", false).is_err());
+        assert!(list_dir(&root, "dangling").is_err());
 
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();

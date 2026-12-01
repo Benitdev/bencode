@@ -142,6 +142,15 @@ fn copy_button(
     copied: bool,
     cx: &Context<BenCodeApp>,
 ) -> impl IntoElement {
+    copy_action_button(id, copied, cx, move |_| Some(text.clone()))
+}
+
+fn copy_action_button(
+    id: String,
+    copied: bool,
+    cx: &Context<BenCodeApp>,
+    read_text: impl Fn(&BenCodeApp) -> Option<String> + 'static,
+) -> impl IntoElement {
     let colors = &cx.theme().colors;
     let hover_bg = muted(colors.fg, 0.08);
     let key = id.clone();
@@ -157,7 +166,10 @@ fn copy_button(
         .hover(move |s| s.bg(hover_bg))
         .tooltip(Tooltip::text(if copied { "Copied" } else { "Copy" }))
         .on_click(cx.listener(move |this, _, _, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
+            let Some(text) = read_text(this) else {
+                return;
+            };
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
             this.play_cue(crate::sounds::Cue::Copy);
             this.transcript_ui.copied.insert(key.clone());
             let key = key.clone();
@@ -661,11 +673,14 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> AnyElement {
         let blocks = &session.blocks;
-        let copy = turns::turn_copy_text(blocks, turn.range.clone());
+        let has_copy = turns::has_turn_copy_text(blocks, turn.range.clone());
         let finished = turn.finished_at(blocks).and_then(clock_time);
         let id = turn.id(blocks).to_string();
         let colors = &cx.theme().colors;
-        let note_text = copy.clone();
+        let copy_session = session.id.clone();
+        let copy_range = turn.range.clone();
+        let note_session = session.id.clone();
+        let note_range = turn.range.clone();
         div()
             .flex()
             .w_full()
@@ -684,7 +699,7 @@ impl BenCodeApp {
                     .items_center()
                     .gap_1()
                     .map(|el| {
-                        if copy.is_empty() {
+                        if !has_copy {
                             el.child(
                                 Icon::new(IconName::Check)
                                     .size(IconSize::Xs)
@@ -693,14 +708,30 @@ impl BenCodeApp {
                         } else {
                             let key = format!("turn-copy-{id}");
                             let copied = self.transcript_ui.copied.contains(&key);
-                            el.child(copy_button(key, copy, copied, cx))
-                                .child(action_button(
-                                    format!("turn-note-{id}"),
-                                    IconName::FilePlus,
-                                    "Save as note",
-                                    cx,
-                                    move |this, cx| this.save_turn_to_note(&note_text, cx),
-                                ))
+                            el.child(copy_action_button(key, copied, cx, move |this| {
+                                this.sessions
+                                    .iter()
+                                    .find(|s| s.id == copy_session)
+                                    .map(|s| turns::turn_copy_text(&s.blocks, copy_range.clone()))
+                            }))
+                            .child(action_button(
+                                format!("turn-note-{id}"),
+                                IconName::FilePlus,
+                                "Save as note",
+                                cx,
+                                move |this, cx| {
+                                    if let Some(note_text) = this
+                                        .sessions
+                                        .iter()
+                                        .find(|s| s.id == note_session)
+                                        .map(|s| {
+                                            turns::turn_copy_text(&s.blocks, note_range.clone())
+                                        })
+                                    {
+                                        this.save_turn_to_note(&note_text, cx);
+                                    }
+                                },
+                            ))
                         }
                     })
                     // A Bot's turn keeps copy, save as note and the time

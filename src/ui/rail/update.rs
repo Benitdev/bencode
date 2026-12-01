@@ -16,7 +16,6 @@ use gpui::{
 
 use crate::app::BenCodeApp;
 use crate::app::updater::Phase;
-use crate::ui::git_changes_panel::spinning_icon;
 use crate::ui::icons::ExtraIcon;
 use crate::ui::scale::px;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
@@ -169,11 +168,11 @@ impl BenCodeApp {
             _ => format!("Update to {}", state.available_version().unwrap_or("?")).into(),
         };
         let icon = if busy {
-            spinning_icon(
-                "update-busy".into(),
+            crate::ui::spinner::spinning_icon(
                 IconName::LoaderCircle,
                 IconSize::Sm,
                 fg.ink(Ink::Body),
+                cx,
             )
         } else {
             ExtraIcon::CircleArrowDown

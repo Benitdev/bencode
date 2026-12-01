@@ -27,6 +27,8 @@ const AUTO_FETCH_INTERVAL: Duration = Duration::from_secs(180);
 const AUTO_FETCH_TICK: Duration = Duration::from_secs(30);
 /// Focusing the window fetches when the last fetch is older than this.
 const FOCUS_FETCH_AGE: Duration = Duration::from_secs(60);
+/// Maximum number of per-directory snapshots kept warm in memory.
+const MAX_SNAPSHOTS: usize = 16;
 
 #[derive(Default)]
 pub struct WorkspaceCache {
@@ -48,6 +50,8 @@ pub struct WorkspaceCache {
     /// Each directory's last snapshot, shown at once when the workspace
     /// returns to it while a fresh one loads (MonoCode `indexByCwd`).
     snapshots: HashMap<String, Snapshot>,
+    /// Insertion/access order for bounding `snapshots`.
+    snapshot_order: std::collections::VecDeque<String>,
     /// A background `git fetch` is running.
     fetching: bool,
     /// When each directory's remote refs were last fetched.
@@ -62,6 +66,25 @@ pub struct WorkspaceCache {
 }
 
 impl WorkspaceCache {
+    fn record_snapshot(&mut self, cwd: String, snapshot: Snapshot) {
+        self.snapshot_order.retain(|k| k != &cwd);
+        self.snapshot_order.push_back(cwd.clone());
+        self.snapshots.insert(cwd, snapshot);
+        while self.snapshots.len() > MAX_SNAPSHOTS {
+            let Some(oldest) = self.snapshot_order.pop_front() else {
+                break;
+            };
+            if oldest == self.cwd {
+                self.snapshot_order.push_back(oldest);
+                if self.snapshot_order.len() <= 1 {
+                    break;
+                }
+                continue;
+            }
+            self.snapshots.remove(&oldest);
+        }
+    }
+
     /// The checkout `cwd` is in, which git actions, their busy state and
     /// the commit draft are kept by: two folders of one repository share
     /// it, a worktree has its own. Before `cwd`'s snapshot knows it, the
@@ -206,7 +229,7 @@ fn load_snapshot(cwd: &str, reuse: Option<(RefsState, u64)>) -> Snapshot {
         let sync = scope.spawn({
             let base = base.clone();
             move || {
-                if std::path::Path::new(cwd).exists() {
+                if can_read_sync_info(cwd) {
                     git::sync::sync_info_from(cwd, &base)
                 } else {
                     Default::default()
@@ -315,7 +338,7 @@ impl BenCodeApp {
                 }
                 app.workspace_mut(cx, |cache| {
                     cache.loaded_generation = generation;
-                    cache.snapshots.insert(cwd.clone(), snapshot.clone());
+                    cache.record_snapshot(cwd.clone(), snapshot.clone());
                 });
                 app.apply_snapshot(cwd.clone(), snapshot, refs_reloaded, cx);
                 app.follow_agent_checkout(&cwd, cx);
@@ -440,7 +463,7 @@ impl BenCodeApp {
                         idle_ticks = 0;
                     } else {
                         idle_ticks += 1;
-                        if idle_ticks % GIT_POLL_INACTIVE_EVERY != 0 {
+                        if !idle_ticks.is_multiple_of(GIT_POLL_INACTIVE_EVERY) {
                             return None;
                         }
                     }
@@ -730,6 +753,10 @@ impl BranchTarget {
     }
 }
 
+fn can_read_sync_info(cwd: &str) -> bool {
+    !crate::remote::missing_here(cwd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,5 +816,11 @@ mod tests {
             scope_for(Some(fingerprint(1, 1, 1)), fingerprint(1, 1, 1)),
             None
         );
+    }
+
+    #[test]
+    fn remote_paths_attempt_sync_info_read() {
+        assert!(can_read_sync_info("remote://box/repo"));
+        assert!(!can_read_sync_info("/definitely-missing-bencode-path"));
     }
 }

@@ -21,7 +21,9 @@ use crate::app_cli::server::AppCall;
 use crate::db::{Block, SessionRow};
 
 pub use completion::BotSessionsState;
-pub use launches::{LaunchedState, SpawnedSession, chat_launches, spawned_sessions};
+pub use launches::{
+    LaunchedState, SpawnedSession, chat_launches, spawned_sessions, spawned_sessions_count,
+};
 
 /// MonoCode `sessionConversationPage`: prose only, newest page first, with
 /// a cursor for older exchanges.

@@ -97,20 +97,30 @@ pub enum TokenPicker {
     Mention,
 }
 
+pub(super) struct ComposerChip {
+    pub id: &'static str,
+    pub icon: gpui::AnyElement,
+    pub icon_size: Pixels,
+    pub label: String,
+    pub detail: Option<String>,
+    pub open: bool,
+    pub max_width: f32,
+}
+
 /// Model and access triggers share the toolbar's quiet resting state.
 /// Icon, label, detail and chevron sit on the label's baseline
 /// (`ui::baseline`), not each centred on its own, which left them a pixel
 /// apart at some interface scales.
-fn composer_chip(
-    id: &'static str,
-    icon: gpui::AnyElement,
-    icon_size: Pixels,
-    label: String,
-    detail: Option<String>,
-    open: bool,
-    max_width: f32,
-    cx: &Context<BenCodeApp>,
-) -> gpui::Stateful<gpui::Div> {
+fn composer_chip(chip: ComposerChip, cx: &Context<BenCodeApp>) -> gpui::Stateful<gpui::Div> {
+    let ComposerChip {
+        id,
+        icon,
+        icon_size,
+        label,
+        detail,
+        open,
+        max_width,
+    } = chip;
     let colors = &cx.theme().colors;
     let (fg, hover, selected) = (
         colors.fg,
@@ -904,19 +914,21 @@ impl BenCodeApp {
         let account = catalog::harness_of(key).map(|h| self.catalog_account_id(h));
         let model_tip = model_chip_tooltip(key, account.as_deref(), values);
         let model = composer_chip(
-            "composer-model-chip",
-            HarnessIcon::new(&harness).size(px(16.0)).into_any_element(),
-            px(16.0),
-            catalog::label_for(key),
-            catalog::effort_setting_for(key, account.as_deref()).map(|effort| {
-                effort
-                    .value_label(session.map_or(Some(&self.last_model_settings), |s| {
-                        s.model_settings.as_ref()
-                    }))
-                    .to_string()
-            }),
-            self.popover_open(ComposerPopover::Model) || self.composer_menus.recent_open,
-            260.0,
+            ComposerChip {
+                id: "composer-model-chip",
+                icon: HarnessIcon::new(&harness).size(px(16.0)).into_any_element(),
+                icon_size: px(16.0),
+                label: catalog::label_for(key),
+                detail: catalog::effort_setting_for(key, account.as_deref()).map(|effort| {
+                    effort
+                        .value_label(session.map_or(Some(&self.last_model_settings), |s| {
+                            s.model_settings.as_ref()
+                        }))
+                        .to_string()
+                }),
+                open: self.popover_open(ComposerPopover::Model) || self.composer_menus.recent_open,
+                max_width: 260.0,
+            },
             cx,
         )
         .tooltip(Tooltip::text(model_tip))
@@ -963,16 +975,18 @@ impl BenCodeApp {
                 .map_or("", |(_, _, hint, _)| *hint)
         );
         let access = composer_chip(
-            "composer-permission-chip",
-            Icon::new(perm_icon)
-                .size(IconSize::Xs)
-                .color(perm_color)
-                .into_any_element(),
-            px(12.0),
-            perm_label.to_string(),
-            None,
-            self.popover_open(ComposerPopover::Access),
-            208.0,
+            ComposerChip {
+                id: "composer-permission-chip",
+                icon: Icon::new(perm_icon)
+                    .size(IconSize::Xs)
+                    .color(perm_color)
+                    .into_any_element(),
+                icon_size: px(12.0),
+                label: perm_label.to_string(),
+                detail: None,
+                open: self.popover_open(ComposerPopover::Access),
+                max_width: 208.0,
+            },
             cx,
         )
         .tooltip(Tooltip::text(access_tip))
@@ -1570,16 +1584,18 @@ impl BenCodeApp {
             cx.theme().colors.fg
         };
         let chip = composer_chip(
-            "automation-access",
-            Icon::new(icon)
-                .size(IconSize::Xs)
-                .color(color)
-                .into_any_element(),
-            px(12.0),
-            label.to_string(),
-            None,
-            open,
-            208.0,
+            ComposerChip {
+                id: "automation-access",
+                icon: Icon::new(icon)
+                    .size(IconSize::Xs)
+                    .color(color)
+                    .into_any_element(),
+                icon_size: px(12.0),
+                label: label.to_string(),
+                detail: None,
+                open,
+                max_width: 208.0,
+            },
             cx,
         )
         .on_click(cx.listener(|this, _, _, cx| {

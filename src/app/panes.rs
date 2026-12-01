@@ -200,6 +200,7 @@ impl BenCodeApp {
             TabClosePlan::Close { next_active } => {
                 if self.tabs.close_tab(tab_id) {
                     self.tabs.activate(&next_active);
+                    self.prune_transcripts();
                     self.sync_selection(cx);
                 }
             }
@@ -219,6 +220,7 @@ impl BenCodeApp {
         if tab.layout != leaf(&tab.focused) {
             let focused = tab.focused.clone();
             if self.tabs.close_pane(&focused) {
+                self.prune_transcripts();
                 self.sync_selection(cx);
             }
             return;
@@ -243,8 +245,28 @@ impl BenCodeApp {
         }
         self.persist_session(&fresh);
         if self.tabs.replace_pane(&old.id, &fresh) {
+            self.prune_transcripts();
             self.sync_selection(cx);
         }
+    }
+
+    /// Drops cached transcript list state for sessions no longer in any open
+    /// tab, running turn, or open Bot view.
+    pub(crate) fn prune_transcripts(&mut self) {
+        let open_bot_session = self
+            .bots
+            .view
+            .as_deref()
+            .and_then(|id| self.bot(id))
+            .and_then(|bot| bot.session_id.as_deref())
+            .map(str::to_string);
+        let tabs = &self.tabs;
+        let runs = &self.runs;
+        self.transcripts.retain(|id, _| {
+            tabs.tab_of(id).is_some()
+                || runs.contains_key(id)
+                || open_bot_session.as_deref() == Some(id.as_str())
+        });
     }
 
     /// Tabs shown in the title bar: the current project's, in the focused
@@ -323,6 +345,7 @@ impl BenCodeApp {
             return;
         }
         if self.tabs.close_pane(pane_id) {
+            self.prune_transcripts();
             self.sync_selection(cx);
         }
     }

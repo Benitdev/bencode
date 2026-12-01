@@ -606,6 +606,13 @@ pub fn working_duration(elapsed_ms: Option<i64>, model: Option<&str>, done: bool
     }
 }
 
+/// Zero-allocation check matching `!turn_copy_text(blocks, range).is_empty()`.
+pub fn has_turn_copy_text(blocks: &[Arc<Block>], range: Range<usize>) -> bool {
+    blocks[range]
+        .iter()
+        .any(|b| b.role == "assistant" && !text(b).trim().is_empty())
+}
+
 /// MonoCode `turnCopyText`: the prose a turn produced, paragraphs apart.
 pub fn turn_copy_text(blocks: &[Arc<Block>], range: Range<usize>) -> String {
     blocks[range]
@@ -894,11 +901,7 @@ impl LayoutKey {
                     }
                 } else if block.role == "user" {
                     block.started_at.hash(&mut hasher);
-                    crate::app_cli::artifacts::has_cards(block).hash(&mut hasher);
-                    crate::app_cli::cards::has_choices(block).hash(&mut hasher);
-                    crate::app::bot_sessions::spawned_sessions(block)
-                        .len()
-                        .hash(&mut hasher);
+                    crate::app::bot_sessions::spawned_sessions_count(block).hash(&mut hasher);
                     (block.extra.get("draft").and_then(Value::as_bool) == Some(true))
                         .hash(&mut hasher);
                 }

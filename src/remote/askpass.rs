@@ -87,8 +87,18 @@ impl Askpass {
         handler: impl Fn(String, bool) -> Option<String> + Send + 'static,
     ) -> Result<Self, String> {
         let secret = random_hex(32).map_err(|err| err.to_string())?;
-        let socket = std::env::temp_dir().join(format!("bencode-askpass-{}.sock", &secret[..12]));
+        let sock_id = random_hex(6).map_err(|err| err.to_string())?;
+        let socket = crate::storage::runtime_dir().join(format!("ask-{sock_id}.sock"));
         let listener = UnixListener::bind(&socket).map_err(|err| err.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            if let Err(err) =
+                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+            {
+                log::warn!("askpass: could not restrict {}: {err}", socket.display());
+            }
+        }
         listener
             .set_nonblocking(true)
             .map_err(|err| err.to_string())?;
@@ -104,7 +114,7 @@ impl Askpass {
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
                         let question = read_line(&mut stream)
                             .and_then(|line| serde_json::from_str::<Question>(&line).ok())
-                            .filter(|q| q.secret == expected);
+                            .filter(|q| crate::mcp::bridge::token_matches(&expected, &q.secret));
                         if let Some(question) = question {
                             let answer = handler(question.prompt, question.confirm);
                             let line =
@@ -176,6 +186,18 @@ mod tests {
             Some("test secret".into())
         })
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&bridge.socket)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let sock_name = bridge.socket.file_name().unwrap().to_str().unwrap();
+        assert!(!sock_name.contains(&bridge.secret[..12]));
         let ask = |secret: &str| {
             let mut stream = UnixStream::connect(&bridge.socket).unwrap();
             let question = Question {

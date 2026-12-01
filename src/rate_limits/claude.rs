@@ -54,7 +54,7 @@ pub fn fetch(account: Option<&AccountProfile>, now: i64) -> Fetched {
     match response {
         Ok(response) if (200..300).contains(&response.status) => {
             match parse_claude_oauth_usage(&response.body, now) {
-                Ok(limits) => Fetched::Limits(limits),
+                Ok(limits) => Fetched::Limits(Box::new(limits)),
                 Err(error) => Fetched::Error(error),
             }
         }

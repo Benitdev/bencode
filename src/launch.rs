@@ -24,6 +24,7 @@ pub struct LaunchData {
     pub sessions: Vec<SessionRow>,
     pub notes: Vec<Note>,
     pub automations: Vec<AutomationRow>,
+    pub harnesses: Vec<crate::harness::HarnessInfo>,
 }
 
 /// The read under way.
@@ -105,6 +106,8 @@ fn read() -> LaunchData {
         Vec::new()
     });
     crate::startup_trace::mark("notes and automations loaded");
+    let harnesses = crate::harness::HarnessResolver::discover();
+    crate::startup_trace::mark("harnesses discovered");
     LaunchData {
         settings,
         import_error,
@@ -112,5 +115,6 @@ fn read() -> LaunchData {
         sessions,
         notes,
         automations,
+        harnesses,
     }
 }

@@ -783,7 +783,6 @@ impl BenCodeApp {
             if this.search.open {
                 this.close_search_modal(cx);
             } else if this.close_settings_layer(cx) {
-                return;
             } else if this.surface.is_some() {
                 this.close_surface(cx);
             } else if !this.close_lightbox(cx)

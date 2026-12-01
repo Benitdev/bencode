@@ -75,7 +75,7 @@ impl BenCodeApp {
                                     );
                                     if width != this.bots.overview.width {
                                         this.bots.overview.width = width;
-                                        cx.notify();
+                                        this.redraw_regions(&[crate::ui::region::Region::Bot], cx);
                                     }
                                 }
                             },

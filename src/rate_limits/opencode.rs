@@ -28,7 +28,7 @@ pub fn fetch(now: i64) -> Fetched {
             };
             let limits = parse_opencode_go_usage(&body, now);
             if limits.has_windows() {
-                Fetched::Limits(limits)
+                Fetched::Limits(Box::new(limits))
             } else {
                 // A 200 with no usable windows is malformed: report an error
                 // instead of sticking in "unavailable" forever.

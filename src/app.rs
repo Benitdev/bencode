@@ -109,7 +109,7 @@ pub use surfaces::Surface;
 pub use workspace_sync::WorkspaceCache;
 
 use crate::db::{AppDb, SessionRow};
-use crate::harness::{HarnessInfo, HarnessResolver, catalog};
+use crate::harness::{HarnessInfo, catalog};
 use crate::startup_trace::mark as trace;
 use crate::ui::region::Region;
 use crate::ui::settings_modal::SettingsTab;
@@ -604,6 +604,7 @@ impl BenCodeApp {
             mut sessions,
             notes: saved_notes,
             automations: saved_automations,
+            harnesses,
             ..
         } = launch;
         let repaired_sessions: Vec<String> = sessions
@@ -1403,7 +1404,6 @@ impl BenCodeApp {
             projects::home_dir().as_deref(),
         );
 
-        let harnesses = HarnessResolver::discover();
         let selected_model = catalog::default_model(&harnesses).key;
 
         // No note is open yet: its fields are filled when Notes first shows,

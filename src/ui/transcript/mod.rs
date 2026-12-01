@@ -302,6 +302,20 @@ impl TranscriptView {
 }
 
 /// The turn a row belongs to; the trailer and spacer follow the last one.
+/// Start index of the last turn's rows (`last`), scanning backwards past
+/// trailing `Row::Trailer` / `Row::Spacer` entries.
+fn last_turn_start(rows: &[Row], last: usize) -> Option<usize> {
+    let mut i = rows.len();
+    while i > 0 && row_turn(&rows[i - 1]).is_none() {
+        i -= 1;
+    }
+    let end = i;
+    while i > 0 && row_turn(&rows[i - 1]) == Some(last) {
+        i -= 1;
+    }
+    (i < end).then_some(i)
+}
+
 pub(super) fn row_turn(row: &Row) -> Option<usize> {
     match row {
         Row::Day { turn }
@@ -548,15 +562,18 @@ impl BenCodeApp {
         let view = self.transcripts.entry(session_id.to_string()).or_default();
         let fresh = view.session_id.as_deref() != Some(session_id);
         let relayout = fresh || key.is_none() || view.layout_key != key;
-        // The row being read, before the rows change. Only a reader who
-        // scrolled away: a following list and a held prompt place themselves.
-        let top = view.list.logical_scroll_top();
-        let reader = (!fresh && !view.hold && !view.list.is_following_tail())
-            .then(|| view.rows.get(top.item_ix))
-            .flatten()
-            .and_then(|row| turns::row_source(row, &view.turns));
-        let (turns, mut rows) = if relayout {
-            match session {
+        let reshaped = relayout || view.review_stamp != review_stamp || view.reflow != reflow;
+        view.reflow = reflow;
+        view.layout_key = key;
+        let (sent, turns_len) = if relayout {
+            // The row being read, before the rows change. Only a reader who
+            // scrolled away: a following list and a held prompt place themselves.
+            let top = view.list.logical_scroll_top();
+            let reader = (!fresh && !view.hold && !view.list.is_following_tail())
+                .then(|| view.rows.get(top.item_ix))
+                .flatten()
+                .and_then(|row| turns::row_source(row, &view.turns));
+            let (turns, mut rows) = match session {
                 Some(s) => {
                     let mut turns = turns::layout_turns(&s.blocks, running, bot);
                     if unfolded {
@@ -566,67 +583,92 @@ impl BenCodeApp {
                     (turns, rows)
                 }
                 None => (Vec::new(), Vec::new()),
+            };
+            let prompt = session.and_then(|s| Some(s.blocks[turns.last()?.user?].id.as_str()));
+            // MonoCode stretches the last turn after a send, and on opening a
+            // thread whose agent is at work.
+            let sent = !fresh && prompt.is_some() && view.prompt.as_deref() != prompt;
+            if view.prompt.as_deref() != prompt {
+                view.prompt = prompt.map(str::to_string);
             }
-        } else {
-            // Same shape: last frame's layout, without the spacer it may end with.
-            let mut rows = view.rows.clone();
-            if rows.last() == Some(&Row::Spacer) {
-                rows.pop();
+            view.anchored |= sent || (fresh && running);
+            let last = turns.len().saturating_sub(1);
+            view.anchor_rows = last_turn_start(&rows, last)
+                .filter(|_| view.anchored && prompt.is_some())
+                .map(|start| start..rows.len());
+            if view.anchor_rows.is_some() {
+                rows.push(Row::Spacer);
             }
-            (std::mem::take(&mut view.turns), rows)
-        };
-        view.layout_key = key;
-        let prompt = session.and_then(|s| Some(s.blocks[turns.last()?.user?].id.as_str()));
-        // MonoCode stretches the last turn after a send, and on opening a
-        // thread whose agent is at work.
-        let sent = !fresh && prompt.is_some() && view.prompt.as_deref() != prompt;
-        if view.prompt.as_deref() != prompt {
-            view.prompt = prompt.map(str::to_string);
-        }
-        view.anchored |= sent || (fresh && running);
-        let last = turns.len().saturating_sub(1);
-        view.anchor_rows = rows
-            .iter()
-            .position(|row| row_turn(row) == Some(last))
-            .filter(|_| view.anchored && prompt.is_some())
-            .map(|start| start..rows.len());
-        if view.anchor_rows.is_some() {
-            rows.push(Row::Spacer);
-        }
-        let count = rows.len();
-        // What may make a row of the stretched turn shorter this frame.
-        let reshaped = relayout || view.review_stamp != review_stamp || view.reflow != reflow;
-        view.reflow = reflow;
-        if fresh {
-            view.list.reset(count);
-            view.list.set_follow_mode(FollowMode::Tail);
-            view.list.scroll_to_end();
-            view.session_id = Some(session_id.to_string());
-        } else {
-            let old = view.rows.len();
-            let same = view
-                .rows
-                .iter()
-                .zip(&rows)
-                .take_while(|(a, b)| a == b)
-                .count();
-            if same < old || count != old {
-                view.list.splice(same..old, count - same);
-                // A splice over the reader's row drops them at its start.
-                if let Some(source) = reader.filter(|_| (same..old).contains(&top.item_ix))
-                    && let Some((item_ix, kept)) = turns::reader_row(&source, &rows, &turns)
-                {
-                    view.list.scroll_to(ListOffset {
-                        item_ix,
-                        offset_in_item: if kept { top.offset_in_item } else { px(0.0) },
-                    });
+            let count = rows.len();
+            if fresh {
+                view.list.reset(count);
+                view.list.set_follow_mode(FollowMode::Tail);
+                view.list.scroll_to_end();
+                view.session_id = Some(session_id.to_string());
+            } else {
+                let old = view.rows.len();
+                let same = view
+                    .rows
+                    .iter()
+                    .zip(&rows)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                if same < old || count != old {
+                    view.list.splice(same..old, count - same);
+                    // A splice over the reader's row drops them at its start.
+                    if let Some(source) = reader.filter(|_| (same..old).contains(&top.item_ix))
+                        && let Some((item_ix, kept)) = turns::reader_row(&source, &rows, &turns)
+                    {
+                        view.list.scroll_to(ListOffset {
+                            item_ix,
+                            offset_in_item: if kept { top.offset_in_item } else { px(0.0) },
+                        });
+                    }
                 }
             }
+            let len = turns.len();
+            // The spacer is sized from these rows, so they go in first.
+            view.turns = turns;
+            view.rows = rows;
+            (sent, len)
+        } else {
+            // Same shape: update spacer in place without cloning `view.rows` or diffing.
+            let had_spacer = view.rows.last() == Some(&Row::Spacer);
+            if had_spacer {
+                view.rows.pop();
+            }
+            let prompt = session.and_then(|s| Some(s.blocks[view.turns.last()?.user?].id.as_str()));
+            let sent = prompt.is_some() && view.prompt.as_deref() != prompt;
+            if view.prompt.as_deref() != prompt {
+                view.prompt = prompt.map(str::to_string);
+            }
+            view.anchored |= sent;
+            let last = view.turns.len().saturating_sub(1);
+            view.anchor_rows = last_turn_start(&view.rows, last)
+                .filter(|_| view.anchored && prompt.is_some())
+                .map(|start| start..view.rows.len());
+            let want_spacer = view.anchor_rows.is_some();
+            if want_spacer {
+                view.rows.push(Row::Spacer);
+            }
+            if had_spacer != want_spacer {
+                if want_spacer {
+                    let at = view.rows.len() - 1;
+                    view.list.splice(at..at, 1);
+                } else {
+                    let at = view.rows.len();
+                    view.list.splice(at..at + 1, 0);
+                }
+            }
+            (sent, view.turns.len())
+        };
+        let count = view.rows.len();
+        if !fresh {
             if running || view.live {
                 view.list
                     .remeasure_items(count.saturating_sub(LIVE_TAIL_ROWS)..count);
             } else if view.review_stamp != review_stamp
-                && let Some(trailer) = rows.iter().rposition(|row| *row == Row::Trailer)
+                && let Some(trailer) = view.rows.iter().rposition(|row| *row == Row::Trailer)
             {
                 // The card gained or lost rows.
                 view.list.remeasure_items(trailer..trailer + 1);
@@ -634,10 +676,7 @@ impl BenCodeApp {
         }
         view.review_stamp = review_stamp;
         // A thread opened on its first prompt starts there, not at the tail.
-        let introduce = sent || (fresh && running && turns.len() == 1);
-        // The spacer is sized from these rows, so they go in first.
-        view.turns = turns;
-        view.rows = rows;
+        let introduce = sent || (fresh && running && turns_len == 1);
         view.anchor_turn(introduce);
         let slack = reshaped && view.hold;
         if slack != view.slack {

@@ -19,7 +19,6 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude
 use crate::app::BenCodeApp;
 use crate::rate_limits::{RateLimitProvider, RateLimitStatus};
 use crate::ui::HarnessIcon;
-use crate::ui::git_changes_panel::spinning_icon;
 use crate::ui::scale::px;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
@@ -144,12 +143,13 @@ impl BenCodeApp {
             .rounded(px(4.0))
             .map(|el| {
                 if self.usage_data.read(cx).refreshing() {
-                    el.opacity(0.5).child(spinning_icon(
-                        "usage-refresh-spin".into(),
-                        IconName::RefreshCw,
-                        IconSize::Xs,
-                        fg.ink(Ink::Muted),
-                    ))
+                    el.opacity(0.5)
+                        .child(crate::ui::spinner::spinning_icon(
+                            IconName::RefreshCw,
+                            IconSize::Xs,
+                            fg.ink(Ink::Muted),
+                            cx,
+                        ))
                 } else {
                     el.cursor_pointer()
                         .hover(move |s| s.bg(fg.fill(Fill::Hover)))

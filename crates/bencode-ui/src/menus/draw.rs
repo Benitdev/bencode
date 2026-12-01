@@ -85,16 +85,24 @@ fn row(item: &MenuItem, ix: usize, current: bool, cx: &App) -> Stateful<Div> {
         })
 }
 
-pub(super) fn panel(
-    id: &ElementId,
-    menu: &Menu,
-    state: &Entity<Open>,
-    depth: usize,
-    close: &Run,
-    head: Option<AnyElement>,
-    window: &Window,
-    cx: &App,
-) -> Stateful<Div> {
+pub(super) struct PanelArgs<'a> {
+    pub id: &'a ElementId,
+    pub menu: &'a Menu,
+    pub state: &'a Entity<Open>,
+    pub depth: usize,
+    pub close: &'a Run,
+    pub head: Option<AnyElement>,
+}
+
+pub(super) fn panel(args: PanelArgs<'_>, window: &Window, cx: &App) -> Stateful<Div> {
+    let PanelArgs {
+        id,
+        menu,
+        state,
+        depth,
+        close,
+        head,
+    } = args;
     let open = state.read(cx);
     let here = at_depth(menu, &open.levels, depth).expect("settled levels follow submenu rows");
     let at = open.levels[depth].at;

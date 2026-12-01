@@ -31,7 +31,7 @@ impl BenCodeApp {
                             this.changes_ui.graph_height,
                         ));
                     }
-                    cx.notify();
+                    this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                 }),
             )
     }
@@ -102,7 +102,7 @@ impl BenCodeApp {
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.changes_ui.graph_closed = !this.changes_ui.graph_closed;
-                        cx.notify();
+                        this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                     }))
                     .child(
                         div()
@@ -225,7 +225,7 @@ impl BenCodeApp {
                 if *hovered || this.changes_ui.hovered_commit.as_deref() == Some(hover_sha.as_str())
                 {
                     this.changes_ui.hovered_commit = next;
-                    cx.notify();
+                    this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                 }
             }))
             .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {

@@ -1108,11 +1108,11 @@ impl BenCodeApp {
         match &doc.status {
             DocStatus::Loading => {
                 return centered()
-                    .child(crate::ui::git_changes_panel::spinning_icon(
-                        SharedString::from(format!("diff-loading-{key}")),
+                    .child(crate::ui::spinner::spinning_icon(
                         IconName::LoaderCircle,
                         IconSize::Sm,
                         fg.ink(Ink::Muted),
+                        cx,
                     ))
                     .into_any_element();
             }

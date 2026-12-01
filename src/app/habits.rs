@@ -83,6 +83,15 @@ impl HabitsState {
     }
 }
 
+struct HabitLaunch<'a> {
+    bot_id: &'a str,
+    bot_session: &'a str,
+    files: &'a crate::bots::files::BotFiles,
+    habit: Habit,
+    event: Option<TriggerEvent>,
+    now: i64,
+}
+
 impl BenCodeApp {
     /// MonoCode `useMonoHabits`: checks for due habits now and every minute.
     pub fn start_habit_scheduler(&mut self, cx: &mut Context<Self>) {
@@ -332,9 +341,17 @@ impl BenCodeApp {
         cx.spawn(async move |this, cx| {
             let claimed = task.await;
             let landed = this.update(cx, |this, cx| match claimed {
-                Ok((files, Some(habit), now)) => {
-                    this.launch_habit_run(&bot, &bot_session, &files, habit, event, now, cx)
-                }
+                Ok((files, Some(habit), now)) => this.launch_habit_run(
+                    HabitLaunch {
+                        bot_id: &bot,
+                        bot_session: &bot_session,
+                        files: &files,
+                        habit,
+                        event,
+                        now,
+                    },
+                    cx,
+                ),
                 Ok((_, None, _)) => this.start_next_habit(cx),
                 Err(err) => {
                     log::warn!("could not claim a habit: {err}");
@@ -350,16 +367,15 @@ impl BenCodeApp {
 
     /// MonoCode `runHabit`: the hidden thread, with the Bot's model and
     /// full access, sent its whole context and the habit.
-    fn launch_habit_run(
-        &mut self,
-        bot_id: &str,
-        bot_session: &str,
-        files: &crate::bots::files::BotFiles,
-        habit: Habit,
-        event: Option<TriggerEvent>,
-        now: i64,
-        cx: &mut Context<Self>,
-    ) {
+    fn launch_habit_run(&mut self, launch: HabitLaunch<'_>, cx: &mut Context<Self>) {
+        let HabitLaunch {
+            bot_id,
+            bot_session,
+            files,
+            habit,
+            event,
+            now,
+        } = launch;
         let Some(bot) = self.bot(bot_id).cloned() else {
             self.start_next_habit(cx);
             return;

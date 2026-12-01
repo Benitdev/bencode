@@ -172,7 +172,7 @@ mod tests {
         let bytes = image.as_bytes(0).expect("rasterized frame bytes");
         let (mut has_red, mut has_green, mut has_yellow, mut has_blue) =
             (false, false, false, false);
-        for px in bytes.chunks_exact(4) {
+        for px in bytes.as_chunks::<4>().0 {
             // GPUI stores RenderImage frames in premultiplied BGRA.
             let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
             if a < 180 {
@@ -211,7 +211,7 @@ mod tests {
         let (mut has_white_center, mut has_top_lavender, mut has_bottom_indigo) =
             (false, false, false);
 
-        for (idx, px) in bytes.chunks_exact(4).enumerate() {
+        for (idx, px) in bytes.as_chunks::<4>().0.iter().enumerate() {
             // GPUI stores RenderImage frames in premultiplied BGRA.
             let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
             if a < 180 {

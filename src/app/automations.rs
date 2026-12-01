@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use bencode_ui::forms::{InputEvent, TextInput};
-use gpui::{Context, Entity, Window};
+use gpui::{Context, Entity, ListAlignment, ListState, Window};
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
@@ -134,6 +134,10 @@ pub struct AutomationsState {
     run_requests: u64,
     /// Counts loads of `recent`; only the newest one is shown.
     pub(super) recent_requests: u64,
+    /// Virtualized automation list state and the matched item IDs/indices it holds.
+    pub list: ListState,
+    pub list_keys: Vec<String>,
+    pub list_indices: Vec<usize>,
 }
 
 impl AutomationsState {
@@ -166,6 +170,9 @@ impl AutomationsState {
             listed: 0,
             run_requests: 0,
             recent_requests: 0,
+            list: ListState::new(0, ListAlignment::Top, crate::ui::scale::px(240.0)),
+            list_keys: Vec::new(),
+            list_indices: Vec::new(),
         }
     }
 }

@@ -222,7 +222,7 @@ impl BenCodeApp {
         let open: HashSet<String> = self.editor.files.iter().map(|f| f.path.clone()).collect();
         let task = cx.background_executor().spawn(async move {
             // A file the index has not caught up with yet.
-            if resolve_path(&cwd, &reference).exists() {
+            if !crate::remote::is_remote(&cwd) && resolve_path(&cwd, &reference).exists() {
                 return reference;
             }
             let files: Arc<[SharedString]> = indexed.unwrap_or_else(|| {

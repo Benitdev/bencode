@@ -252,9 +252,9 @@ impl BenCodeApp {
     }
 
     pub fn render_session_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
+        let fg = cx.theme().colors.fg;
         if matches!(self.current_cwd.trim(), "" | "~") {
-            return quiet_line("No project folder", colors.fg.ink(Ink::Secondary))
+            return quiet_line("No project folder", fg.ink(Ink::Secondary))
                 .into_any_element();
         }
         let states = self.session_live_states();
@@ -285,7 +285,7 @@ impl BenCodeApp {
                     } else {
                         "No sessions match these filters"
                     },
-                    colors.fg.ink(Ink::Secondary),
+                    fg.ink(Ink::Secondary),
                 )
                 .into_any_element()
             } else {

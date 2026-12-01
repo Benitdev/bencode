@@ -266,6 +266,8 @@ pub(crate) fn status_color(status: &GitFileStatus, diff: DiffColors) -> Hsla {
 }
 
 /// MonoCode `animate-spin` (one turn a second, linear) on `icon`.
+/// Kept for shell-drawn popovers and dialogs above `MarkLayer`; region views
+/// use `crate::ui::spinner::spinning_icon` instead.
 pub(crate) fn spinning_icon(
     id: SharedString,
     icon: IconName,
@@ -287,14 +289,14 @@ impl BenCodeApp {
     pub fn render_git_changes_panel(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.check_amend_target();
         let cwd = self.workspace_cwd();
-        let colors = cx.theme().colors.clone();
+        let fg = cx.theme().colors.fg;
         if matches!(cwd.trim(), "" | "~") {
             return div()
                 .px_3()
                 .py_2()
                 .text_size(Text::Base.px())
                 .line_height(relative(1.5))
-                .text_color(colors.fg.ink(Ink::Secondary))
+                .text_color(fg.ink(Ink::Secondary))
                 .child("No project folder")
                 .into_any_element();
         }
@@ -346,21 +348,21 @@ impl BenCodeApp {
                             this.changes_ui.graph_height = (start_height
                                 - (crate::ui::scale::logical(event.position.y) - start_y))
                                 .clamp(GRAPH_MIN, max);
-                            cx.notify();
+                            this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                         }
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.changes_ui.graph_drag = None;
-                            cx.notify();
+                            this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                         }),
                     )
                     .on_mouse_up_out(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
                             this.changes_ui.graph_drag = None;
-                            cx.notify();
+                            this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                         }),
                     )
             })
@@ -573,11 +575,11 @@ impl BenCodeApp {
                                             .absolute()
                                             .flex()
                                             .group_hover(wand_group.clone(), |s| s.invisible())
-                                            .child(spinning_icon(
-                                                "git-generate-spin".into(),
+                                            .child(crate::ui::spinner::spinning_icon(
                                                 IconName::LoaderCircle,
                                                 IconSize::Sm,
                                                 fg,
+                                                cx,
                                             )),
                                     )
                                     .child(
@@ -748,7 +750,7 @@ impl BenCodeApp {
                 .into_any_element()
         };
         let spinner =
-            |id: &'static str, name: IconName| spinning_icon(id.into(), name, IconSize::Sm, fg);
+            |name: IconName| crate::ui::spinner::spinning_icon(name, IconSize::Sm, fg, cx);
         let count = |text: String| {
             div()
                 .flex_none()
@@ -763,7 +765,7 @@ impl BenCodeApp {
                         el.on_click(cx.listener(|this, _, _, cx| this.sync_changes(cx)))
                     })
                     .child(if syncing {
-                        spinner("git-publish-spin", IconName::LoaderCircle)
+                        spinner(IconName::LoaderCircle)
                     } else {
                         icon(IconName::CloudUpload)
                     })
@@ -777,7 +779,7 @@ impl BenCodeApp {
                     })
                     // MonoCode spins the `RefreshCw` itself.
                     .child(if syncing {
-                        spinner("git-sync-spin", IconName::RefreshCw)
+                        spinner(IconName::RefreshCw)
                     } else {
                         icon(IconName::RefreshCw)
                     })
@@ -800,7 +802,7 @@ impl BenCodeApp {
                         el.on_click(cx.listener(|this, _, _, cx| this.create_pr(false, cx)))
                     })
                     .child(if busy == Some(Busy::Pr) {
-                        spinner("git-create-pr-spin", IconName::LoaderCircle)
+                        spinner(IconName::LoaderCircle)
                     } else {
                         icon(IconName::GitPullRequest)
                     })

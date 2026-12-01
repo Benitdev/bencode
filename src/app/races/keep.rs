@@ -10,10 +10,11 @@ use serde_json::{Map, Value, json};
 
 use crate::app::BenCodeApp;
 use crate::app::app_calls::Caller;
-use crate::app::worktree_lifecycle::{detach_session, restore_session, worktree_session_ids};
+use crate::app::worktree_lifecycle::{
+    DetachedWorktreeOutcome, DetachedWorktreeRemoval, worktree_session_ids,
+};
 use crate::app_cli::input::{flag, required};
 use crate::app_cli::server::AppCall;
-use crate::db::SessionRow;
 
 type KeepDone = Box<dyn FnOnce(&mut BenCodeApp, Result<Value, String>, &mut Context<BenCodeApp>)>;
 
@@ -342,9 +343,35 @@ impl BenCodeApp {
                             }
                         };
                         this.db_then(cx, job, move |this, journal, cx| match journal {
-                            Ok(journal) => this.remove_detached_race_worktree(
-                                race_id, project, path, main, ids, journal, cx,
-                            ),
+                            Ok(journal) => {
+                                let kept_path = path.clone();
+                                this.execute_detached_worktree_removal(
+                                    DetachedWorktreeRemoval {
+                                        path,
+                                        main,
+                                        project,
+                                        kept: ids,
+                                        journal,
+                                        cleanup_label:
+                                            "race worktree journal cleanup (retries on restart)",
+                                        warn_prefix: "race cleanup: remove",
+                                    },
+                                    move |this, outcome, cx| match outcome {
+                                        DetachedWorktreeOutcome::Removed => {
+                                            this.refresh_workspace(cx);
+                                            cx.notify();
+                                        }
+                                        DetachedWorktreeOutcome::Kept { remove_error, .. } => {
+                                            this.race_cleanup_failed(
+                                                &race_id,
+                                                format!("{kept_path} was kept: {remove_error}"),
+                                                cx,
+                                            );
+                                        }
+                                    },
+                                    cx,
+                                );
+                            }
                             Err(err) => this.race_cleanup_failed(
                                 &race_id,
                                 format!("{path} was kept: {err:#}"),
@@ -353,83 +380,6 @@ impl BenCodeApp {
                         });
                     },
                 );
-            });
-            if let Err(err) = landed {
-                log::debug!("race cleanup after app drop: {err:#}");
-            }
-        })
-        .detach();
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn remove_detached_race_worktree(
-        &mut self,
-        race_id: String,
-        project: String,
-        path: String,
-        main: String,
-        kept: Vec<String>,
-        journal: Vec<crate::db::SessionBeforeRemoval>,
-        cx: &mut Context<Self>,
-    ) {
-        let before: Vec<SessionRow> = self
-            .sessions
-            .iter()
-            .filter(|s| kept.contains(&s.id))
-            .cloned()
-            .collect();
-        for session in self.sessions.iter_mut().filter(|s| kept.contains(&s.id)) {
-            detach_session(session, &path, &main);
-        }
-        for session in &before {
-            self.persist_session(&session.id);
-        }
-        let task = cx.background_executor().spawn({
-            let (project, path) = (project.clone(), path.clone());
-            async move { crate::git::worktrees::remove_worktree(&project, &path, true) }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let landed = this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    let done = path.clone();
-                    this.db_write(
-                        "race worktree journal cleanup (retries on restart)",
-                        move |db| db.finish_worktree_removal(&done, &[]),
-                    );
-                    this.refresh_workspace(cx);
-                    cx.notify();
-                }
-                Err(err) => {
-                    log::warn!("race cleanup: remove {path}: {err:#}");
-                    let kept_path = path.clone();
-                    this.db_then(
-                        cx,
-                        move |db| db.finish_worktree_removal(&kept_path, &journal),
-                        move |this, restored, cx| {
-                            match restored {
-                                Ok(()) => {
-                                    for before in &before {
-                                        if let Some(s) =
-                                            this.sessions.iter_mut().find(|s| s.id == before.id)
-                                        {
-                                            restore_session(s, before);
-                                        }
-                                        this.persist_session(&before.id);
-                                    }
-                                }
-                                Err(restore) => log::error!(
-                                    "could not restore the threads of {path}: {restore:#}"
-                                ),
-                            }
-                            this.race_cleanup_failed(
-                                &race_id,
-                                format!("{path} was kept: {err:#}"),
-                                cx,
-                            );
-                        },
-                    );
-                }
             });
             if let Err(err) = landed {
                 log::debug!("race cleanup after app drop: {err:#}");

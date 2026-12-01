@@ -144,7 +144,7 @@ impl BenCodeApp {
             .app_access
             .tokens
             .iter()
-            .find(|(_, token)| **token == call.request.token)
+            .find(|(_, token)| crate::mcp::bridge::token_matches(token, &call.request.token))
             .map(|(session, _)| session.clone());
         let caller = session
             .as_deref()

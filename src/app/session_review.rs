@@ -197,8 +197,8 @@ impl BenCodeApp {
             if let Some(key) = open {
                 self.load_diff_doc(&key, cx);
             }
+            self.redraw_thread(session_id, cx);
         }
-        cx.notify();
     }
 
     /// Reads what the thread's agent changed; a newer read wins.

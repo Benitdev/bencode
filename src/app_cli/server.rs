@@ -4,6 +4,7 @@
 //! the app answers it on the UI thread.
 
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
@@ -77,7 +78,7 @@ const SOCKET_PREFIX: &str = "bencode-app-";
 const SOCKET_SUFFIX: &str = ".sock";
 
 fn socket_path() -> PathBuf {
-    std::env::temp_dir().join(format!(
+    crate::storage::runtime_dir().join(format!(
         "{SOCKET_PREFIX}{}{SOCKET_SUFFIX}",
         std::process::id()
     ))
@@ -103,7 +104,7 @@ fn is_running(pid: u32) -> bool {
 /// Removes the sockets of BenCodes that crashed (one that quits removes
 /// its own).
 fn sweep_stale() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+    let Ok(entries) = std::fs::read_dir(crate::storage::runtime_dir()) else {
         return;
     };
     for entry in entries.flatten() {
@@ -128,6 +129,9 @@ pub fn listen(calls: mpsc::UnboundedSender<AppCall>) -> Result<PathBuf> {
     }
     let listener = UnixListener::bind(&path)
         .with_context(|| format!("could not listen on {}", path.display()))?;
+    if let Err(err) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+        log::warn!("app access: could not restrict {}: {err}", path.display());
+    }
     std::thread::Builder::new()
         .name("app-access".into())
         .spawn(move || {

@@ -623,7 +623,7 @@ impl BenCodeApp {
                 if !target.is_empty() {
                     input.insert(kind.target_field().into(), target.into());
                 }
-                let allow = crate::bots::triggers::parse_allow(&form.allow.read(cx).text());
+                let allow = crate::bots::triggers::parse_allow(form.allow.read(cx).text());
                 if !allow.is_empty() {
                     input.insert("allow".into(), allow.into());
                 }

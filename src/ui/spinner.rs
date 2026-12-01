@@ -36,6 +36,8 @@ pub const WATCHED_FRAME: Duration = Duration::from_millis(33);
 const SHIMMER: Duration = Duration::from_millis(1800);
 /// bencode-ui `Spinner`'s ring: one turn.
 const RING: Duration = Duration::from_millis(900);
+/// One full turn of a spinning icon.
+const ICON_SPIN: Duration = Duration::from_secs(1);
 /// Tailwind `animate-pulse`: one breath.
 const PULSE: Duration = Duration::from_secs(2);
 /// Where a still ring rests in its turn (bencode-ui `STILL`).
@@ -253,6 +255,27 @@ fn shimmer_runs(text: &str, band: f32, ink: impl Fn(f32) -> Hsla) -> Vec<(Range<
             (span, ink(lit))
         })
         .collect()
+}
+
+/// A rotating icon stepped by the app's clock on `MarkLayer` (for regions).
+pub fn spinning_icon(
+    icon: bencode_ui::primitives::IconName,
+    size: IconSize,
+    color: Hsla,
+    cx: &App,
+) -> AnyElement {
+    crate::ui::marks::mark(
+        move |cx| {
+            let mut el = bencode_ui::primitives::Icon::new(icon)
+                .size(size)
+                .color(color);
+            if !still(cx) {
+                el = el.rotate(gpui::percentage(cycle(ICON_SPIN)));
+            }
+            el.into_any_element()
+        },
+        cx,
+    )
 }
 
 /// bencode-ui `Spinner`'s ring at `size` in muted ink: an arc running around a

@@ -331,14 +331,24 @@ fn read_sessions(db: &AppDb, request: &SessionsRequest) -> LoadedSessions {
             Err(err) => log::error!("failed to load sessions for {cwd}: {err:#}"),
         }
     }
-    for id in &request.members {
-        if loaded.rows.iter().any(|row| &row.id == id) {
-            continue;
-        }
-        match db.get_session(id) {
-            Ok(Some(row)) => loaded.rows.push(row),
-            Ok(None) => loaded.gone.push(id.clone()),
-            Err(err) => log::error!("could not load folder member {id}: {err:#}"),
+    let missing: Vec<String> = request
+        .members
+        .iter()
+        .filter(|id| !loaded.rows.iter().any(|row| &row.id == *id))
+        .cloned()
+        .collect();
+    if !missing.is_empty() {
+        match db.get_sessions_by_ids(&missing) {
+            Ok(rows) => {
+                let found: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+                for id in &missing {
+                    if !found.contains(id.as_str()) {
+                        loaded.gone.push(id.clone());
+                    }
+                }
+                loaded.rows.extend(rows);
+            }
+            Err(err) => log::error!("could not load folder members: {err:#}"),
         }
     }
     loaded

@@ -1,8 +1,8 @@
 name: CI
 
 on:
-  # push:
-  #   branches: [main]
+  push:
+    branches: [main]
   pull_request:
 
 # Checks only read the tree; the token needs nothing more.
@@ -29,8 +29,9 @@ jobs:
       # No `cargo fmt --check`: the tree is not rustfmt-clean yet.
       - name: Check
         run: cargo check --locked
-      # No `-D warnings`: there are existing clippy warnings.
+      - name: Check (snapshot)
+        run: cargo check --features snapshot --locked
       - name: Clippy
-        run: cargo clippy --all-targets --locked
+        run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked

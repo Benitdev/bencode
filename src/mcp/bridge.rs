@@ -93,7 +93,7 @@ const SOCKET_SUFFIX: &str = ".sock";
 const TOKEN_SUFFIX: &str = ".token";
 
 fn socket_path() -> PathBuf {
-    std::env::temp_dir().join(format!(
+    crate::storage::runtime_dir().join(format!(
         "{SOCKET_PREFIX}{}{SOCKET_SUFFIX}",
         std::process::id()
     ))
@@ -151,7 +151,7 @@ fn is_running(pid: u32) -> bool {
 /// Removes the sockets of BenCodes that crashed (one that quits removes
 /// its own).
 fn sweep_stale() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+    let Ok(entries) = std::fs::read_dir(crate::storage::runtime_dir()) else {
         return;
     };
     for entry in entries.flatten() {

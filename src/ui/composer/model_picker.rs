@@ -912,13 +912,15 @@ impl BenCodeApp {
     ) -> AnyElement {
         let open = self.composer_menus.models_only == Some(anchor);
         let chip = super::composer_chip(
-            id,
-            HarnessIcon::new(harness).size(px(16.0)).into_any_element(),
-            px(16.0),
-            catalog::display_label(harness, model),
-            None,
-            open,
-            220.0,
+            super::ComposerChip {
+                id,
+                icon: HarnessIcon::new(harness).size(px(16.0)).into_any_element(),
+                icon_size: px(16.0),
+                label: catalog::display_label(harness, model),
+                detail: None,
+                open,
+                max_width: 220.0,
+            },
             cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_models_only(anchor, cx)));
