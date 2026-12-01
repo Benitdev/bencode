@@ -1,6 +1,5 @@
 //! What Search finds: threads, project files and recent projects, ranked,
-//! with the text that matched marked. Search reads absent transcripts one
-//! at a time on the caller's background executor.
+//! with the text that matched marked. Pure, so it is tested without the app.
 //!
 //! Threads match on words, not fuzzily: every word of the query must be in
 //! the title, in the thread's project / branch / model, or somewhere in
@@ -13,7 +12,7 @@ use std::ops::Range;
 use gpui::SharedString;
 
 use crate::app::session_list::linked_title;
-use crate::db::{AppDb, SessionRow};
+use crate::db::SessionRow;
 use crate::ui::quick_open::{fuzzy_match, rank_files, split_line_suffix};
 
 /// How many of each kind All shows; Tab moves to the kind to see them all.
@@ -109,7 +108,6 @@ impl SearchHit {
 /// What a search looks through.
 pub struct Sources<'a> {
     pub sessions: &'a [SessionRow],
-    pub session_db: Option<&'a AppDb>,
     /// The open project's files, relative to it.
     pub files: &'a [SharedString],
     /// Files picked lately, newest first.
@@ -185,25 +183,7 @@ fn thread_hits(tokens: &[String], all: bool, src: &Sources) -> Vec<SearchHit> {
         .sessions
         .iter()
         .filter_map(|s| {
-            let loaded = if s.unloaded_transcript.is_some()
-                && let Some(db) = src.session_db
-            {
-                match db.get_session(&s.id) {
-                    Ok(Some(row)) => {
-                        let mut session = s.clone();
-                        session.fill_transcript(row);
-                        Some(session)
-                    }
-                    Ok(None) => None,
-                    Err(err) => {
-                        log::error!("could not search transcript {}: {err:#}", s.id);
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let (tier, hit) = match_thread(tokens, loaded.as_ref().unwrap_or(s))?;
+            let (tier, hit) = match_thread(tokens, s)?;
             Some((tier, s.updated_at, hit))
         })
         .collect();
@@ -527,7 +507,6 @@ mod tests {
     fn sources<'a>(sessions: &'a [SessionRow], files: &'a [SharedString]) -> Sources<'a> {
         Sources {
             sessions,
-            session_db: None,
             files,
             recent_files: &[],
             projects: &[],
@@ -538,23 +517,6 @@ mod tests {
 
     fn ids(found: &Found) -> Vec<&str> {
         found.hits.iter().map(|h| h.target_id.as_str()).collect()
-    }
-
-    #[test]
-    fn search_reads_a_project_threads_transcript_without_loading_it_into_the_list() {
-        let db = AppDb::open_in_memory().unwrap();
-        let mut row = session("older", "A thread", 1);
-        row.blocks = vec![said("user", "Find the needle")];
-        db.upsert_session(&row).unwrap();
-        let rows = db.list_sessions_for_cwd(&row.cwd, 1, &[]).unwrap();
-        let src = Sources {
-            session_db: Some(&db),
-            ..sources(&rows, &[])
-        };
-        let found = find("needle", SearchScope::Conversations, &src);
-        assert_eq!(ids(&found), ["older"]);
-        assert!(found.hits[0].detail.text.contains("needle"));
-        assert!(rows[0].unloaded_transcript.is_some() && rows[0].blocks.is_empty());
     }
 
     #[test]

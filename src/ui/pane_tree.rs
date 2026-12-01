@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
+use bencode_ui::buttons::{ButtonVariant, IconButton};
 use bencode_ui::feedback::EmptyState;
 use bencode_ui::layout::SplitPane;
 use bencode_ui::primitives::{DragGhost, Icon, IconName, Tooltip};
@@ -17,7 +17,6 @@ use gpui::{
 };
 
 use crate::app::BenCodeApp;
-use crate::app::thread_state::TranscriptLoad;
 
 /// What a chat pane sits in, which decides its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,46 +142,13 @@ impl BenCodeApp {
         place: PaneFrame,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+        if !self.sessions.iter().any(|s| s.id == session_id) {
             return EmptyState::new(
                 "missing-thread",
                 IconName::MessageSquare,
                 "Thread not found",
             )
             .into_any_element();
-        };
-        let pane = div()
-            .id(SharedString::from(format!("pane-session-{session_id}")))
-            .relative()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_w_0();
-        let pane = match place {
-            PaneFrame::Embedded => pane,
-            PaneFrame::Alone | PaneFrame::InSplit => self.glass(cx).card(pane, cx),
-        };
-        if session.unloaded_transcript.is_some() {
-            let failed = self
-                .thread(session_id)
-                .is_some_and(|thread| matches!(thread.transcript_load, TranscriptLoad::Failed));
-            let state = if failed {
-                let id = session_id.to_string();
-                EmptyState::new(
-                    "thread-load-error",
-                    IconName::MessageSquare,
-                    "Could not load thread",
-                )
-                .action(Button::new("retry-thread", "Retry").on_click(
-                    cx.listener(move |this, _, _, cx| this.load_session_transcript(&id, cx)),
-                ))
-            } else {
-                EmptyState::new("thread-loading", IconName::MessageSquare, "Loading thread…")
-            };
-            return self
-                .with_pane_listeners(pane, session_id, cx)
-                .child(state)
-                .into_any_element();
         }
         // A thread's card is read the first time its pane is drawn (a
         // Bot's turns keep no checkpoints).
@@ -227,6 +193,17 @@ impl BenCodeApp {
                 .into_any_element()
         };
 
+        let pane = div()
+            .id(SharedString::from(format!("pane-session-{session_id}")))
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0();
+        let pane = match place {
+            PaneFrame::Embedded => pane,
+            PaneFrame::Alone | PaneFrame::InSplit => self.glass(cx).card(pane, cx),
+        };
         // A thread with no message yet shows the centred composer.
         let empty = !session.blocks.iter().any(|b| b.role == "user");
         let frame = self

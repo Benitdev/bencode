@@ -145,7 +145,7 @@ impl BenCodeApp {
                 !s.archived
                     && crate::app::same_project_path(&s.cwd, &project)
                     && !self.is_agent_running_in(&s.id)
-                    && s.has_user_message()
+                    && s.blocks.iter().any(|b| b.role == "user")
             })
             .collect();
         sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
@@ -220,24 +220,6 @@ impl BenCodeApp {
         head_oid: &str,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = &target
-            && self.session_needs_transcript(id)
-        {
-            let id = id.clone();
-            let item = item.clone();
-            let head_oid = head_oid.to_owned();
-            self.with_session_transcript(&id, cx, move |app, loaded, cx| {
-                if loaded {
-                    app.finish_repair(&item, form, target, request, &head_oid, cx);
-                } else if let Some(f) = &mut app.inbox_state.as_mut(cx).repair
-                    && f.item_key == form.item_key
-                {
-                    f.busy = false;
-                    f.error = Some("Could not load the selected thread.".into());
-                }
-            });
-            return;
-        }
         let cwd = self.inbox_start_project(item, cx);
         if let Some(id) = &target
             && self.is_agent_running_in(id)

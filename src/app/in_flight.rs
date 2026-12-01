@@ -176,7 +176,10 @@ impl BenCodeApp {
         let mut offers = Vec::new();
         for row in rows {
             let id = row.id.clone();
-            self.accept_loaded_session(row);
+            // A thread already in memory is newer than the read.
+            if !self.sessions.iter().any(|s| s.id == id) {
+                self.sessions.push(row);
+            }
             if self.is_agent_running_in(&id) {
                 continue;
             }
