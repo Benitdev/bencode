@@ -1515,22 +1515,7 @@ impl ToolFields {
         let mut input = self.input.clone().unwrap_or_default();
         let aliases: [(&str, &[&str]); 7] = [
             ("command", &["CommandLine"]),
-            (
-                "path",
-                &[
-                    "Path",
-                    "absolute_path",
-                    "file_path",
-                    "target_file",
-                    "target_directory",
-                    "directory",
-                    "AbsolutePath",
-                    "TargetFile",
-                    "File",
-                    "DirectoryPath",
-                    "SearchPath",
-                ],
-            ),
+            ("path", crate::harness::TOOL_PATH_KEYS),
             ("pattern", &["Pattern"]),
             ("query", &["search", "Query"]),
             ("url", &["Url", "URL"]),

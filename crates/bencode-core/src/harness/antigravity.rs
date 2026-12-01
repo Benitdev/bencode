@@ -426,27 +426,20 @@ fn with_common_keys(name: &str, input: &Value) -> Value {
     let mut out: Map<String, Value> = params.clone();
     let aliases = [
         ("command", &["CommandLine"][..]),
-        (
-            "path",
-            &[
-                "Path",
-                "AbsolutePath",
-                "TargetFile",
-                "File",
-                "DirectoryPath",
-                "SearchPath",
-            ][..],
-        ),
+        ("path", crate::harness::TOOL_PATH_KEYS),
         ("pattern", &["Pattern"][..]),
         ("query", &["Query"][..]),
         ("url", &["Url", "URL"][..]),
         ("description", &["toolSummary", "toolAction"][..]),
     ];
     for (key, from) in aliases {
-        if out.contains_key(key) {
+        if out.get(key).is_some_and(Value::is_string) {
             continue;
         }
-        if let Some(value) = from.iter().find_map(|name| params.get(*name)) {
+        if let Some(value) = from
+            .iter()
+            .find_map(|name| params.get(*name).filter(|v| v.is_string()))
+        {
             out.insert(key.to_string(), value.clone());
         }
     }

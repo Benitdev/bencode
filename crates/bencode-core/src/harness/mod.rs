@@ -267,17 +267,94 @@ pub(crate) fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// One-line, human-readable summary of a tool call for approval prompts.
+/// Every file or directory path parameter name any supported harness sends,
+/// shared by ACP/Antigravity input normalization, edit tracking, and tool
+/// summaries. File-path keys come first (`..TOOL_FILE_PATH_COUNT`), followed
+/// by directory/search keys used by non-edit tools.
+pub(crate) const TOOL_PATH_KEYS: &[&str] = &[
+    "file_path",
+    "filePath",
+    "path",
+    "Path",
+    "notebook_path",
+    "TargetFile",
+    "target_file",
+    "AbsolutePath",
+    "absolute_path",
+    "File",
+    "target_directory",
+    "directory",
+    "DirectoryPath",
+    "SearchPath",
+];
+const TOOL_FILE_PATH_COUNT: usize = 10;
+
+/// The distinct, non-empty file paths a tool input names: single-file keys
+/// (`file_path`, `path`, `Path`, `filePath`, `TargetFile`, …) and Codex's
+/// `changes` list or map.
+pub fn tool_file_paths(input: &Value) -> Vec<String> {
+    let (file_keys, _) = TOOL_PATH_KEYS.split_at(TOOL_FILE_PATH_COUNT);
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            paths.push(trimmed.to_string());
+        }
+    };
+    for key in file_keys {
+        if let Some(path) = str_field(input, key) {
+            push(path);
+        }
+    }
+    match input.get("changes") {
+        Some(Value::Array(items)) => {
+            for item in items {
+                if let Some(path) = str_field(item, "path") {
+                    push(path);
+                }
+            }
+        }
+        Some(Value::Object(map)) => {
+            for path in map.keys() {
+                push(path);
+            }
+        }
+        _ => {}
+    }
+    paths
+}
+
+/// Formats one or more file paths as `first` or `first (+N)`.
+pub fn format_path_summary(first: &str, total: usize) -> String {
+    if total > 1 {
+        format!("{first} (+{})", total - 1)
+    } else {
+        first.to_string()
+    }
+}
+
+/// One-line, human-readable summary of a tool call for transcripts and approval
+/// prompts. File paths are kept whole so clicking a transcript chip can open
+/// them even when a worktree path is longer than [`SUMMARY_MAX_CHARS`].
 pub fn summarize_tool_input(tool: &str, input: &Value) -> String {
-    let preferred = [
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-    ];
+    if let Some(command) = str_field(input, "command") {
+        return truncate_chars(command, SUMMARY_MAX_CHARS);
+    }
+    let file_paths = tool_file_paths(input);
+    if let Some(first) = file_paths.first() {
+        return format_path_summary(first, file_paths.len());
+    }
+    let (_, dir_keys) = TOOL_PATH_KEYS.split_at(TOOL_FILE_PATH_COUNT);
+    if let Some(dir) = dir_keys
+        .iter()
+        .find_map(|key| str_field(input, key))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        return dir.to_string();
+    }
+    let preferred = ["pattern", "url", "query", "description"];
     let summary = preferred
         .iter()
         .find_map(|key| str_field(input, key))
@@ -361,6 +438,36 @@ mod tests {
         let long = "é".repeat(SUMMARY_MAX_CHARS + 10);
         let summary = summarize_tool_input("Bash", &json!({ "command": long }));
         assert_eq!(summary.chars().count(), SUMMARY_MAX_CHARS + 1);
+
+        // Long file paths stay untruncated so transcript chips stay clickable.
+        let long_path = format!("/Users/dev/{}/index.md", "segment/".repeat(25));
+        assert!(long_path.len() > SUMMARY_MAX_CHARS);
+        assert_eq!(
+            summarize_tool_input("Read", &json!({ "file_path": long_path })),
+            long_path
+        );
+        assert_eq!(
+            summarize_tool_input("Read", &json!({ "filePath": "/repo/a.rs" })),
+            "/repo/a.rs"
+        );
+        assert_eq!(
+            summarize_tool_input("NotebookEdit", &json!({ "notebook_path": "/repo/n.ipynb" })),
+            "/repo/n.ipynb"
+        );
+        assert_eq!(
+            summarize_tool_input(
+                "Edit",
+                &json!({ "changes": [{ "path": "/repo/a.rs", "kind": "update" }] })
+            ),
+            "/repo/a.rs"
+        );
+        assert_eq!(
+            summarize_tool_input(
+                "Edit",
+                &json!({ "changes": [{ "path": "/repo/a.rs" }, { "path": "/repo/b.rs" }] })
+            ),
+            "/repo/a.rs (+1)"
+        );
     }
 
     #[test]
