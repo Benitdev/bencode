@@ -429,7 +429,7 @@ impl BenCodeApp {
             _ => None,
         };
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "sidebar-menu",
@@ -444,19 +444,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header,
             },
-            move |ix, _, cx| {
-                let updated = hover_app.update(cx, |this, cx| {
-                    if let Some(menu) = this.sidebar_menu.as_mut()
-                        && menu.active != ix
-                    {
-                        menu.active = ix;
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = updated {
-                    log::debug!("sidebar menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_sidebar_menu(ix, cx)) {
                     log::debug!("sidebar menu pick after app drop: {err:#}");

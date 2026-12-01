@@ -126,32 +126,7 @@ impl Checkpoints {
 /// The files an edit tool's input names: Claude and Antigravity pass one
 /// path, Codex a `changes` list or map.
 pub fn edit_paths(input: &Value) -> Vec<String> {
-    const KEYS: [&str; 6] = [
-        "file_path",
-        "path",
-        "notebook_path",
-        "TargetFile",
-        "target_file",
-        "filePath",
-    ];
-    let mut paths: Vec<String> = KEYS
-        .iter()
-        .filter_map(|key| input.get(*key).and_then(Value::as_str))
-        .map(str::to_string)
-        .collect();
-    match input.get("changes") {
-        Some(Value::Array(items)) => paths.extend(
-            items
-                .iter()
-                .filter_map(|item| item.get("path").and_then(Value::as_str))
-                .map(str::to_string),
-        ),
-        Some(Value::Object(map)) => paths.extend(map.keys().cloned()),
-        _ => {}
-    }
-    let mut seen = std::collections::HashSet::new();
-    paths.retain(|path| !path.trim().is_empty() && seen.insert(path.clone()));
-    paths
+    crate::harness::tool_file_paths(input)
 }
 
 /// What a card's action does.
@@ -388,6 +363,10 @@ mod tests {
         assert_eq!(
             edit_paths(&json!({"TargetFile": "b.rs", "path": "b.rs"})),
             ["b.rs"]
+        );
+        assert_eq!(
+            edit_paths(&json!({"Path": "/repo/src/c.rs"})),
+            ["/repo/src/c.rs"]
         );
         assert_eq!(
             edit_paths(&json!({"changes": [{"path": "a"}, {"path": "b"}, {"kind": "x"}]})),

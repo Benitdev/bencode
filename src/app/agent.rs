@@ -1099,7 +1099,8 @@ impl BenCodeApp {
                     (turn.handle, turn.events, Some(remote))
                 })
             } else {
-                harness::spawn(&spawn).map(|(handle, events)| (handle, events, None))
+                let (handle, events) = harness::spawn_in_background(spawn);
+                Ok((handle, events, None))
             }
             .map_err(|err| format!("Failed to start {label}: {err:#}"))
         });
@@ -1906,11 +1907,10 @@ fn tool_block_mut<'a>(session: &'a mut SessionRow, call_id: &str) -> Option<&'a 
         .iter_mut()
         .rev()
         .find(|b| {
-            b.tool
-                .as_ref()
-                .and_then(|t| t.get("callId"))
-                .and_then(Value::as_str)
-                == Some(call_id)
+            b.tool.as_ref().is_some_and(|t| {
+                t.get("callId").and_then(Value::as_str) == Some(call_id)
+                    && t.get("status").and_then(Value::as_str) == Some("in_progress")
+            })
         })
         .map(Arc::make_mut)
 }
@@ -1927,6 +1927,7 @@ fn start_tool(session: &mut SessionRow, call_id: &str, name: &str, input: &Value
     };
     if let Some(existing) = tool_block_mut(session, call_id) {
         if let Some(tool) = existing.tool.as_mut().and_then(Value::as_object_mut) {
+            tool.insert("kind".into(), json!(kind));
             tool.insert("title".into(), json!(title));
             if !paths.is_empty() {
                 tool.insert("paths".into(), json!(paths));
@@ -1934,7 +1935,15 @@ fn start_tool(session: &mut SessionRow, call_id: &str, name: &str, input: &Value
         }
         return;
     }
-    let mut block = Block::new(format!("tool-{call_id}"), "tool", "");
+    // Codex restarts item numbering (`item_0`, …) on resumed turns: keep each
+    // block's element id unique when a call id repeats in a later turn.
+    let base_id = format!("tool-{call_id}");
+    let block_id = if session.blocks.iter().any(|b| b.id == base_id) {
+        format!("{base_id}-{now}-{}", session.blocks.len())
+    } else {
+        base_id
+    };
+    let mut block = Block::new(block_id, "tool", "");
     block.started_at = Some(now);
     let mut tool = json!({
         "callId": call_id,
@@ -1989,12 +1998,14 @@ pub(super) fn tool_kind(name: &str) -> &'static str {
     match name.to_ascii_lowercase().as_str() {
         "bash" | "shell" | "run_command" | "exec" => "execute",
         "edit"
+        | "edit_file"
         | "multiedit"
         | "write"
+        | "write_file"
         | "notebookedit"
         | "write_to_file"
         | "replace_file_content" => "edit",
-        "read" | "view_file" => "read",
+        "read" | "read_file" | "view_file" => "read",
         "grep" | "glob" | "websearch" | "grep_search" | "find_by_name" | "search_web" => "search",
         "task" | "agent" | "invoke_subagent" => "agent",
         "skill" => "skill",
@@ -2235,6 +2246,39 @@ mod tests {
             serde_json::from_value::<EditPatch>(kept.clone()).unwrap(),
             patch
         );
+    }
+
+    #[test]
+    fn reused_call_id_in_later_turn_does_not_overwrite_finished_tool() {
+        let mut s = session();
+        apply_event(
+            &mut s,
+            edit_start(
+                "item_28",
+                "Edit",
+                json!({ "changes": [{ "path": "/repo/src/a.rs", "kind": "update" }] }),
+            ),
+            1,
+        );
+        apply_event(&mut s, tool_finish("item_28", true), 2);
+        // A resumed Codex turn restarts numbering from item_0 and reuses item_28.
+        apply_event(
+            &mut s,
+            edit_start("item_28", "Bash", json!({ "command": "cargo test" })),
+            3,
+        );
+        apply_event(&mut s, tool_finish("item_28", true), 4);
+
+        assert_eq!(s.blocks.len(), 2);
+        assert_ne!(s.blocks[0].id, s.blocks[1].id);
+        let first = s.blocks[0].tool.as_ref().unwrap();
+        assert_eq!(first["kind"], "edit");
+        assert_eq!(first["title"], "/repo/src/a.rs");
+        assert_eq!(first["paths"], json!(["/repo/src/a.rs"]));
+        let second = s.blocks[1].tool.as_ref().unwrap();
+        assert_eq!(second["kind"], "execute");
+        assert_eq!(second["title"], "cargo test");
+        assert_eq!(second["status"], "completed");
     }
 
     fn edit_start(id: &str, name: &str, input: Value) -> AgentEvent {

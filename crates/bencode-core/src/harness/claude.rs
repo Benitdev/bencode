@@ -12,11 +12,10 @@ use serde_json::{Value, json};
 
 use crate::harness::attachments::{self, Attachment};
 use crate::harness::events::{AgentEvent, DoneStatus, PermissionRequest, TurnMetrics};
-use crate::harness::handle::HarnessProcessHandle;
 use crate::harness::patch::EditPatch;
-use crate::harness::process::{self, LineParser, ProcessSpec, StdinMode};
+use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::HarnessResolver;
-use crate::harness::{EventRx, PermissionPolicy, SpawnRequest, str_field, summarize_tool_input};
+use crate::harness::{PermissionPolicy, SpawnRequest, str_field, summarize_tool_input};
 
 pub mod session_files;
 mod shared_mcp;
@@ -30,7 +29,7 @@ const DENY_MESSAGE: &str = "User declined tool execution.";
 /// turn normally starts within a second or two.
 const RESUME_GRACE: Duration = Duration::from_secs(15);
 
-pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
+pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_claude().unwrap_or_else(|| "claude".into());
     let shared =
         (req.account.as_ref()).and_then(|profile| shared_mcp::config_file(profile, &req.cwd));
@@ -44,12 +43,10 @@ pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
                 user_message(&prompt_with_effort(req), &req.attachments)
             ),
         },
-        permission_responder: Some(permission_response),
-        can_steer: super::can_steer(super::HarnessKind::Claude, req.compact),
         account: req.account.clone(),
         env: super::app_env_with_computer(req),
     };
-    process::spawn(spec, ClaudeParser::default())
+    launch.spawn(spec, ClaudeParser::default())
 }
 
 /// `shared_mcp`: the file of the default account's MCP servers, for a
@@ -207,7 +204,7 @@ fn user_message(prompt: &str, files: &[Attachment]) -> String {
     .to_string()
 }
 
-fn permission_response(request: &PermissionRequest, allow: bool) -> String {
+pub(super) fn permission_response(request: &PermissionRequest, allow: bool) -> String {
     let decision = if allow {
         json!({ "behavior": "allow", "updatedInput": request.input })
     } else {

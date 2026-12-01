@@ -180,7 +180,7 @@ impl BenCodeApp {
         let menu = self.file_tree.menu.as_ref()?;
         let entries = self.tree_menu_entries(&menu.target);
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "explorer-menu",
@@ -191,19 +191,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                let updated = hover_app.update(cx, |this, cx| {
-                    if let Some(menu) = this.file_tree.menu.as_mut()
-                        && menu.active != ix
-                    {
-                        menu.active = ix;
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = updated {
-                    log::debug!("explorer menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_tree_menu(ix, cx)) {
                     log::debug!("explorer menu pick after app drop: {err:#}");

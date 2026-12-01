@@ -163,7 +163,7 @@ impl BenCodeApp {
     fn render_lightbox_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.lightbox_menu.as_ref()?;
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         Some(explorer_menu::render_menu_layered(
             MenuView {
                 id: "lightbox-menu",
@@ -175,19 +175,7 @@ impl BenCodeApp {
                 header: None,
             },
             LIGHTBOX_LAYER + 1,
-            move |ix, _, cx| {
-                let updated = hover_app.update(cx, |this, cx| {
-                    if let Some(menu) = this.lightbox_menu.as_mut()
-                        && menu.active != ix
-                    {
-                        menu.active = ix;
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = updated {
-                    log::debug!("lightbox menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_lightbox_menu(ix, cx)) {
                     log::debug!("lightbox menu pick after app drop: {err:#}");

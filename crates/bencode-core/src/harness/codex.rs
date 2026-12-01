@@ -11,13 +11,12 @@ use serde_json::{Value, json};
 
 use crate::harness::accounts::AccountProfile;
 use crate::harness::events::{AgentEvent, DoneStatus, TurnMetrics};
-use crate::harness::handle::HarnessProcessHandle;
 use crate::harness::probe::AppServer;
-use crate::harness::process::{self, LineParser, ProcessSpec, StdinMode};
+use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::HarnessResolver;
-use crate::harness::{EventRx, PermissionPolicy, SpawnRequest, str_field};
+use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 
-pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
+pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_codex().unwrap_or_else(|| "codex".into());
     let home = codex_home(req.account.as_ref());
     let spec = ProcessSpec {
@@ -25,12 +24,10 @@ pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
         args: build_args(req),
         cwd: req.cwd.clone(),
         stdin: StdinMode::Null,
-        permission_responder: None,
-        can_steer: false,
         account: req.account.clone(),
         env: super::app_env_with_computer(req),
     };
-    process::spawn(spec, CodexParser::for_session(home, req.resume_id.clone()))
+    launch.spawn(spec, CodexParser::for_session(home, req.resume_id.clone()))
 }
 
 /// The `CODEX_HOME` a spawned Codex process writes its session rollout under.

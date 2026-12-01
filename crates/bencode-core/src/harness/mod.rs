@@ -187,25 +187,70 @@ pub(crate) fn app_env_with_computer(req: &SpawnRequest) -> Vec<(String, String)>
     env
 }
 
-/// Starts one agent turn. Non-blocking apart from a fork/exec; safe to call
-/// from the UI thread or a background executor.
+/// Starts a local turn, waiting while the CLI is found (which may ask a
+/// copy its version), its profile set up and the process created: for a
+/// caller off the UI thread (the host, a translation). Launch errors come
+/// back here.
 pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
+    let (launch, handle, events) = launch_for(req);
+    start(req, launch)?;
+    Ok((handle, events))
+}
+
+/// Starts a local turn without waiting: what `spawn` waits for runs on the
+/// harness runtime, and a launch error arrives as `Error` then
+/// `Done(Failed)`. The handle works at once: a stop before the process
+/// exists means it is never started, a follow-up is sent once it is.
+pub fn spawn_in_background(req: SpawnRequest) -> (HarnessProcessHandle, EventRx) {
+    let (launch, handle, events) = launch_for(&req);
+    runtime::runtime().spawn_blocking(move || {
+        let errors = launch.event_tx.clone();
+        if let Err(err) = start(&req, launch) {
+            let message = format!("Failed to start {}: {err:#}", req.harness.label());
+            log::error!("{message}");
+            // The run was dropped: nobody is left to tell.
+            let _ = errors.send(AgentEvent::Error(message));
+            let _ = errors.send(AgentEvent::Done(DoneStatus::Failed));
+        }
+    });
+    (handle, events)
+}
+
+fn launch_for(req: &SpawnRequest) -> (process::Launch, HarnessProcessHandle, EventRx) {
+    process::Launch::new(
+        permission_responder(req.harness),
+        can_steer(req.harness, req.compact),
+    )
+}
+
+/// Finds `req.harness`'s CLI and starts it. May block.
+fn start(req: &SpawnRequest, launch: process::Launch) -> Result<()> {
     if !std::path::Path::new(&req.cwd).is_dir() {
         bail!("working directory does not exist: {}", req.cwd);
     }
     match req.harness {
-        HarnessKind::Claude => claude::spawn(req),
-        HarnessKind::Antigravity => antigravity::spawn(req),
-        HarnessKind::Codex => codex::spawn(req),
-        HarnessKind::Grok => grok::spawn(req),
-        HarnessKind::OpenCode => opencode::spawn(req),
+        HarnessKind::Claude => claude::spawn(req, launch),
+        HarnessKind::Antigravity => antigravity::spawn(req, launch),
+        HarnessKind::Codex => codex::spawn(req, launch),
+        HarnessKind::Grok => grok::spawn(req, launch),
+        HarnessKind::OpenCode => opencode::spawn(req, launch),
     }
 }
 
-/// Whether `harness` answers permission prompts through BenCode (its spawn
-/// gives the handle a responder): a remote turn's handle says the same.
+/// How BenCode answers `harness`'s permission prompts on its stdin, if it
+/// asks them there.
+fn permission_responder(harness: HarnessKind) -> Option<handle::PermissionResponder> {
+    match harness {
+        HarnessKind::Claude => Some(claude::permission_response),
+        HarnessKind::Grok | HarnessKind::Antigravity => Some(acp::permission_response),
+        HarnessKind::Codex | HarnessKind::OpenCode => None,
+    }
+}
+
+/// Whether `harness` answers permission prompts through BenCode (its
+/// handle has a responder): a remote turn's handle says the same.
 pub fn answers_permissions(harness: HarnessKind) -> bool {
-    matches!(harness, HarnessKind::Claude | HarnessKind::Grok)
+    permission_responder(harness).is_some()
 }
 
 /// Whether a turn of `harness` takes follow-ups while it runs
@@ -222,17 +267,94 @@ pub(crate) fn str_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
-/// One-line, human-readable summary of a tool call for approval prompts.
+/// Every file or directory path parameter name any supported harness sends,
+/// shared by ACP/Antigravity input normalization, edit tracking, and tool
+/// summaries. File-path keys come first (`..TOOL_FILE_PATH_COUNT`), followed
+/// by directory/search keys used by non-edit tools.
+pub(crate) const TOOL_PATH_KEYS: &[&str] = &[
+    "file_path",
+    "filePath",
+    "path",
+    "Path",
+    "notebook_path",
+    "TargetFile",
+    "target_file",
+    "AbsolutePath",
+    "absolute_path",
+    "File",
+    "target_directory",
+    "directory",
+    "DirectoryPath",
+    "SearchPath",
+];
+const TOOL_FILE_PATH_COUNT: usize = 10;
+
+/// The distinct, non-empty file paths a tool input names: single-file keys
+/// (`file_path`, `path`, `Path`, `filePath`, `TargetFile`, …) and Codex's
+/// `changes` list or map.
+pub fn tool_file_paths(input: &Value) -> Vec<String> {
+    let (file_keys, _) = TOOL_PATH_KEYS.split_at(TOOL_FILE_PATH_COUNT);
+    let mut paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |raw: &str| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            paths.push(trimmed.to_string());
+        }
+    };
+    for key in file_keys {
+        if let Some(path) = str_field(input, key) {
+            push(path);
+        }
+    }
+    match input.get("changes") {
+        Some(Value::Array(items)) => {
+            for item in items {
+                if let Some(path) = str_field(item, "path") {
+                    push(path);
+                }
+            }
+        }
+        Some(Value::Object(map)) => {
+            for path in map.keys() {
+                push(path);
+            }
+        }
+        _ => {}
+    }
+    paths
+}
+
+/// Formats one or more file paths as `first` or `first (+N)`.
+pub fn format_path_summary(first: &str, total: usize) -> String {
+    if total > 1 {
+        format!("{first} (+{})", total - 1)
+    } else {
+        first.to_string()
+    }
+}
+
+/// One-line, human-readable summary of a tool call for transcripts and approval
+/// prompts. File paths are kept whole so clicking a transcript chip can open
+/// them even when a worktree path is longer than [`SUMMARY_MAX_CHARS`].
 pub fn summarize_tool_input(tool: &str, input: &Value) -> String {
-    let preferred = [
-        "command",
-        "file_path",
-        "path",
-        "pattern",
-        "url",
-        "query",
-        "description",
-    ];
+    if let Some(command) = str_field(input, "command") {
+        return truncate_chars(command, SUMMARY_MAX_CHARS);
+    }
+    let file_paths = tool_file_paths(input);
+    if let Some(first) = file_paths.first() {
+        return format_path_summary(first, file_paths.len());
+    }
+    let (_, dir_keys) = TOOL_PATH_KEYS.split_at(TOOL_FILE_PATH_COUNT);
+    if let Some(dir) = dir_keys
+        .iter()
+        .find_map(|key| str_field(input, key))
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        return dir.to_string();
+    }
+    let preferred = ["pattern", "url", "query", "description"];
     let summary = preferred
         .iter()
         .find_map(|key| str_field(input, key))
@@ -255,6 +377,41 @@ fn truncate_chars(text: &str, max: usize) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_launch_error_in_the_background_ends_the_turn() {
+        let req = SpawnRequest {
+            harness: HarnessKind::Claude,
+            cwd: "/nonexistent/bencode-test".into(),
+            prompt: "hi".into(),
+            model: None,
+            permission: PermissionPolicy::Ask,
+            resume_id: None,
+            disable_hooks: false,
+            attachments: Vec::new(),
+            plan: false,
+            compact: false,
+            settings: Default::default(),
+            account: None,
+            computer_turn: None,
+            mcp_servers: Vec::new(),
+            app: None,
+            system_prompt: None,
+        };
+        let (handle, mut events) = spawn_in_background(req);
+        assert!(handle.can_steer());
+        let got: Vec<AgentEvent> = runtime::runtime().block_on(async {
+            let mut got = Vec::new();
+            while let Some(event) = events.recv().await {
+                got.push(event);
+            }
+            got
+        });
+        assert!(
+            matches!(&got[..], [AgentEvent::Error(message), AgentEvent::Done(DoneStatus::Failed)]
+            if message.starts_with("Failed to start Claude Code: working directory does not exist"))
+        );
+    }
 
     #[test]
     fn harness_ids_round_trip() {
@@ -281,6 +438,36 @@ mod tests {
         let long = "é".repeat(SUMMARY_MAX_CHARS + 10);
         let summary = summarize_tool_input("Bash", &json!({ "command": long }));
         assert_eq!(summary.chars().count(), SUMMARY_MAX_CHARS + 1);
+
+        // Long file paths stay untruncated so transcript chips stay clickable.
+        let long_path = format!("/Users/dev/{}/index.md", "segment/".repeat(25));
+        assert!(long_path.len() > SUMMARY_MAX_CHARS);
+        assert_eq!(
+            summarize_tool_input("Read", &json!({ "file_path": long_path })),
+            long_path
+        );
+        assert_eq!(
+            summarize_tool_input("Read", &json!({ "filePath": "/repo/a.rs" })),
+            "/repo/a.rs"
+        );
+        assert_eq!(
+            summarize_tool_input("NotebookEdit", &json!({ "notebook_path": "/repo/n.ipynb" })),
+            "/repo/n.ipynb"
+        );
+        assert_eq!(
+            summarize_tool_input(
+                "Edit",
+                &json!({ "changes": [{ "path": "/repo/a.rs", "kind": "update" }] })
+            ),
+            "/repo/a.rs"
+        );
+        assert_eq!(
+            summarize_tool_input(
+                "Edit",
+                &json!({ "changes": [{ "path": "/repo/a.rs" }, { "path": "/repo/b.rs" }] })
+            ),
+            "/repo/a.rs (+1)"
+        );
     }
 
     #[test]

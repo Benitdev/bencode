@@ -1,7 +1,8 @@
-//! MonoCode `NoteDetail` / `NoteEditor`: the open note's slug and project,
-//! title, tags, Add to chat and Delete, then its body as Preview or
-//! Source, where images can be dropped. The Source field wraps as
-//! MonoCode's does; it has no line numbers.
+//! MonoCode `NoteDetail` / `NoteEditor`: the open note's slug and project
+//! (Delete at the end of that line, as an artifact's header has it), title,
+//! tags, Add to chat, then its body as Preview or Source, where images can
+//! be dropped. The Source field wraps as MonoCode's does; it has no line
+//! numbers.
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::forms::Choice;
@@ -166,7 +167,20 @@ impl BenCodeApp {
                     .when(!note.slug.is_empty(), |el| {
                         el.child(div().min_w_0().truncate().child(note.slug.clone()))
                     })
-                    .child(self.render_note_project(note, cx)),
+                    .child(self.render_note_project(note, cx))
+                    // As an artifact's header has it: its own page's
+                    // destructive action, by name in the tooltip.
+                    .child(div().flex_1())
+                    .child(
+                        IconButton::new("note-delete", IconName::Trash2)
+                            .size(ControlSize::Sm)
+                            .variant(ButtonVariant::Ghost)
+                            .tooltip("Delete note")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.notes.pending_delete = Some(delete_id.clone());
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(
                 div()
@@ -197,16 +211,6 @@ impl BenCodeApp {
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.add_selected_note_to_chat(cx)),
                             ),
-                    )
-                    .child(
-                        Button::new("note-delete", "Delete")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm)
-                            .icon(IconName::Trash2)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.notes.pending_delete = Some(delete_id.clone());
-                                cx.notify();
-                            })),
                     ),
             )
             .when_some(self.notes.save_error.clone(), |el, error| {

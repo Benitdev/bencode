@@ -5,7 +5,7 @@ use std::time::Duration;
 use gpui::{App, Bounds, Entity, Pixels, Point};
 
 use super::{
-    menu::{Open, mark},
+    menu::{Mark, Open, mark},
     model::Menu,
 };
 
@@ -49,17 +49,27 @@ pub(super) fn hover(
         return later(state, menu, (depth, ix), HOLD, cx);
     }
     state.update(cx, |open, _| open.pending = None);
-    mark(state, menu, depth, ix, false, cx);
+    mark(state, menu, depth, ix, Mark::Hover, cx);
     if sub {
         later(state, menu, (depth, ix), OPEN, cx);
     }
 }
 
-/// The pointer left a row: its delayed mark is dropped.
-pub(super) fn leave(state: &Entity<Open>, over: (usize, usize), cx: &mut App) {
-    state.update(cx, |open, _| {
-        if open.over == Some(over) {
+/// Drop a hover mark on exit. A row that anchors an open submenu keeps its mark.
+pub(super) fn leave(state: &Entity<Open>, (depth, ix): (usize, usize), cx: &mut App) {
+    state.update(cx, |open, cx| {
+        if open.over == Some((depth, ix)) {
             (open.over, open.pending) = (None, None);
+        }
+        if depth + 1 == open.levels.len() {
+            let level = &mut open.levels[depth];
+            if level.pointer_mark && level.at == Some(ix) {
+                level.at = None;
+                level.name = Default::default();
+                level.row = Bounds::default();
+                level.pointer_mark = false;
+                cx.notify();
+            }
         }
     });
 }
@@ -80,7 +90,7 @@ fn later(
                 return log::debug!("menu: the pointer left row {ix} before it opened");
             }
             state_.update(cx, |open, _| open.pending = None);
-            mark(&state_, &menu, depth, ix, true, cx);
+            mark(&state_, &menu, depth, ix, Mark::OpenSubmenu, cx);
         });
     });
     state.update(cx, |open, _| open.pending = Some(task));

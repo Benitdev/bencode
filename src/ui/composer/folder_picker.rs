@@ -15,7 +15,7 @@ use super::focus_later;
 use super::search_popover::SearchPopover;
 use crate::app::BenCodeApp;
 use crate::app::session_folders::{FolderTarget, picker_rows};
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Ink, InteractiveSurface as _, Text, Tone as _};
 
 /// MonoCode `max-h-[min(240px,40vh)]`.
 const LIST_MAX_HEIGHT: f32 = 240.0;
@@ -149,14 +149,7 @@ impl BenCodeApp {
             .rounded(px(6.0))
             .text_size(Text::Md.px())
             .cursor_pointer()
-            .when(active, |el| el.bg(fg.fill(Fill::Selected)))
-            .when(!active, |el| el.hover(move |s| s.bg(fg.fill(Fill::Hover))))
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.folder_picker != Some(ix) {
-                    this.folder_picker = Some(ix);
-                    this.redraw_composer(cx);
-                }
-            }))
+            .ghost_surface(active, fg)
             .on_click(cx.listener(move |this, _, _, cx| this.pick_folder(ix, cx)));
         match target {
             FolderTarget::Existing(id) => {

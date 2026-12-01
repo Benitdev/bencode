@@ -68,6 +68,34 @@ fn a_right_click_keeps_the_selection_and_cuts_from_the_menu(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn leaving_a_hovered_menu_row_clears_the_enter_target(cx: &mut TestAppContext) {
+    let (input, cx) = right_clicked(cx);
+    let cut = cx.debug_bounds("menu-row-Cut").expect("the Cut row drew");
+    cx.simulate_mouse_move(cut.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    cx.simulate_mouse_move(
+        point(cut.right() + px(10.0), cut.top()),
+        None,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+
+    press("enter", cx);
+    input.read_with(cx, |input, _| {
+        assert!(input.menu.is_some());
+        assert_eq!(input.text(), "hello");
+    });
+
+    cx.simulate_mouse_move(cut.center(), None, Modifiers::none());
+    cx.run_until_parked();
+    press("enter", cx);
+    input.read_with(cx, |input, _| {
+        assert!(input.menu.is_none());
+        assert_eq!(input.text(), "");
+    });
+}
+
+#[gpui::test]
 fn escape_closes_the_menu_and_changes_nothing(cx: &mut TestAppContext) {
     let (input, cx) = right_clicked(cx);
     press("escape", cx);

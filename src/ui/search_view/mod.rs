@@ -42,7 +42,7 @@ use crate::ui::file_tree::resolve_entry_icon;
 use crate::ui::provider_icon::HarnessIcon;
 use crate::ui::quick_open::split_line_suffix;
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, Status, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, SearchField, Status, Text, Tone as _};
 
 const DIALOG_WIDTH: f32 = 680.0;
 const DIALOG_HEIGHT: f32 = 540.0;
@@ -399,28 +399,23 @@ impl BenCodeApp {
         )
     }
 
+    /// The app's search field (the navigator's), at a dialog's size: its
+    /// ring and brighter icon say it has the keyboard.
     fn render_search_field(&self, cx: &Context<Self>) -> impl IntoElement {
-        let fg = cx.theme().colors.fg;
         div()
             .flex()
             .flex_none()
             .items_center()
             .gap_3()
             .h(px(52.0))
-            .px_4()
+            .px_2p5()
             .border_b_1()
             .border_color(cx.theme().colors.border)
             .child(
-                Icon::new(IconName::Search)
-                    .size(IconSize::Md)
-                    .color(fg.ink(Ink::Secondary)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(Text::Lg.px())
-                    .child(self.search_modal_input.clone()),
+                SearchField::new("search-modal-field", &self.search_modal_input)
+                    .height(36.0)
+                    .radius(8.0)
+                    .text(Text::Lg, IconSize::Sm),
             )
             .child(Kbd::new("escape"))
     }

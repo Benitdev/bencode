@@ -322,6 +322,7 @@ impl BenCodeApp {
                                 .child(model)
                                 .children(self.render_limit_account_picker(
                                     session,
+                                    "Choose another account",
                                     ButtonVariant::Secondary,
                                     cx,
                                 ))
@@ -342,6 +343,7 @@ impl BenCodeApp {
     fn render_limit_account_picker(
         &self,
         session: &SessionRow,
+        label: &'static str,
         variant: ButtonVariant,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
@@ -367,7 +369,8 @@ impl BenCodeApp {
         });
         let id = SharedString::from(format!("limit-account-{}", session.id));
         Some(
-            DropdownMenu::new(id, "Choose another account", menu)
+            DropdownMenu::new(id, label, menu)
+                .size(ControlSize::Sm)
                 .variant(variant)
                 .into_any_element(),
         )
@@ -444,6 +447,8 @@ impl BenCodeApp {
         });
         Some(
             DropdownMenu::new(id, "Reset for free", menu)
+                .icon(IconName::RefreshCw)
+                .size(ControlSize::Sm)
                 .variant(variant)
                 .into_any_element(),
         )
@@ -681,11 +686,29 @@ impl BenCodeApp {
         let hover = fg.fill(Fill::Strong);
         let action = self.resume_control(session_id, limit, waiting, cx);
         let session = self.sessions.iter().find(|s| s.id == session_id);
-        let account =
-            session.and_then(|s| self.render_limit_account_picker(s, ButtonVariant::Ghost, cx));
+        let account = session.and_then(|s| {
+            self.render_limit_account_picker(s, "Switch account", ButtonVariant::Ghost, cx)
+        });
         let reset =
             session.and_then(|s| self.render_limit_reset_control(s, ButtonVariant::Ghost, cx));
         let dismiss_sid = session_id.to_string();
+        let dismiss = div()
+            .id(SharedString::from(format!("usage-dismiss-{session_id}")))
+            .size(px(24.0))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover))
+            .tooltip(Tooltip::text("Dismiss"))
+            .on_click(cx.listener(move |this, _, _, cx| this.dismiss_usage_limit(&dismiss_sid, cx)))
+            .child(
+                Icon::new(IconName::X)
+                    .size(IconSize::Xs)
+                    .color(fg.ink(Ink::Secondary)),
+            );
         Some(
             div()
                 .px_2()
@@ -693,10 +716,11 @@ impl BenCodeApp {
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(px(32.0))
+                        .items_start()
+                        .gap_1()
+                        .min_h(px(32.0))
                         .px_2()
+                        .py_1()
                         .rounded_t(px(10.0))
                         .border_1()
                         .border_b_0()
@@ -704,41 +728,52 @@ impl BenCodeApp {
                         .bg(colors.warning.opacity(0.10))
                         .text_size(Text::Base.px())
                         .child(
-                            Icon::new(IconName::Gauge)
-                                .size(IconSize::Xs)
-                                .color(colors.warning),
-                        )
-                        .child(
                             div()
-                                .flex_none()
-                                .text_color(fg.ink(Ink::Strong))
-                                .child("Usage limit reached"),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(status))
-                        .children(account)
-                        .children(reset)
-                        .child(action)
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("usage-dismiss-{session_id}")))
-                                .size(px(24.0))
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .flex_none()
+                                .flex_wrap()
                                 .items_center()
-                                .justify_center()
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .tooltip(Tooltip::text("Dismiss"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.dismiss_usage_limit(&dismiss_sid, cx)
-                                }))
+                                .justify_between()
+                                .gap_x_2()
+                                .gap_y_0p5()
                                 .child(
-                                    Icon::new(IconName::X)
-                                        .size(IconSize::Xs)
-                                        .color(fg.ink(Ink::Secondary)),
+                                    div()
+                                        .h(px(24.0))
+                                        .max_w_full()
+                                        .min_w_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            Icon::new(IconName::Gauge)
+                                                .size(IconSize::Xs)
+                                                .color(colors.warning),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_color(fg.ink(Ink::Strong))
+                                                .child("Usage limit reached"),
+                                        )
+                                        .when(!status.is_empty(), |el| {
+                                            el.child(div().min_w_0().truncate().child(status))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .max_w_full()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_x_1()
+                                        .gap_y_0p5()
+                                        .children(account)
+                                        .children(reset)
+                                        .child(action),
                                 ),
-                        ),
+                        )
+                        .child(dismiss),
                 )
                 .into_any_element(),
         )

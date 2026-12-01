@@ -420,7 +420,7 @@ impl BenCodeApp {
             .filter(|m| m.session_id == session_id && m.end == end)?;
         let entries = self.handoff_entries(menu);
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         Some(explorer_menu::render_menu(
             MenuView {
                 id: "handoff-menu",
@@ -431,19 +431,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                let hovered = hover_app.update(cx, |this, cx| {
-                    if let Some(open) = &mut this.composer_menus.handoff
-                        && open.active != ix
-                    {
-                        open.active = ix;
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = hovered {
-                    log::debug!("handoff menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_handoff(ix, cx)) {
                     log::debug!("handoff pick after app drop: {err:#}");

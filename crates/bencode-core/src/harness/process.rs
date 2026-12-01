@@ -71,9 +71,6 @@ pub struct ProcessSpec {
     pub args: Vec<String>,
     pub cwd: String,
     pub stdin: StdinMode,
-    pub permission_responder: Option<PermissionResponder>,
-    /// Whether the parser takes follow-ups mid-turn (`LineParser::steer`).
-    pub can_steer: bool,
     /// The account profile the child signs in with, if not the default.
     pub account: Option<AccountProfile>,
     /// More environment for the child (OpenCode's inline config).
@@ -83,93 +80,124 @@ pub struct ProcessSpec {
 type EventRx = mpsc::UnboundedReceiver<AgentEvent>;
 type StderrTail = Arc<Mutex<VecDeque<String>>>;
 
-/// Spawns the child on the harness runtime. Safe to call from any thread.
-pub fn spawn(
-    spec: ProcessSpec,
-    parser: impl LineParser,
-) -> Result<(HarnessProcessHandle, EventRx)> {
-    let _guard = runtime().enter();
-
-    let mut cmd = Command::new(&spec.program);
-    cmd.current_dir(&spec.cwd)
-        .args(&spec.args)
-        .env("PATH", child_path(&spec.program))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    // Isolate the harness in its own process group so `retire()` signals
-    // descendants (dev servers, subshells) too rather than stranding them.
-    #[cfg(unix)]
-    cmd.process_group(0);
-    if let Some(account) = &spec.account {
-        account.apply_async(&mut cmd);
-    }
-    cmd.envs(spec.env.iter().map(|(key, value)| (key, value)));
-    cmd.stdin(match spec.stdin {
-        StdinMode::Null => Stdio::null(),
-        StdinMode::Protocol { .. } => Stdio::piped(),
-    });
-
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("failed to start {}", spec.program.display()))?;
-
-    let stdout = child.stdout.take().context("child stdout unavailable")?;
-    let stderr = child.stderr.take().context("child stderr unavailable")?;
-
-    let (event_tx, event_rx) = mpsc::unbounded_channel();
-    let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
-    let (cancel_tx, cancel_rx) = oneshot::channel();
-
-    if let StdinMode::Protocol { initial } = spec.stdin {
-        let stdin = child.stdin.take().context("child stdin unavailable")?;
-        let _ = stdin_tx.send(StdinMsg::Line(initial));
-        tokio::spawn(write_stdin(stdin, stdin_rx));
-    }
-
-    let stderr_tail: StderrTail = Arc::default();
-    let stderr_task = tokio::spawn(capture_stderr(stderr, stderr_tail.clone()));
-
-    let (steer_tx, steer_rx) = if spec.can_steer {
-        let (tx, rx) = mpsc::unbounded_channel();
-        (Some(tx), Some(rx))
-    } else {
-        (None, None)
-    };
-    let ended = Arc::new(Ended::default());
-    let handle = HarnessProcessHandle::new(
-        stdin_tx.clone(),
-        cancel_tx,
-        spec.permission_responder,
-        steer_tx,
-        ended.clone(),
-    );
-    tokio::spawn(pump(PumpCtx {
-        child,
-        stdout,
-        parser,
-        event_tx,
-        stdin_tx,
-        cancel_rx,
-        steer_rx,
-        stderr_task,
-        stderr_tail,
-        _ended: EndOnDrop(ended),
-    }));
-
-    Ok((handle, event_rx))
+/// The worker's half of a local run. Its handle is live while the worker
+/// is still finding the CLI and preparing the command.
+pub(super) struct Launch {
+    pub(super) event_tx: mpsc::UnboundedSender<AgentEvent>,
+    stdin_tx: mpsc::UnboundedSender<StdinMsg>,
+    stdin_rx: mpsc::UnboundedReceiver<StdinMsg>,
+    cancel_rx: oneshot::Receiver<()>,
+    steer_rx: Option<mpsc::UnboundedReceiver<Steer>>,
+    ended: EndOnDrop,
 }
 
-async fn write_stdin(mut stdin: ChildStdin, mut rx: mpsc::UnboundedReceiver<StdinMsg>) {
-    while let Some(msg) = rx.recv().await {
-        match msg {
-            StdinMsg::Line(line) => {
-                if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
-                    break;
-                }
-            }
-            StdinMsg::Close => break,
+impl Launch {
+    pub(super) fn new(
+        responder: Option<PermissionResponder>,
+        can_steer: bool,
+    ) -> (Self, HarnessProcessHandle, EventRx) {
+        let (event_tx, events) = mpsc::unbounded_channel();
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let (steer_tx, steer_rx) = can_steer.then(mpsc::unbounded_channel).unzip();
+        let ended = Arc::new(Ended::default());
+        let handle = HarnessProcessHandle::new(
+            stdin_tx.clone(),
+            cancel_tx,
+            responder,
+            steer_tx,
+            ended.clone(),
+        );
+        (
+            Self {
+                event_tx,
+                stdin_tx,
+                stdin_rx,
+                cancel_rx,
+                steer_rx,
+                ended: EndOnDrop(ended),
+            },
+            handle,
+            events,
+        )
+    }
+
+    pub(super) fn spawn(self, spec: ProcessSpec, parser: impl LineParser) -> Result<()> {
+        let _guard = runtime().enter();
+
+        let mut cmd = Command::new(&spec.program);
+        cmd.current_dir(&spec.cwd)
+            .args(&spec.args)
+            .env("PATH", child_path(&spec.program))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        // Isolate the harness in its own process group so `retire()` signals
+        // descendants (dev servers, subshells) too rather than stranding them.
+        #[cfg(unix)]
+        cmd.process_group(0);
+        if let Some(account) = &spec.account {
+            account.apply_async(&mut cmd);
         }
+        cmd.envs(spec.env.iter().map(|(key, value)| (key, value)));
+        cmd.stdin(match spec.stdin {
+            StdinMode::Null => Stdio::null(),
+            StdinMode::Protocol { .. } => Stdio::piped(),
+        });
+
+        // Stopped while the CLI was looked up: it is never started.
+        if !self.cancel_rx.is_empty() {
+            let _ = self.event_tx.send(AgentEvent::Done(DoneStatus::Cancelled));
+            return Ok(());
+        }
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("failed to start {}", spec.program.display()))?;
+
+        let stdout = child.stdout.take().context("child stdout unavailable")?;
+        let stderr = child.stderr.take().context("child stderr unavailable")?;
+
+        if let StdinMode::Protocol { initial } = spec.stdin {
+            let stdin = child.stdin.take().context("child stdin unavailable")?;
+            tokio::spawn(write_stdin(stdin, initial, self.stdin_rx));
+        }
+
+        let stderr_tail: StderrTail = Arc::default();
+        let stderr_task = tokio::spawn(capture_stderr(stderr, stderr_tail.clone()));
+
+        tokio::spawn(pump(PumpCtx {
+            child,
+            stdout,
+            parser,
+            event_tx: self.event_tx,
+            stdin_tx: self.stdin_tx,
+            cancel_rx: self.cancel_rx,
+            steer_rx: self.steer_rx,
+            stderr_task,
+            stderr_tail,
+            _ended: self.ended,
+        }));
+
+        Ok(())
+    }
+}
+
+/// Writes `initial` (the protocol's opening) first: a line the handle
+/// queued while the CLI was being found goes after it.
+async fn write_stdin(
+    mut stdin: ChildStdin,
+    initial: String,
+    mut rx: mpsc::UnboundedReceiver<StdinMsg>,
+) {
+    let mut line = Some(initial);
+    while let Some(text) = line {
+        if stdin.write_all(text.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+            break;
+        }
+        line = match rx.recv().await {
+            Some(StdinMsg::Line(next)) => Some(next),
+            Some(StdinMsg::Close) | None => None,
+        };
     }
     // Dropping stdin sends EOF so protocol-mode children exit after the turn.
 }
@@ -425,14 +453,21 @@ mod tests {
         }
     }
 
+    fn spawn(
+        spec: ProcessSpec,
+        parser: impl LineParser,
+    ) -> Result<(HarnessProcessHandle, EventRx)> {
+        let (launch, handle, events) = Launch::new(None, false);
+        launch.spawn(spec, parser)?;
+        Ok((handle, events))
+    }
+
     fn sh(script: &str) -> ProcessSpec {
         ProcessSpec {
             program: PathBuf::from("/bin/sh"),
             args: vec!["-c".into(), script.into()],
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
             stdin: StdinMode::Null,
-            permission_responder: None,
-            can_steer: false,
             account: None,
             env: Vec::new(),
         }
@@ -477,6 +512,20 @@ mod tests {
         let (handle, rx) = spawn(sh("sleep 30"), EchoParser).unwrap();
         handle.cancel();
         assert_eq!(collect(rx), vec![AgentEvent::Done(DoneStatus::Cancelled)]);
+    }
+
+    #[test]
+    fn stopping_during_setup_skips_the_child() {
+        let (launch, handle, events) = Launch::new(None, false);
+        handle.cancel();
+        let mut spec = sh("");
+        spec.program = "/missing/bencode-test-cli".into();
+        launch.spawn(spec, EchoParser).unwrap();
+        assert_eq!(
+            collect(events),
+            vec![AgentEvent::Done(DoneStatus::Cancelled)]
+        );
+        assert!(handle.wait_ended(std::time::Duration::ZERO));
     }
 
     #[test]
@@ -526,6 +575,24 @@ mod tests {
             collect(rx),
             vec![
                 AgentEvent::TextDelta("got:hello".into()),
+                AgentEvent::Done(DoneStatus::Completed)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_opening_goes_before_a_line_queued_during_setup() {
+        let (launch, handle, rx) = Launch::new(None, false);
+        assert!(handle.send_line("queued"));
+        let mut spec = sh("read a; read b; echo \"$a,$b\"");
+        spec.stdin = StdinMode::Protocol {
+            initial: "opening\n".into(),
+        };
+        launch.spawn(spec, EchoParser).unwrap();
+        assert_eq!(
+            collect(rx),
+            vec![
+                AgentEvent::TextDelta("opening,queued".into()),
                 AgentEvent::Done(DoneStatus::Completed)
             ]
         );
@@ -592,10 +659,10 @@ mod tests {
         spec.stdin = StdinMode::Protocol {
             initial: "hello\n".into(),
         };
-        spec.can_steer = true;
-        let (handle, rx) = spawn(spec, Steered::default()).unwrap();
+        let (launch, handle, rx) = Launch::new(None, true);
         assert!(handle.can_steer());
         assert!(handle.steer("also this", &[]));
+        launch.spawn(spec, Steered::default()).unwrap();
         assert_eq!(
             collect(rx),
             vec![
@@ -641,10 +708,11 @@ mod tests {
 
     #[test]
     fn dropping_handle_does_not_panic_pump() {
-        let mut spec = sh("sleep 0.05; echo one; echo two");
-        spec.can_steer = true;
-        let (handle, rx) = spawn(spec, EchoParser).unwrap();
+        let (launch, handle, rx) = Launch::new(None, true);
         drop(handle);
+        launch
+            .spawn(sh("sleep 0.05; echo one; echo two"), EchoParser)
+            .unwrap();
         assert_eq!(
             collect(rx),
             vec![

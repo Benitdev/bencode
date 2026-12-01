@@ -1397,8 +1397,8 @@ pub(crate) fn kind_from_variant(variant: &str) -> Option<&'static str> {
     Some(match key.as_str() {
         "readfile" | "read" => "read",
         "listdir" => "list",
-        "write" | "edit" | "searchreplace" => "edit",
-        "bash" | "execute" | "runterminalcommand" | "runterminalcmd" => "execute",
+        "write" | "writefile" | "edit" | "editfile" | "searchreplace" => "edit",
+        "bash" | "execute" | "runcommand" | "runterminalcommand" | "runterminalcmd" => "execute",
         "grep" | "search" | "websearch" => "search",
         "webfetch" => "fetch",
         "agent" | "task" | "subagent" | "invokesubagent" => "agent",
@@ -1417,6 +1417,8 @@ pub(crate) struct ToolFields {
     /// What the agent calls the tool (Grok's `x.ai/tool` name or input
     /// variant, else ACP's `name`).
     pub(crate) meta_name: Option<String>,
+    /// First path reported in ACP's `locations` array, if any.
+    pub(crate) location: Option<String>,
     pub(crate) input: Option<Map<String, Value>>,
 }
 
@@ -1449,6 +1451,17 @@ impl ToolFields {
                 .filter(|t| !t.is_empty())
                 .map(String::from)
         };
+        let location = [update.get("locations"), tool.get("locations")]
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_array)
+            .flatten()
+            .find_map(|entry| {
+                str_field(entry, "path")
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(String::from)
+            });
         Self {
             call_id: ["toolCallId", "tool_call_id"]
                 .iter()
@@ -1476,6 +1489,7 @@ impl ToolFields {
                 .or_else(|| (!variant.is_empty()).then(|| variant.to_string()))
                 .or_else(|| text(Some(update), "name"))
                 .or_else(|| text(Some(tool), "name")),
+            location,
             input,
         }
     }
@@ -1494,28 +1508,14 @@ impl ToolFields {
     }
 
     /// The call's input, with the agent's spellings (Grok's, Antigravity's
-    /// `CommandLine`, `TargetFile`, …) also under the keys the transcript's
-    /// one-line summary and the review's edit tracking read, and the call's
-    /// title when nothing else describes it.
+    /// `CommandLine`, `Path`, `TargetFile`, …) also under the keys the
+    /// transcript's one-line summary and the review's edit tracking read, and
+    /// the call's title when nothing else describes it.
     pub(crate) fn summary_input(&self) -> Value {
         let mut input = self.input.clone().unwrap_or_default();
         let aliases: [(&str, &[&str]); 7] = [
             ("command", &["CommandLine"]),
-            (
-                "path",
-                &[
-                    "absolute_path",
-                    "file_path",
-                    "target_file",
-                    "target_directory",
-                    "directory",
-                    "AbsolutePath",
-                    "TargetFile",
-                    "File",
-                    "DirectoryPath",
-                    "SearchPath",
-                ],
-            ),
+            ("path", crate::harness::TOOL_PATH_KEYS),
             ("pattern", &["Pattern"]),
             ("query", &["search", "Query"]),
             ("url", &["Url", "URL"]),
@@ -1523,13 +1523,23 @@ impl ToolFields {
             ("description", &["toolSummary", "toolAction", "Role"]),
             ("prompt", &["Prompt"]),
         ];
+        let non_empty = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
         for (key, spellings) in aliases {
-            if input.contains_key(key) {
+            if input.get(key).is_some_and(non_empty) {
                 continue;
             }
-            if let Some(value) = spellings.iter().find_map(|name| input.get(*name).cloned()) {
+            if let Some(value) = spellings
+                .iter()
+                .find_map(|name| input.get(*name).filter(|v| non_empty(v)).cloned())
+            {
                 input.insert(key.into(), value);
             }
+        }
+        if !input.get("path").is_some_and(non_empty)
+            && !input.get("file_path").is_some_and(non_empty)
+            && let Some(location) = &self.location
+        {
+            input.insert("path".into(), json!(location));
         }
         let described = [
             "command",

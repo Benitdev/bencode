@@ -258,7 +258,7 @@ impl BenCodeApp {
     ) -> AnyElement {
         let entries = self.terminal_menu_entries(menu.target, cx);
         let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
+        let (pick_app, close_app) = (entity.clone(), entity);
         explorer_menu::render_menu(
             explorer_menu::MenuView {
                 id: "terminal-menu",
@@ -273,23 +273,7 @@ impl BenCodeApp {
                 focus: &self.composer_menus.focus,
                 header: None,
             },
-            move |ix, _, cx| {
-                let updated = hover_app.update(cx, |this, cx| {
-                    let moved = this.terminals_mut(cx, |docks| match docks.menu.as_mut() {
-                        Some(menu) if menu.active != ix => {
-                            menu.active = ix;
-                            true
-                        }
-                        _ => false,
-                    });
-                    if moved {
-                        cx.notify();
-                    }
-                });
-                if let Err(err) = updated {
-                    log::debug!("terminal menu hover after app drop: {err:#}");
-                }
-            },
+            None,
             move |ix, _, cx| {
                 if let Err(err) = pick_app.update(cx, |this, cx| this.pick_terminal_menu(ix, cx)) {
                     log::debug!("terminal menu pick after app drop: {err:#}");

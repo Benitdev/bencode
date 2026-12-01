@@ -107,6 +107,8 @@ pub struct SearchField {
     key_context: Option<&'static str>,
     height: f32,
     radius: f32,
+    text: Text,
+    icon_size: IconSize,
 }
 
 impl SearchField {
@@ -120,7 +122,16 @@ impl SearchField {
             key_context: None,
             height: 28.0,
             radius: 7.0,
+            text: Text::Base,
+            icon_size: IconSize::Xs,
         }
+    }
+
+    /// The query's type size and the icon's, for a field heading a dialog.
+    pub fn text(mut self, text: Text, icon: IconSize) -> Self {
+        self.text = text;
+        self.icon_size = icon;
+        self
     }
 
     pub fn rest(mut self, fill: Fill) -> Self {
@@ -193,7 +204,7 @@ impl RenderOnce for SearchField {
             .when(self.icon, |el| {
                 el.child(
                     Icon::new(IconName::Search)
-                        .size(IconSize::Xs)
+                        .size(self.icon_size)
                         .color(icon_color),
                 )
             })
@@ -202,7 +213,7 @@ impl RenderOnce for SearchField {
                     .when_some(self.key_context, |el, ctx| el.key_context(ctx))
                     .flex_1()
                     .min_w_0()
-                    .text_size(Text::Base.px())
+                    .text_size(self.text.px())
                     .text_color(fg)
                     .child(self.input),
             )

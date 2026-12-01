@@ -11,7 +11,9 @@ use crate::{
     forms::{Down, Enter, OnValue, Pick, Run, TextInput, Up},
     motion,
     primitives::{Backdrop, FocusScope, Icon, IconName, frost, give_back, take_focus},
-    theme::{ActiveTheme, ControlSize, Elevation, Fill, IconSize, Radius, TextSize, Tone as _},
+    theme::{
+        ActiveTheme, ControlSize, Elevation, IconSize, InteractiveSurface as _, Radius, TextSize,
+    },
 };
 
 pub use kinds::SearchPalette;
@@ -177,7 +179,7 @@ impl Palette {
                 );
             }
             for row in group.rows {
-                let (here, pick, hover) = (ix, pick.clone(), cursor.clone());
+                let (here, pick) = (ix, pick.clone());
                 children.push(
                     div()
                         .id(("row", ix))
@@ -191,16 +193,8 @@ impl Palette {
                         .h(theme.control_height(ControlSize::Lg))
                         .px_2()
                         .rounded(theme.radius(Radius::Md))
-                        .when(ix == at, |row| row.bg(colors.fg.fill(Fill::Selected)))
+                        .ghost_surface(ix == at, colors.fg)
                         .cursor_pointer()
-                        .on_mouse_move(move |_, _, cx| {
-                            if hover.read(cx).at != here {
-                                hover.update(cx, |cursor, cx| {
-                                    cursor.at = here;
-                                    cx.notify();
-                                });
-                            }
-                        })
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();

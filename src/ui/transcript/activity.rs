@@ -917,6 +917,32 @@ fn display_path(path: &str, cwd: &str) -> String {
         .to_string()
 }
 
+/// Strips the `"File "` prefix from older Antigravity ACP tool titles where
+/// `Path` was not yet mapped and the fallback used the display title verbatim.
+fn clean_tool_path(target: &str) -> &str {
+    target
+        .strip_prefix("File ")
+        .map(str::trim_start)
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(target)
+}
+
+/// The full file paths kept on an edit tool block (`start_tool`). Preferring
+/// them over `title` lets Codex multi-file edits (and older blocks whose title
+/// held raw `changes` JSON or a truncated path) display and open cleanly.
+fn tool_paths(block: &Block) -> Vec<&str> {
+    block
+        .tool
+        .as_ref()
+        .and_then(|t| t.get("paths"))
+        .and_then(|p| p.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 /// MonoCode `composeToolTitle` reduced to BenCode's tool kinds: the verb, the
 /// target, and the file to open when the target is one.
 pub(crate) fn tool_label(
@@ -925,16 +951,29 @@ pub(crate) fn tool_label(
 ) -> (Option<&'static str>, String, Option<String>) {
     let target = turns::tool_target(block);
     match turns::tool_kind_name(block) {
-        "read" => (
-            Some("Read"),
-            display_path(target, cwd),
-            Some(target.to_string()),
-        ),
-        "edit" => (
-            Some("Edit"),
-            display_path(target, cwd),
-            Some(target.to_string()),
-        ),
+        "read" => {
+            let path = clean_tool_path(target);
+            (
+                Some("Read"),
+                display_path(path, cwd),
+                Some(path.to_string()),
+            )
+        }
+        "edit" => {
+            let paths = tool_paths(block);
+            if let Some(&first) = paths.first() {
+                let label =
+                    crate::harness::format_path_summary(&display_path(first, cwd), paths.len());
+                (Some("Edit"), label, Some(first.to_string()))
+            } else {
+                let path = clean_tool_path(target);
+                (
+                    Some("Edit"),
+                    display_path(path, cwd),
+                    Some(path.to_string()),
+                )
+            }
+        }
         "search" => (Some("Find"), target.to_string(), None),
         "skill" => (Some("Skill"), target.to_string(), None),
         _ if target.is_empty() => (None, "Working".to_string(), None),
@@ -968,6 +1007,46 @@ mod tests {
         let (verb, target, file) = tool_label(&block, "/repo");
         assert_eq!((verb, target.as_str()), (Some("Read"), "src/a.rs"));
         assert_eq!(file.as_deref(), Some("/repo/src/a.rs"));
+        block.tool = Some(
+            serde_json::json!({"kind": "read", "title": "File src/ui/composer/usage_limit.rs"}),
+        );
+        let (verb, target, file) = tool_label(&block, "/repo");
+        assert_eq!(
+            (verb, target.as_str(), file.as_deref()),
+            (
+                Some("Read"),
+                "src/ui/composer/usage_limit.rs",
+                Some("src/ui/composer/usage_limit.rs")
+            )
+        );
+        block.tool = Some(serde_json::json!({"kind": "edit", "title": "File /repo/src/a.rs"}));
+        let (verb, target, file) = tool_label(&block, "/repo");
+        assert_eq!(
+            (verb, target.as_str(), file.as_deref()),
+            (Some("Edit"), "src/a.rs", Some("/repo/src/a.rs"))
+        );
+        // Legacy Codex edit blocks whose title holds raw changes JSON or a later
+        // command still display and open via `paths`.
+        block.tool = Some(serde_json::json!({
+            "kind": "edit",
+            "title": "{\"changes\":[{\"path\":\"/repo/src/a.rs\"}]}",
+            "paths": ["/repo/src/a.rs"]
+        }));
+        let (verb, target, file) = tool_label(&block, "/repo");
+        assert_eq!(
+            (verb, target.as_str(), file.as_deref()),
+            (Some("Edit"), "src/a.rs", Some("/repo/src/a.rs"))
+        );
+        block.tool = Some(serde_json::json!({
+            "kind": "edit",
+            "title": "/repo/src/a.rs (+2)",
+            "paths": ["/repo/src/a.rs", "/repo/src/b.rs", "/repo/src/c.rs"]
+        }));
+        let (verb, target, file) = tool_label(&block, "/repo");
+        assert_eq!(
+            (verb, target.as_str(), file.as_deref()),
+            (Some("Edit"), "src/a.rs (+2)", Some("/repo/src/a.rs"))
+        );
         block.tool = Some(serde_json::json!({"kind": "execute", "title": "cargo test\nmore"}));
         assert_eq!(tool_label(&block, "/repo").1, "cargo test");
     }

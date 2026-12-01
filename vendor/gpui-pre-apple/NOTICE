@@ -10,7 +10,10 @@ Modified for BenCode with MonoCode's backdrop blur (MonoCode's
   `MPSImageGaussianBlur` and writes it back inside the quad's rounded bounds
   (`blur_backdrop`), then goes on in a new pass. The layer stays readable
   (`framebufferOnly` off) in every build so the drawable can be copied.
-- src/shaders.metal: `backdrop_composite_vertex` / `_fragment`.
+- src/shaders.metal: `backdrop_composite_vertex` / `_fragment` (also
+  compresses blurred pixels above a dark-panel knee toward a dark ceiling,
+  scaled by the card's fade, so light text stays legible over bright images
+  or art without darkening BenCode's dark glass panels).
 
 GPUI draws a quad with rounded corners as pieces (its interior, corners
 squared off, and four strips, each the whole quad under its own mask), so

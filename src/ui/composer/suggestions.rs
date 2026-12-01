@@ -15,7 +15,7 @@ use crate::app::BenCodeApp;
 use crate::db::Note;
 use crate::skills::Skill;
 use crate::ui::quick_open::fuzzy_match;
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Ink, InteractiveSurface as _, Text, Tone as _};
 
 /// MonoCode `MAX_PICKER`, and the `/` list's cap.
 const MAX_PICKER: usize = 30;
@@ -392,7 +392,7 @@ impl BenCodeApp {
         )
     }
 
-    /// A row's frame: highlight, hover-to-highlight, click to insert.
+    /// A row's frame and input, shared by commands and mentions.
     fn suggestion_row(
         &self,
         ix: usize,
@@ -400,18 +400,14 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let (kind, insert) = (item.kind, item.insert.clone());
+        let fg = cx.theme().colors.fg;
         div()
             .id(("suggestion", ix))
             .w_full()
             .min_w_0()
             .rounded(px(6.0))
             .cursor_pointer()
-            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered && this.picker_index != ix {
-                    this.picker_index = ix;
-                    this.redraw_composer(cx);
-                }
-            }))
+            .ghost_surface(ix == self.picker_index, fg)
             .on_click(cx.listener(move |this, _, _, cx| this.apply_suggestion(kind, &insert, cx)))
     }
 
@@ -424,7 +420,6 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let colors = &cx.theme().colors;
-        let highlighted = ix == self.picker_index;
         let (icon, tint) = command_look(&item, colors);
         self.suggestion_row(ix, &item, cx)
             .flex()
@@ -432,7 +427,6 @@ impl BenCodeApp {
             .gap_2()
             .px_2()
             .py_1p5()
-            .when(highlighted, |el| el.bg(colors.fg.fill(Fill::Selected)))
             .child(
                 div()
                     .flex_none()
@@ -519,7 +513,6 @@ impl BenCodeApp {
             .h(px(ROW_HEIGHT))
             .px_2()
             .text_size(Text::Md.px())
-            .when(highlighted, |el| el.bg(colors.fg.fill(Fill::Selected)))
             .child(icon)
             .child(
                 div()

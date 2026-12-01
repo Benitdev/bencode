@@ -3,16 +3,13 @@ use bencode_ui::{
     forms::Slider,
     theme::{ActiveTheme, Mix},
 };
-use gpui::{Context, ParentElement, SharedString, Styled, div, prelude::*};
+use gpui::{Context, ParentElement, SharedString, Styled, div};
 use serde_json::{Map, Value};
 
 use crate::{
     app::BenCodeApp,
     harness::catalog::ModelSetting,
-    ui::{
-        scale::px,
-        tokens::{Fill, Text, Tone as _},
-    },
+    ui::{scale::px, tokens::Text},
 };
 
 pub(super) const ROW_HEIGHT: f32 = 56.0;
@@ -31,7 +28,6 @@ impl BenCodeApp {
         &self,
         setting: &ModelSetting,
         index: usize,
-        active: bool,
         cx: &Context<Self>,
     ) -> gpui::Div {
         let colors = &cx.theme().colors;
@@ -65,7 +61,6 @@ impl BenCodeApp {
             .justify_center()
             .gap(px(6.0))
             .rounded(px(8.0))
-            .when(active, |el| el.bg(colors.fg.fill(Fill::Selected)))
             .child(
                 div()
                     .flex()

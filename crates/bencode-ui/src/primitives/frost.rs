@@ -20,27 +20,15 @@ use crate::theme::ActiveTheme;
 #[cfg(target_os = "macos")]
 const BLUR: f32 = 24.0;
 
-/// How much of the base background a popup's frost lays over its blur.
-/// MonoCode's 2% of the content colour reads only over BenCode's own dark
-/// panels: over a bright picture or page the blur turns light and the
-/// light text vanishes. At this, a menu over white stays dark enough to
-/// read, and over the dark panels it looks as before.
-const POPOVER_BASE: f32 = 0.72;
-
-/// A popup's frost: the base background, lifted by the content colour at
-/// 2% (MonoCode `.popover-backdrop`), over the blur; `opaque` where there
-/// is no blur.
+/// A popup's frost: the content colour at 2% over the blur (MonoCode
+/// `.popover-backdrop`), `opaque` where there is no blur. The renderer
+/// compresses bright backdrops in `backdrop_composite_fragment`, so dark
+/// panels stay untouched without needing a dark tint over the blur.
 pub fn popover(radius: Pixels, opaque: Hsla, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let colors = &theme.colors;
     surface(
         radius,
-        theme.is_dark().then(|| {
-            colors
-                .bg
-                .blend(colors.fg.opacity(0.02))
-                .opacity(POPOVER_BASE)
-        }),
+        theme.is_dark().then(|| theme.colors.fg.opacity(0.02)),
         opaque,
     )
 }

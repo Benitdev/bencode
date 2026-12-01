@@ -4,17 +4,53 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [0.2.6] - Unreleased
+## [0.2.9] - 2026-12-01
 
-- Frosted popovers and dialogs no longer show a faint second frame inside
-  their border, square notches at the corners, or bits of the text behind
-  them along their edges: since GPUI 0.3.14 the glass was blurred in five
-  pieces, each rounded on its own. It is blurred whole again, and in fewer
-  passes.
-- Go to File (⌘P) and Search (⌘K) find a file written with its line, as
-  compilers, stack traces and agents write it (`src/app.rs:197`,
-  `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
-  nothing.
+- Frosted popovers and menus drop their dark base tint back to the original
+  2% light glass over dark panels; instead, the backdrop blur shader
+  adaptively compresses bright pixels (white images, diagrams, light art)
+  toward a dark ceiling so light text stays readable over bright backdrops
+  without darkening BenCode's own glass panels.
+- The composer's usage-limit notice wraps cleanly onto additional lines in
+  narrow panes instead of overflowing past its border, keeps the dismiss
+  button pinned to the top-right, and matches the small control size across
+  its Switch account, Reset for free and Resume at reset actions.
+- Opening files from transcript Read/Edit chips now works reliably across
+  all harnesses: Antigravity's `Path` parameter and ACP `locations`, Codex's
+  `changes` edits (including multi-file edits and previously saved threads),
+  OpenCode's `filePath`, Claude's `notebook_path`, and worktree file paths
+  longer than 160 characters (no longer truncated with `…`).
+- Resumed Codex turns no longer overwrite finished tool blocks from earlier
+  turns when item numbering (`item_0`, …) restarts.
+
+## [0.2.8] - 2026-11-30
+
+- Frosted popovers and menus use a lighter 30% base tint (matching dialogs,
+  down from 72%), so they stay translucent over BenCode's dark glass panels
+  instead of reading almost opaque.
+- A note's Delete is a trash icon at the end of its top line, as an
+  artifact's is, instead of a labelled button beside Add to chat.
+- The Graph header's hover fill follows the card's rounded corners
+  instead of showing square ones over them.
+- Menus and pickers clear the hover highlight as the pointer leaves a row.
+  Enter still follows the visible keyboard selection or the menu's default.
+
+## [0.2.7] - 2026-11-30
+
+- Sending a message no longer freezes the window for a moment the first
+  time after BenCode starts. Finding the agent's CLI (and asking it its
+  version, which can take a second just after login or an update) now runs
+  in the background for every agent, not as Enter is pressed.
+- An Antigravity turn on a machine asks for permission in BenCode, with
+  Allow and Deny, as one on this computer does.
+- Antigravity can create, search and update Backlog issues again: since
+  0.1.59 one untyped field in those three tools made `agy` leave them out,
+  so Gemini saw only the rest of the Backlog tools.
+- Text fields in frosted popovers and dialogs (Search, Go to File, the
+  command palette) show their caret again in the dark theme: the renderer
+  dropped a solid rectangle drawn after text over frosted glass. Search and
+  Go to File head with the navigator's search field, ringed in the accent
+  while it has the keyboard.
 - Sessions a bot starts can now report back to it: `report.ask` waits for
   the bot's (or the user's) answer, `report.escalate` flags a problem,
   `report.heartbeat` notes progress and `report.done` hands over an outcome
@@ -77,6 +113,25 @@ tagging (`docs/releasing.md`).
 - A new Bot can start from a template (Reviewer, Release manager, CI
   watcher, Triage): its soul is filled in and its suggested habits are
   added paused, so nothing runs until you turn one on.
+
+## [0.2.6] - 2026-11-27
+
+- Frosted popovers and dialogs no longer show a faint second frame inside
+  their border, square notches at the corners, or bits of the text behind
+  them along their edges: since GPUI 0.3.14 the glass was blurred in five
+  pieces, each rounded on its own. It is blurred whole again, and in fewer
+  passes.
+- Go to File (⌘P) and Search (⌘K) find a file written with its line, as
+  compilers, stack traces and agents write it (`src/app.rs:197`,
+  `src/app.rs:197:5`), and open it at that line; before, the `:197` matched
+  nothing.
+- Menus and popovers stay readable over a bright picture or web page: their
+  glass no longer blurs to near white under light text.
+- The effort slider in the model menus takes the theme's accent instead of
+  a fixed violet.
+- A thread a Bot started, shown over its Overview, no longer draws a second
+  card inside the Overview's.
+- Send sits as far from the Composer's bottom edge as from its right one.
 
 ## [0.2.5] - 2026-11-27
 

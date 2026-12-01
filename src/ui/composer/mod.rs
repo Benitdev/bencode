@@ -53,7 +53,7 @@ use crate::ui::baseline::{self, Line};
 use crate::ui::frost::{POPOVER_RADIUS, frost};
 use crate::ui::scale::px;
 use crate::ui::scrollbar;
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
 pub use mcp_picker::McpPicker;
 pub use menus::{MenuState, focus_later};
 use menus::{over_composer, popover_anchor, popover_surface};
@@ -1640,7 +1640,6 @@ impl BenCodeApp {
                 };
                 // MonoCode `flex items-start gap-2.5 rounded-lg px-2 py-2`.
                 let selected = mode == current_mode || ix == active;
-                let hover = colors.fg.fill(Fill::Hover);
                 div()
                     .id(SharedString::from(format!("perm-opt-{}", mode.id())))
                     .flex()
@@ -1650,18 +1649,7 @@ impl BenCodeApp {
                     .py_2()
                     .rounded(px(8.0))
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(colors.fg.fill(Fill::Selected)))
-                    .when(!selected, |el| el.hover(move |s| s.bg(hover)))
-                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                        if *hovered && this.composer_menus.access_index != ix {
-                            this.composer_menus.access_index = ix;
-                            if this.composer_menus.access_automation {
-                                this.redraw_regions(&[crate::ui::region::Region::Surface], cx);
-                            } else {
-                                this.redraw_composer(cx);
-                            }
-                        }
-                    }))
+                    .ghost_surface(selected, colors.fg)
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_access(mode, cx)))
                     .child(title_line_icon(Icon::new(icon).size(IconSize::Sm).color(icon_color)))
                     .child(

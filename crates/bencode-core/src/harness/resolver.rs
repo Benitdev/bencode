@@ -142,8 +142,9 @@ impl HarnessResolver {
     /// the earlier one (PATH first, the app bundles last, as in MonoCode).
     /// Asking each copy its version can take a few hundred ms, so a lone
     /// copy is used without asking, and the pick is kept until that file
-    /// goes away (or until Codex is installed, when none was found); the
-    /// startup model probe makes it off the UI thread.
+    /// goes away (or until Codex is installed, when none was found). The
+    /// startup model probe makes it; a turn's launch runs off the UI thread
+    /// (`harness::spawn_in_background`).
     pub fn resolve_codex() -> Option<PathBuf> {
         let mut pick = CODEX_PICK.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(path) = pick.as_ref().filter(|path| path.is_file()) {
