@@ -126,9 +126,10 @@ impl Checkpoints {
 /// The files an edit tool's input names: Claude and Antigravity pass one
 /// path, Codex a `changes` list or map.
 pub fn edit_paths(input: &Value) -> Vec<String> {
-    const KEYS: [&str; 6] = [
+    const KEYS: [&str; 7] = [
         "file_path",
         "path",
+        "Path",
         "notebook_path",
         "TargetFile",
         "target_file",
@@ -388,6 +389,10 @@ mod tests {
         assert_eq!(
             edit_paths(&json!({"TargetFile": "b.rs", "path": "b.rs"})),
             ["b.rs"]
+        );
+        assert_eq!(
+            edit_paths(&json!({"Path": "/repo/src/c.rs"})),
+            ["/repo/src/c.rs"]
         );
         assert_eq!(
             edit_paths(&json!({"changes": [{"path": "a"}, {"path": "b"}, {"kind": "x"}]})),

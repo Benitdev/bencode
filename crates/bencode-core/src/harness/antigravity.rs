@@ -429,6 +429,7 @@ fn with_common_keys(name: &str, input: &Value) -> Value {
         (
             "path",
             &[
+                "Path",
                 "AbsolutePath",
                 "TargetFile",
                 "File",
@@ -1397,5 +1398,63 @@ mod tests {
         let replies = sent(&mut parser);
         assert_eq!(replies[0]["id"], "3");
         assert_eq!(replies[0]["result"], json!({ "action": "decline" }));
+    }
+
+    #[test]
+    fn acp_file_tools_map_capitalized_path_and_locations_instead_of_title() {
+        let (mut parser, _) = opened(&acp_request(PermissionPolicy::Auto));
+        let read_call = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c1",
+                    "name": "read_file",
+                    "kind": "read",
+                    "title": "File src/ui/composer/usage_limit.rs",
+                    "status": "in_progress",
+                    "rawInput": { "Path": "/repo/src/ui/composer/usage_limit.rs" }
+                }
+            }
+        });
+        let events = parser.parse_line(&read_call.to_string());
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCallStart { id, name, input }
+                if id == "c1"
+                    && name == "Read"
+                    && input.get("path").and_then(Value::as_str)
+                        == Some("/repo/src/ui/composer/usage_limit.rs")
+                    && input.get("description").is_none()
+        )));
+
+        let edit_with_location = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "s1",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "c2",
+                    "name": "edit_file",
+                    "kind": "edit",
+                    "title": "File src/app.rs",
+                    "locations": [{ "path": "/repo/src/app.rs" }],
+                    "status": "in_progress",
+                    "rawInput": { "Target": "a", "Replacement": "b" }
+                }
+            }
+        });
+        let events = parser.parse_line(&edit_with_location.to_string());
+        assert!(events.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCallStart { id, name, input }
+                if id == "c2"
+                    && name == "Edit"
+                    && input.get("path").and_then(Value::as_str) == Some("/repo/src/app.rs")
+                    && input.get("description").is_none()
+        )));
     }
 }
