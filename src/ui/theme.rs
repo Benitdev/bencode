@@ -150,7 +150,7 @@ pub fn harness_color(id: &str, colors: &Palette) -> Hsla {
     if key.eq_ignore_ascii_case("claude") {
         c(0xd97757)
     } else if key.eq_ignore_ascii_case("codex") {
-        c(0x10a37f)
+        c(0x7a9dff)
     } else if key.eq_ignore_ascii_case("antigravity") {
         c(0x3186ff)
     } else if key.eq_ignore_ascii_case("omp") {
