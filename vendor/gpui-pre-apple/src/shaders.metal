@@ -1477,6 +1477,8 @@ struct BackdropCompositeParams {
   float2 viewport_size;
   float corner_radius;
   float fallback_alpha;
+  float fade;
+  float _pad;
 };
 
 vertex BackdropVertexOutput backdrop_composite_vertex(
@@ -1505,6 +1507,24 @@ fragment float4 backdrop_composite_fragment(BackdropVertexOutput input [[stage_i
     // frosted backing so light popup/tooltip text stays legible over web pages.
     float missing = max(0.0, params->fallback_alpha - soft.a);
     soft += float4(0.09, 0.09, 0.11, 1.0) * missing;
+  }
+  // Keep light text legible over bright backdrops (images, diagrams, bright
+  // art) without darkening BenCode's dark glass panels: leave pixels below the
+  // knee untouched and smoothly compress brighter ones toward the ceiling.
+  if (soft.a > 0.001 && params->fade > 0.0) {
+    float3 rgb = soft.rgb / soft.a;
+    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float peak = max(rgb.r, max(rgb.g, rgb.b));
+    float brightness = max(luma, peak * 0.5);
+    const float knee = 0.16;
+    const float ceiling = 0.24;
+    if (brightness > knee) {
+      float excess = brightness - knee;
+      float headroom = ceiling - knee;
+      float target = knee + headroom * (excess / (excess + headroom));
+      float scale = mix(1.0, target / brightness, params->fade);
+      soft.rgb *= scale;
+    }
   }
   float4 sharp = original.read(uint2(clamp(local, float2(0.), params->region_size - 1.)));
   // The pieces GPUI splits a rounded quad into each write their own part

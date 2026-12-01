@@ -4,6 +4,14 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.9] - Unreleased
+
+- Frosted popovers and menus drop their dark base tint back to the original
+  2% light glass over dark panels; instead, the backdrop blur shader
+  adaptively compresses bright pixels (white images, diagrams, light art)
+  toward a dark ceiling so light text stays readable over bright backdrops
+  without darkening BenCode's own glass panels.
+
 ## [0.2.8] - 2026-11-30
 
 - Frosted popovers and menus use a lighter 30% base tint (matching dialogs,

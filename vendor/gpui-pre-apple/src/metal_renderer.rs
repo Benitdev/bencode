@@ -879,7 +879,7 @@ impl MetalRenderer {
         let opaque_quads = scene
             .quads
             .iter()
-            .position(|quad| is_hole_punch(quad) || backdrop_sigma(quad).is_some())
+            .position(|quad| is_hole_punch(quad) || backdrop_blur(quad).is_some())
             .unwrap_or(scene.quads.len());
         bind_frame_inputs(&command_encoder, viewport_size, depth_scale);
 
@@ -939,7 +939,7 @@ impl MetalRenderer {
                             start = ix;
                             continue;
                         }
-                        let Some(sigma) = backdrop_sigma(quad) else {
+                        let Some((sigma, fade)) = backdrop_blur(quad) else {
                             ix += 1;
                             continue;
                         };
@@ -967,6 +967,7 @@ impl MetalRenderer {
                         self.blur_backdrop(
                             pieces,
                             sigma,
+                            fade,
                             fallback_alpha,
                             texture,
                             viewport_size,
@@ -1088,6 +1089,7 @@ impl MetalRenderer {
         &mut self,
         pieces: &[Quad],
         sigma: f32,
+        fade: f32,
         fallback_alpha: f32,
         target: &ProtocolObject<dyn MTLTexture>,
         viewport_size: Size<DevicePixels>,
@@ -1230,6 +1232,8 @@ impl MetalRenderer {
                 viewport_size: viewport,
                 corner_radius,
                 fallback_alpha,
+                fade,
+                _pad: 0.,
             };
             // SAFETY: Metal copies the parameters, which match the composite
             // shaders' `BackdropCompositeParams`.
@@ -2067,7 +2071,7 @@ pub fn backdrop_blur_marker(sigma: f32, tint_alpha: f32) -> Hsla {
 /// Below this the blur would not show; the quad is drawn as a plain tint.
 const BACKDROP_MIN_SIGMA: f32 = 0.5;
 
-fn backdrop_sigma(quad: &Quad) -> Option<f32> {
+fn backdrop_blur(quad: &Quad) -> Option<(f32, f32)> {
     let color = quad.border_color;
     if color.h != BACKDROP_MARKER_HUE || color.a != 0. || color.l <= 0. {
         return None;
@@ -2077,7 +2081,8 @@ fn backdrop_sigma(quad: &Quad) -> Option<f32> {
         Some(tint) if color.s > 0. => (tint.a / color.s).clamp(0., 1.),
         _ => 1.,
     };
-    Some(color.l * BACKDROP_MAX_SIGMA * fade).filter(|sigma| *sigma >= BACKDROP_MIN_SIGMA)
+    let sigma = color.l * BACKDROP_MAX_SIGMA * fade;
+    (sigma >= BACKDROP_MIN_SIGMA).then_some((sigma, fade))
 }
 
 /// Whether `piece` is part of the same frosted quad as `quad`. GPUI draws a
@@ -2105,7 +2110,7 @@ fn frosted_shadows(scene: &Scene) -> Option<Vec<Shadow>> {
     let frosts: Vec<&Quad> = scene
         .quads
         .iter()
-        .filter(|quad| backdrop_sigma(quad).is_some())
+        .filter(|quad| backdrop_blur(quad).is_some())
         .collect();
     if frosts.is_empty() || scene.shadows.is_empty() {
         return None;
@@ -2157,6 +2162,8 @@ struct BackdropCompositeParams {
     viewport_size: [f32; 2],
     corner_radius: f32,
     fallback_alpha: f32,
+    fade: f32,
+    _pad: f32,
 }
 
 #[derive(Clone)]
