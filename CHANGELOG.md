@@ -4,6 +4,31 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.10] - 2026-12-01
+
+- Restore full-color Antigravity and Codex provider icons rendered through
+  cached SVG images, and update Codex's accent tint to match its
+  purple-indigo mark.
+- Context menus across the navigator, title bar, composer, file tree, file
+  pane, terminal dock, git menus and lightbox now open with no row
+  preselected until navigated with the keyboard.
+- Faster startup and smoother UI rendering: CLI harness discovery runs off
+  the main thread during launch; region spinners step on `MarkLayer`
+  instead of per-frame animations; commit graph hover, panel sash drags,
+  and unchanged checkpoint polls redraw only their region; transcript
+  layout and footers avoid per-frame allocations; Notes and Automations
+  sidebars are virtualized; blame history, closed transcript, and
+  workspace snapshot caches are bounded; SQLite session queries add `cwd`
+  and `provider_session_id` indexes with batched folder-member reads.
+- Reliability and security fixes: `remote://` projects now load git sync
+  info (`SyncInfo`) properly; Keychain calls drain stdout and stderr
+  concurrently to prevent pipe deadlocks; Explorer tree operations enforce
+  strict project-root containment (rejecting leading slashes, symlink
+  moves, and dangling symlinks); local IPC sockets bind inside a private
+  `0o700` per-user runtime directory with `0o600` permissions and
+  constant-time token checks; `curl` requests restrict transfers and
+  redirects to HTTPS.
+
 ## [0.2.9] - 2026-12-01
 
 - Frosted popovers and menus drop their dark base tint back to the original
