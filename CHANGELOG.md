@@ -4,13 +4,24 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [0.2.9] - Unreleased
+## [0.2.9] - 2026-12-01
 
 - Frosted popovers and menus drop their dark base tint back to the original
   2% light glass over dark panels; instead, the backdrop blur shader
   adaptively compresses bright pixels (white images, diagrams, light art)
   toward a dark ceiling so light text stays readable over bright backdrops
   without darkening BenCode's own glass panels.
+- The composer's usage-limit notice wraps cleanly onto additional lines in
+  narrow panes instead of overflowing past its border, keeps the dismiss
+  button pinned to the top-right, and matches the small control size across
+  its Switch account, Reset for free and Resume at reset actions.
+- Opening files from transcript Read/Edit chips now works reliably across
+  all harnesses: Antigravity's `Path` parameter and ACP `locations`, Codex's
+  `changes` edits (including multi-file edits and previously saved threads),
+  OpenCode's `filePath`, Claude's `notebook_path`, and worktree file paths
+  longer than 160 characters (no longer truncated with `…`).
+- Resumed Codex turns no longer overwrite finished tool blocks from earlier
+  turns when item numbering (`item_0`, …) restarts.
 
 ## [0.2.8] - 2026-11-30
 
