@@ -137,11 +137,10 @@ impl BenCodeApp {
             };
             let (open, opened) = (open.clone(), id.clone());
             ListRow::new(format!("bot-digest-{id}"), item.title.clone())
-                .tile(crate::ui::rail::widgets::figure_icon(
-                    self.project_figure(&item.cwd),
-                    self.project_color(&item.cwd),
-                    false,
+                .tile(crate::ui::project_badge::project_badge_still(
+                    self.project_badge(&item.cwd),
                     24.0,
+                    self.project_color(&item.cwd),
                     cx,
                 ))
                 .line(line)

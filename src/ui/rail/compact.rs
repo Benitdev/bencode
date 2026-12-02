@@ -15,7 +15,7 @@ use gpui::{
 };
 
 use super::live_agents::live_agent_elapsed;
-use super::widgets::{figure_icon, project_figure_icon};
+use super::widgets::project_badge_icon;
 use super::{TITLEBAR_HEIGHT, path_key};
 use crate::app::live_agents::LiveAgent;
 use crate::app::session_list::{compare_sessions, format_age, session_title};
@@ -314,10 +314,7 @@ impl BenCodeApp {
             })
             .tooltip(Tooltip::text(tip))
             .on_click(cx.listener(move |this, _, _, cx| this.select_live_agent(&id, cx)))
-            .child({
-                let (figure, color) = self.live_agent_mark(agent);
-                figure_icon(figure, color, live, 12.0, cx)
-            })
+            .child(self.render_live_agent_mark(agent, live, 14.0, cx))
             .children(dot.map(|color| {
                 div()
                     .absolute()
@@ -459,8 +456,8 @@ impl BenCodeApp {
                 .size_4()
                 .rounded(px(4.0))
                 .into_any_element(),
-            None => project_figure_icon(
-                self.project_figure(path),
+            None => project_badge_icon(
+                self.project_badge(path),
                 self.project_color(path),
                 busy,
                 cx,

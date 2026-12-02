@@ -52,6 +52,7 @@ pub mod native_glass;
 pub mod native_window;
 pub mod notes;
 pub mod pane_tree;
+pub mod project_badge;
 pub mod project_theme;
 pub mod provider_icon;
 pub mod quick_open;

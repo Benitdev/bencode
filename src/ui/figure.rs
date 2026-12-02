@@ -1,29 +1,32 @@
-//! A bot's or a project's figure on screen (`bots/figure.rs` composes it): one canvas, a
-//! quad for each run of a tone, its edges on whole device pixels. A figure
-//! that moves is a busy mark (`ui/marks.rs`), stepped by the app's clock;
-//! one that holds still is drawn once.
+//! A bot's Forge Visor figure on screen (`bots/figure.rs` composes it as
+//! resolution-independent vector primitives): one GPUI `canvas` painting
+//! anti-aliased rounded quads, circles, strokes and polygons. A figure that
+//! moves is a busy mark (`ui/marks.rs`), stepped by the app's clock; one that
+//! holds still is drawn once.
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, Bounds, Hsla, IntoElement, Styled, canvas, fill, point};
+use gpui::{
+    AnyElement, App, Bounds, Hsla, IntoElement, PathBuilder, Pixels, Point, Styled, Window, canvas,
+    fill, point,
+};
 
-use crate::bots::figure::{self, BLINK_EDGES, Figure, Frame, GRID, Mood, Phases};
+use crate::bots::figure::{self, BLINK_EDGES, Figure, Frame, Mood, Phases, VisorOp};
 use crate::ui::scale::px;
 use crate::ui::spinner;
 
-/// The hop while it works (up for the second half), the flame's flicker
-/// and the sparks' change.
+/// The hover beat while it works and the spire's gentle sway.
 const BEAT: Duration = Duration::from_millis(1200);
-/// The mouth while it talks.
+/// The voice bar pulse while it works.
 const TALK: Duration = Duration::from_millis(600);
-/// The blink's cycle (MonoCode's `pixel-eyes-open`).
+/// The blink's cycle.
 const BLINK: Duration = Duration::from_millis(5200);
-/// A breath at rest, the cheeks' flare and the marks' two places.
+/// A slow breath at rest and the marks' two places.
 const BREATH: Duration = Duration::from_millis(3600);
 /// The eyes' glance while it works: four places.
 const GLANCE: Duration = Duration::from_millis(4800);
-/// Smaller than this, the marks around a figure would crowd what is beside
-/// it; its mood shows in its face alone.
+/// Smaller than this, floating marks around a figure would crowd neighbours;
+/// its mood shows in its visor alone.
 const MARKS_FROM: f32 = 16.0;
 
 /// How a figure looks: its mood, and how it moves in it.
@@ -33,7 +36,7 @@ pub struct Look {
     /// It breathes and blinks at rest: the greeting, the settings face.
     pub lively: bool,
     /// Its blink's place in the cycle, so figures side by side do not
-    /// blink together (MonoCode `blinkDelay`).
+    /// blink together.
     pub offset_ms: u64,
     /// Its mood lasts until then and becomes the other (a finished turn's
     /// sparks).
@@ -76,8 +79,7 @@ impl Look {
     }
 
     /// Whether it changes with no agent running: what the app's clock wakes
-    /// for (a working figure moves while its agent runs, and the clock
-    /// runs then anyway).
+    /// for.
     pub fn moves_at_rest(self) -> bool {
         self.lively
             || self.until.is_some()
@@ -129,44 +131,82 @@ impl Look {
     }
 }
 
-/// `figure` in `frame`, `size` wide: its marks reach outside that box.
-fn painted(figure: Figure, frame: Frame, size: f32, color: Hsla) -> AnyElement {
-    figure_frame(figure, frame, size, color, false)
-}
+fn paint_ops(ops: &[VisorOp], bounds: Bounds<Pixels>, color: Hsla, window: &mut Window) {
+    let span = bounds.size.width;
+    let ox = bounds.origin.x;
+    let oy = bounds.origin.y;
+    let pt = |x: f32, y: f32| -> Point<Pixels> { point(ox + span * x, oy + span * y) };
 
-/// `figure` in a frame its caller steps (the composer's runner), `size`
-/// wide, facing left when `mirrored`.
-pub fn figure_frame(
-    figure: Figure,
-    frame: Frame,
-    size: f32,
-    color: Hsla,
-    mirrored: bool,
-) -> AnyElement {
-    let mut runs = figure::runs(&figure::compose(figure, frame));
-    if mirrored {
-        for (_, x, len, _) in &mut runs {
-            *x = GRID - *x - *len;
+    for op in ops {
+        match op {
+            VisorOp::RoundRect {
+                x,
+                y,
+                w,
+                h,
+                r,
+                tone,
+            } => {
+                let c = figure::tone_color(*tone, color);
+                window.paint_quad(
+                    fill(
+                        Bounds::from_corners(pt(*x, *y), pt(*x + *w, *y + *h)),
+                        c,
+                    )
+                    .corner_radii(span * *r),
+                );
+            }
+            VisorOp::Circle { cx, cy, r, tone } => {
+                let c = figure::tone_color(*tone, color);
+                let radius = span * *r;
+                window.paint_quad(
+                    fill(
+                        Bounds::from_corners(pt(*cx - *r, *cy - *r), pt(*cx + *r, *cy + *r)),
+                        c,
+                    )
+                    .corner_radii(radius),
+                );
+            }
+            VisorOp::Stroke {
+                points,
+                width,
+                tone,
+            } if points.len() >= 2 => {
+                let c = figure::tone_color(*tone, color);
+                let stroke_w = (span * *width).max(gpui::px(1.0));
+                let mut builder = PathBuilder::stroke(stroke_w);
+                builder.move_to(pt(points[0].0, points[0].1));
+                for &(x, y) in &points[1..] {
+                    builder.line_to(pt(x, y));
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, c);
+                }
+            }
+            VisorOp::Polygon { points, tone } if points.len() >= 3 => {
+                let c = figure::tone_color(*tone, color);
+                let mut builder = PathBuilder::fill();
+                builder.move_to(pt(points[0].0, points[0].1));
+                for &(x, y) in &points[1..] {
+                    builder.line_to(pt(x, y));
+                }
+                builder.close();
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, c);
+                }
+            }
+            _ => {}
         }
     }
+}
+
+/// `figure` in `frame`, `size` wide: its floating marks reach outside that box.
+fn painted(figure: Figure, frame: Frame, size: f32, color: Hsla) -> AnyElement {
+    let ops = figure::compose_visor(figure, frame);
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            let unit = bounds.size.width / f32::from(GRID);
-            let scale = window.scale_factor();
-            // Each edge on a device pixel, so neighbouring runs meet
-            // without a seam or an overlap.
-            let snap = |length: gpui::Pixels| (length * scale).round() / scale;
-            for (y, x, len, tone) in &runs {
-                let left = snap(bounds.origin.x + unit * f32::from(*x));
-                let right = snap(bounds.origin.x + unit * f32::from(*x + *len));
-                let top = snap(bounds.origin.y + unit * f32::from(*y));
-                let bottom = snap(bounds.origin.y + unit * f32::from(*y + 1));
-                window.paint_quad(fill(
-                    Bounds::from_corners(point(left, top), point(right, bottom)),
-                    figure::tone_color(*tone, color),
-                ));
-            }
+            paint_ops(&ops, bounds, color, window);
         },
     )
     .flex_none()

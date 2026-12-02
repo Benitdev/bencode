@@ -25,15 +25,22 @@ pub(super) const REORDER_MOTION: Duration = Duration::from_millis(160);
 /// A row's pitch: `h-8` plus the list's `gap-px`.
 pub(super) const ROW_PITCH: f32 = 33.0;
 
-/// Drag payload of a project row; it draws the row under the pointer.
+/// The mark drawn on a dragged rail row: a Forge keycap for projects, or a
+/// figure for bots.
+#[derive(Clone, Copy)]
+pub enum DraggedMark {
+    Project(crate::ui::project_badge::ProjectBadge),
+    Bot(crate::bots::figure::Figure),
+}
+
+/// Drag payload of a project or bot row; it draws the row under the pointer.
 #[derive(Clone)]
 pub struct DraggedRailProject {
     pub list: String,
     pub path: String,
     pub label: String,
     pub color: Hsla,
-    /// The project's or bot's figure at its start.
-    pub mark: crate::bots::figure::Figure,
+    pub mark: DraggedMark,
     pub width: f32,
 }
 
@@ -43,6 +50,14 @@ impl Render for DraggedRailProject {
         let fg = theme.colors.fg;
         // The held row: the selection's fill on the rail's glass.
         let strong = fg.fill(Fill::Selected);
+        let mark_el = match self.mark {
+            DraggedMark::Project(badge) => {
+                crate::ui::project_badge::project_badge_still(badge, 16.0, self.color, cx)
+            }
+            DraggedMark::Bot(figure) => {
+                crate::ui::figure::figure_still(figure, 12.0, self.color)
+            }
+        };
         div()
             .flex()
             .items_center()
@@ -64,7 +79,7 @@ impl Render for DraggedRailProject {
                     .size_4()
                     .items_center()
                     .justify_center()
-                    .child(crate::ui::figure::figure_still(self.mark, 12.0, self.color)),
+                    .child(mark_el),
             )
             .child(
                 div()

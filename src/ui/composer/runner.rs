@@ -1,40 +1,26 @@
-//! MonoCode's composer runner physics (`composerRunner.ts`): the project
-//! figure patrols the composer's top edge while a turn runs, hops coins
-//! that appear above it, bonks the "Jump to latest" chevron the first time
-//! (recoil, shake, orbiting stars) and hops it after, then leaps off and
-//! sinks behind the rim when the turn ends. All pure; times are in ms,
-//! heights in px above the rim, x in px along the track.
+//! Forge ember comet physics for the composer's running indicator: while a
+//! turn runs, a luminous ember glides along the composer's top rim in the
+//! project's colour, easing smoothly into each corner, arcing gracefully over
+//! the "Jump to latest" chevron, trailing a glowing ribbon and shedding tiny
+//! rising sparks before dissolving in a gentle burst when the turn finishes.
+//! All pure; times are in ms, heights in px above the rim, x in px along the
+//! track.
 
-pub const RUNNER_SIZE: f32 = 16.0;
-pub const RUNNER_SPEED_PX: f32 = 160.0;
-pub const RUNNER_INSET: f32 = 10.0;
-const JUMP_LEAD: f32 = 18.0;
-const JUMP_CLEARANCE: f32 = 10.0;
-const JUMP_MIN: f32 = 28.0;
+use std::f32::consts::PI;
 
-pub const COIN_SIZE: f32 = 12.0;
-pub const COIN_HOVER: f32 = 42.0;
-const COIN_WIDTH: f32 = 8.0;
-const COIN_JUMP_LEAD: f32 = 34.0;
-const COIN_GAP_MS: (f32, f32) = (7_000.0, 18_000.0);
-const COIN_FIRST_MS: (f32, f32) = (3_500.0, 9_000.0);
-const COLLECT_X: f32 = 10.0;
-pub const COLLECT_POP_MS: f32 = 280.0;
-pub const COLLECT_POP_PX: f32 = 16.0;
+pub const TRACK_INSET: f32 = 12.0;
+pub const CRUISE_SPEED_PX: f32 = 175.0;
+const EDGE_EASE_PX: f32 = 42.0;
+const EDGE_MIN_FACTOR: f32 = 0.28;
 
-pub const EXIT_MS: f32 = 560.0;
-const EXIT_PEAK: f32 = 44.0;
-pub const EXIT_SINK: f32 = 20.0;
-const EXIT_APEX: f32 = 0.38;
+const ARC_LEAD: f32 = 22.0;
+const ARC_CLEARANCE: f32 = 10.0;
+const ARC_MIN: f32 = 24.0;
 
-const CRASH_RECOIL_PX: f32 = 18.0;
-const CRASH_RECOIL_MS: f32 = 140.0;
-pub const CRASH_STUN_MS: f32 = 560.0;
-const CRASH_SHAKE_MS: f32 = 480.0;
-pub const STAR_SIZE: f32 = 8.0;
-const STAR_COUNT: usize = 3;
-const STAR_ORBIT: f32 = 11.0;
-const STAR_SPIN_MS: f32 = 520.0;
+pub const TRAIL_LEN: usize = 20;
+pub const TRAIL_SAMPLE_MS: f32 = 12.0;
+pub const SPARK_GAP_MS: (f32, f32) = (95.0, 210.0);
+pub const EXIT_MS: f32 = 460.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Facing {
@@ -51,33 +37,16 @@ impl Facing {
     }
 }
 
-/// A hurdle on the rim (the chevron), in track coordinates.
+/// A hurdle on the rim (the "Jump to latest" chevron), in track coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Obstacle {
     pub left: f32,
     pub right: f32,
-    /// Peak of the jump arc above the rim.
+    /// Peak height of the smooth arc above the rim.
     pub height: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Coin {
-    /// Centre along the track.
-    pub x: f32,
-    /// How high the figure must jump to grab it.
-    pub height: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pose {
-    /// Sprite centre along the track.
-    pub x: f32,
-    /// Feet above the rim; negative sinks behind the box.
-    pub y: f32,
-    pub facing: Facing,
-}
-
-/// A rectangle in window coordinates.
+/// A rectangle in window logical coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
     pub left: f32,
@@ -92,199 +61,171 @@ impl Rect {
     }
 }
 
-fn arc(x: f32, left: f32, right: f32, height: f32, lead: f32) -> f32 {
-    let (start, end) = (left - lead, right + lead);
+/// One sampled point of the comet's glowing tail, in track-local coordinates
+/// (`x` from `track.left`, `y` above `track.top`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrailPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One rising ember spark shed from the comet or emitted on turn-around / exit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spark {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub age_ms: f32,
+    pub life_ms: f32,
+    pub size: f32,
+}
+
+impl Spark {
+    /// Remaining brightness in `0..=1`, peaking immediately and easing out.
+    pub fn alpha(&self) -> f32 {
+        if self.life_ms <= 0.0 || self.age_ms >= self.life_ms {
+            return 0.0;
+        }
+        let remain = (1.0 - self.age_ms / self.life_ms).clamp(0.0, 1.0);
+        remain * remain
+    }
+}
+
+/// The inner track length inside the composer's rounded corner insets.
+pub fn inner_width(width: f32) -> f32 {
+    (width - TRACK_INSET * 2.0).max(0.0)
+}
+
+/// Smooth speed factor in `EDGE_MIN_FACTOR..=1.0`, easing near both ends so
+/// the comet decelerates gently into each corner before reversing.
+pub fn edge_speed_factor(along: f32, track: f32) -> f32 {
+    if track <= 0.0 {
+        return 1.0;
+    }
+    let dist = along.min(track - along).max(0.0);
+    let zone = EDGE_EASE_PX.min(track * 0.4);
+    if zone <= f32::EPSILON || dist >= zone {
+        return 1.0;
+    }
+    let u = (dist / zone).clamp(0.0, 1.0);
+    // Smoothstep ease-out toward the edge.
+    let smooth = u * u * (3.0 - 2.0 * u);
+    EDGE_MIN_FACTOR + (1.0 - EDGE_MIN_FACTOR) * smooth
+}
+
+/// Advances the comet along the track; returns `(next_along, next_facing, turned)`.
+pub fn step_along(along: f32, facing: Facing, dt_ms: f32, track: f32) -> (f32, Facing, bool) {
+    if track <= 0.0 {
+        return (0.0, Facing::Right, false);
+    }
+    let speed = CRUISE_SPEED_PX * edge_speed_factor(along, track);
+    let next = along + facing.sign() * speed * dt_ms / 1000.0;
+    if next >= track {
+        (track, Facing::Left, true)
+    } else if next <= 0.0 {
+        (0.0, Facing::Right, true)
+    } else {
+        (next, facing, false)
+    }
+}
+
+/// Smooth `sin²(πt)` bell arc over `obstacle` so liftoff and landing have zero
+/// slope and the glowing comet tail bends without a kink.
+pub fn arc_height(x: f32, obstacle: Option<&Obstacle>) -> f32 {
+    let Some(o) = obstacle else {
+        return 0.0;
+    };
+    let (start, end) = (o.left - ARC_LEAD, o.right + ARC_LEAD);
     if end <= start || x <= start || x >= end {
         return 0.0;
     }
     let t = (x - start) / (end - start);
-    4.0 * t * (1.0 - t) * height
+    let s = (t * PI).sin();
+    s * s * o.height
 }
 
-/// The body, not the shoes, meets the coin.
-fn coin_jump_peak(coin: &Coin) -> f32 {
-    (coin.height - RUNNER_SIZE / 2.0).max(0.0)
+/// Current head position `(x, y)` in track-local coordinates.
+pub fn head_position(along: f32, width: f32, obstacle: Option<&Obstacle>) -> (f32, f32) {
+    let x = TRACK_INSET + along.clamp(0.0, inner_width(width));
+    (x, arc_height(x, obstacle))
 }
 
-/// MonoCode `jumpHeight`: a parabola over the obstacle and each coin.
-pub fn jump_height(x: f32, obstacle: Option<&Obstacle>, coins: &[Coin]) -> f32 {
-    let over = obstacle.map_or(0.0, |o| arc(x, o.left, o.right, o.height, JUMP_LEAD));
-    coins
-        .iter()
-        .map(|coin| {
-            arc(
-                x,
-                coin.x - COIN_WIDTH / 2.0,
-                coin.x + COIN_WIDTH / 2.0,
-                coin_jump_peak(coin),
-                COIN_JUMP_LEAD,
-            )
-        })
-        .fold(over, f32::max)
-}
-
-/// The inner track a runner paces, inside the insets.
-pub fn inner_width(width: f32) -> f32 {
-    (width - RUNNER_INSET * 2.0).max(0.0)
-}
-
-/// MonoCode `stepAlong`: run at speed, turning at either end.
-pub fn step_along(along: f32, facing: Facing, dt_ms: f32, track: f32) -> (f32, Facing) {
-    if track <= 0.0 {
-        return (0.0, Facing::Right);
-    }
-    let next = along + facing.sign() * RUNNER_SPEED_PX * dt_ms / 1000.0;
-    if next >= track {
-        (track, Facing::Left)
-    } else if next <= 0.0 {
-        (0.0, Facing::Right)
-    } else {
-        (next, facing)
-    }
-}
-
-/// MonoCode `poseAt`.
-pub fn pose_at(
-    along: f32,
-    facing: Facing,
-    width: f32,
-    obstacle: Option<&Obstacle>,
-    coins: &[Coin],
-) -> Pose {
-    let x = RUNNER_INSET + along.clamp(0.0, inner_width(width));
-    Pose {
-        x,
-        y: jump_height(x, obstacle, coins),
-        facing,
-    }
-}
-
-/// MonoCode `scaleTrackX`: same relative spot after a resize.
+/// Preserves relative horizontal position when the composer resizes.
 pub fn scale_track_x(x: f32, from: f32, to: f32) -> f32 {
     if from <= 0.0 { 0.0 } else { x * to / from }
 }
 
-/// MonoCode `hitsChevron`: first contact this turn, on the ground.
-pub fn hits_chevron(pose: &Pose, obstacle: Option<&Obstacle>, learned: bool) -> bool {
-    let Some(o) = obstacle.filter(|_| !learned && pose.y <= 0.5) else {
-        return false;
-    };
-    let half = RUNNER_SIZE / 2.0;
-    match pose.facing {
-        Facing::Right => pose.x + half >= o.left && pose.x - half < o.right,
-        Facing::Left => pose.x - half <= o.right && pose.x + half > o.left,
-    }
+/// Next delay in ms before shedding an ambient rising ember spark.
+pub fn next_spark_delay(random: f32) -> f32 {
+    let (min, max) = SPARK_GAP_MS;
+    min + random.clamp(0.0, 1.0) * (max - min)
 }
 
-/// MonoCode `recoilAlong`: knocked back, easing out, on the track.
-pub fn recoil_along(hit: f32, facing: Facing, elapsed_ms: f32, track: f32) -> f32 {
-    let t = (elapsed_ms / CRASH_RECOIL_MS).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t) * (1.0 - t);
-    (hit - facing.sign() * CRASH_RECOIL_PX * eased).clamp(0.0, track)
-}
-
-/// MonoCode `stunShake`: a decaying wobble.
-pub fn stun_shake(elapsed_ms: f32) -> (f32, f32) {
-    if elapsed_ms <= 0.0 || elapsed_ms >= CRASH_SHAKE_MS {
-        return (0.0, 0.0);
-    }
-    let decay = 1.0 - elapsed_ms / CRASH_SHAKE_MS;
-    (
-        ((elapsed_ms / 32.0).sin() * 3.0 * decay).round(),
-        ((elapsed_ms / 26.0).cos() * 2.0 * decay).round(),
-    )
-}
-
-/// MonoCode `stunStars`: offsets from the sprite's top-left and opacity.
-pub fn stun_stars(elapsed_ms: f32) -> Vec<(f32, f32, f32)> {
-    if !(0.0..CRASH_STUN_MS).contains(&elapsed_ms) {
-        return Vec::new();
-    }
-    let fade_at = CRASH_STUN_MS - 140.0;
-    let opacity = if elapsed_ms < fade_at {
-        1.0
-    } else {
-        (1.0 - (elapsed_ms - fade_at) / 140.0).max(0.0)
-    };
-    let origin = (RUNNER_SIZE - STAR_SIZE) / 2.0;
-    let angle = elapsed_ms / STAR_SPIN_MS * std::f32::consts::TAU;
-    (0..STAR_COUNT)
-        .map(|i| {
-            let a = angle + i as f32 * std::f32::consts::TAU / STAR_COUNT as f32;
-            (
-                (origin + a.cos() * STAR_ORBIT).round(),
-                (origin - 5.0 + a.sin() * STAR_ORBIT).round(),
-                opacity,
-            )
-        })
-        .collect()
-}
-
-/// MonoCode `coinCollected`: the sprite overlaps the coin.
-pub fn coin_collected(pose: &Pose, coin: &Coin) -> bool {
-    if (pose.x - coin.x).abs() > COLLECT_X {
-        return false;
-    }
-    let (top, bottom) = (pose.y + RUNNER_SIZE, pose.y);
-    top >= coin.height - COIN_SIZE / 2.0 && bottom <= coin.height + COIN_SIZE / 2.0
-}
-
-/// MonoCode `nextCoinDelay`; `random` is in `0..1`.
-pub fn next_coin_delay(first: bool, random: f32) -> f32 {
-    let (min, max) = if first { COIN_FIRST_MS } else { COIN_GAP_MS };
-    min + random * (max - min)
-}
-
-/// MonoCode `pickCoinX`: away from the runner and the chevron when it can.
-pub fn pick_coin_x(
-    width: f32,
-    runner_x: f32,
-    obstacle: Option<&Obstacle>,
+/// Creates a floating ember spark at `(x, y)`. `burst` produces wider, livelier
+/// velocities for turnarounds and the turn-complete dissolve.
+pub fn spawn_spark(
+    x: f32,
+    y: f32,
+    facing: Facing,
+    burst: bool,
     mut random: impl FnMut() -> f32,
-) -> Option<f32> {
-    let min = RUNNER_INSET + COIN_JUMP_LEAD + 8.0;
-    let max = width - RUNNER_INSET - COIN_JUMP_LEAD - 8.0;
-    if max <= min {
-        return None;
+) -> Spark {
+    let (vx, vy, life_ms, size) = if burst {
+        let spread = (random() - 0.5) * 68.0;
+        let lift = 22.0 + random() * 34.0;
+        let life = 300.0 + random() * 240.0;
+        let sz = 1.4 + random() * 1.4;
+        (spread, lift, life, sz)
+    } else {
+        // Trails slightly behind the comet's direction of motion as it rises.
+        let drift = -facing.sign() * (8.0 + random() * 18.0) + (random() - 0.5) * 14.0;
+        let lift = 16.0 + random() * 22.0;
+        let life = 340.0 + random() * 260.0;
+        let sz = 1.1 + random() * 1.1;
+        (drift, lift, life, sz)
+    };
+    Spark {
+        x,
+        y,
+        vx,
+        vy,
+        age_ms: 0.0,
+        life_ms,
+        size,
     }
-    for _ in 0..8 {
-        let x = min + random() * (max - min);
-        let near_runner = (x - runner_x).abs() < 40.0;
-        let on_chevron = obstacle.is_some_and(|o| x >= o.left - 6.0 && x <= o.right + 6.0);
-        if !near_runner && !on_chevron {
-            return Some(x);
-        }
-    }
-    Some(min + random() * (max - min))
 }
 
-/// MonoCode `exitJumpY`: a hop that peaks, then sinks behind the rim.
-pub fn exit_jump_y(t: f32) -> f32 {
-    if t <= 0.0 {
+/// Advances all sparks by `dt_ms` (rising with gentle air drag) and removes
+/// expired sparks.
+pub fn step_sparks(sparks: &mut Vec<Spark>, dt_ms: f32) {
+    let dt = dt_ms / 1000.0;
+    let drag = (1.0 - 1.6 * dt).max(0.2);
+    for spark in sparks.iter_mut() {
+        spark.age_ms += dt_ms;
+        spark.x += spark.vx * dt;
+        spark.y += spark.vy * dt;
+        spark.vx *= drag;
+        spark.vy *= drag;
+    }
+    sparks.retain(|spark| spark.age_ms < spark.life_ms);
+}
+
+/// Head intensity during the turn-complete dissolve (`0.0..=EXIT_MS`).
+pub fn exit_head_intensity(elapsed_ms: f32) -> f32 {
+    if elapsed_ms <= 0.0 {
+        return 1.0;
+    }
+    let head_ms = EXIT_MS * 0.45;
+    if elapsed_ms >= head_ms {
         return 0.0;
     }
-    if t >= 1.0 {
-        return -EXIT_SINK;
-    }
-    if t < EXIT_APEX {
-        let u = t / EXIT_APEX;
-        return EXIT_PEAK * (1.0 - (1.0 - u) * (1.0 - u));
-    }
-    let u = (t - EXIT_APEX) / (1.0 - EXIT_APEX);
-    EXIT_PEAK + (-EXIT_SINK - EXIT_PEAK) * u * u
+    let t = elapsed_ms / head_ms;
+    (1.0 - t) * (1.0 - t)
 }
 
-/// MonoCode `spriteClipBottom`: what the rim hides of a sinking sprite.
-pub fn sprite_clip_bottom(y: f32) -> f32 {
-    if y >= 0.0 {
-        0.0
-    } else {
-        (-y).ceil().min(RUNNER_SIZE)
-    }
-}
-
-/// MonoCode `obstacleFromRects`: a control sitting on the rim, overlapping
-/// it, becomes a hurdle.
+/// A control sitting on the rim (the "Jump to latest" chevron) becomes a
+/// smooth arc hurdle.
 pub fn obstacle_from_rects(track: &Rect, button: Option<&Rect>) -> Option<Obstacle> {
     let b = button?;
     if b.right <= track.left || b.left >= track.right {
@@ -296,7 +237,7 @@ pub fn obstacle_from_rects(track: &Rect, button: Option<&Rect>) -> Option<Obstac
     Some(Obstacle {
         left: b.left - track.left,
         right: b.right - track.left,
-        height: (track.top - b.top + JUMP_CLEARANCE).max(JUMP_MIN),
+        height: (track.top - b.top + ARC_CLEARANCE).max(ARC_MIN),
     })
 }
 
@@ -305,116 +246,84 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_runner_turns_at_both_ends() {
-        assert_eq!(
-            step_along(95.0, Facing::Right, 100.0, 100.0),
-            (100.0, Facing::Left)
-        );
-        assert_eq!(
-            step_along(5.0, Facing::Left, 100.0, 100.0),
-            (0.0, Facing::Right)
-        );
-        let (along, facing) = step_along(10.0, Facing::Right, 100.0, 100.0);
-        assert!((along - 26.0).abs() < 1e-3 && facing == Facing::Right);
+    fn comet_turns_cleanly_at_both_ends_and_eases_near_edges() {
+        assert!(edge_speed_factor(0.0, 300.0) < 0.5);
+        assert!((edge_speed_factor(150.0, 300.0) - 1.0).abs() < 1e-4);
+        assert!(edge_speed_factor(300.0, 300.0) < 0.5);
+
+        let (along, facing, turned) = step_along(99.0, Facing::Right, 100.0, 100.0);
+        assert_eq!((along, facing, turned), (100.0, Facing::Left, true));
+
+        let (along, facing, turned) = step_along(1.0, Facing::Left, 100.0, 100.0);
+        assert_eq!((along, facing, turned), (0.0, Facing::Right, true));
+
+        let (along, facing, turned) = step_along(150.0, Facing::Right, 100.0, 300.0);
+        assert!((along - 167.5).abs() < 1e-2 && facing == Facing::Right && !turned);
     }
 
     #[test]
-    fn jumps_peak_over_the_middle_of_a_hurdle() {
+    fn smooth_arc_peaks_over_chevron_and_lands_at_zero() {
         let hurdle = Obstacle {
             left: 100.0,
             right: 120.0,
             height: 30.0,
         };
-        assert_eq!(jump_height(50.0, Some(&hurdle), &[]), 0.0);
-        assert!((jump_height(110.0, Some(&hurdle), &[]) - 30.0).abs() < 1e-3);
-        let coin = Coin {
-            x: 200.0,
-            height: COIN_HOVER,
-        };
-        assert!((jump_height(200.0, None, &[coin]) - (COIN_HOVER - 8.0)).abs() < 1e-3);
+        assert_eq!(arc_height(50.0, Some(&hurdle)), 0.0);
+        assert!((arc_height(110.0, Some(&hurdle)) - 30.0).abs() < 1e-3);
+        assert_eq!(arc_height(160.0, Some(&hurdle)), 0.0);
+        // Symmetric on both sides of the peak.
+        let left = arc_height(95.0, Some(&hurdle));
+        let right = arc_height(125.0, Some(&hurdle));
+        assert!((left - right).abs() < 1e-3 && left > 0.0);
     }
 
     #[test]
-    fn coins_are_grabbed_at_the_top_of_the_hop() {
-        let coin = Coin {
-            x: 200.0,
-            height: COIN_HOVER,
-        };
-        let peak = Pose {
-            x: 200.0,
-            y: jump_height(200.0, None, &[coin]),
-            facing: Facing::Right,
-        };
-        assert!(coin_collected(&peak, &coin));
-        let ground = Pose { y: 0.0, ..peak };
-        assert!(!coin_collected(&ground, &coin));
+    fn sparks_rise_fade_and_expire() {
+        let mut draws = [0.5_f32; 8].into_iter();
+        let mut sparks = vec![spawn_spark(100.0, 0.0, Facing::Right, false, || {
+            draws.next().unwrap_or(0.5)
+        })];
+        let initial_y = sparks[0].y;
+        step_sparks(&mut sparks, 100.0);
+        assert_eq!(sparks.len(), 1);
+        assert!(sparks[0].y > initial_y);
+        assert!(sparks[0].alpha() > 0.0 && sparks[0].alpha() < 1.0);
+
+        step_sparks(&mut sparks, 1_000.0);
+        assert!(sparks.is_empty());
     }
 
     #[test]
-    fn the_first_bonk_only_happens_on_the_ground() {
-        let hurdle = Obstacle {
-            left: 100.0,
-            right: 120.0,
-            height: 30.0,
-        };
-        let at = Pose {
-            x: 95.0,
-            y: 0.0,
-            facing: Facing::Right,
-        };
-        assert!(hits_chevron(&at, Some(&hurdle), false));
-        assert!(!hits_chevron(&at, Some(&hurdle), true));
-        assert!(!hits_chevron(&Pose { y: 5.0, ..at }, Some(&hurdle), false));
-        assert_eq!(
-            recoil_along(50.0, Facing::Right, CRASH_RECOIL_MS, 200.0),
-            32.0
-        );
-        assert_eq!(stun_stars(CRASH_STUN_MS).len(), 0);
-        assert_eq!(stun_stars(10.0).len(), 3);
+    fn exit_intensity_fades_to_zero() {
+        assert!((exit_head_intensity(0.0) - 1.0).abs() < 1e-4);
+        assert!(exit_head_intensity(EXIT_MS * 0.2) > 0.0);
+        assert_eq!(exit_head_intensity(EXIT_MS), 0.0);
     }
 
     #[test]
-    fn the_exit_hop_rises_then_sinks_behind_the_rim() {
-        assert_eq!(exit_jump_y(0.0), 0.0);
-        assert!((exit_jump_y(EXIT_APEX) - EXIT_PEAK).abs() < 1e-3);
-        assert_eq!(exit_jump_y(1.0), -EXIT_SINK);
-        assert_eq!(sprite_clip_bottom(-4.2), 5.0);
-        assert_eq!(sprite_clip_bottom(-40.0), RUNNER_SIZE);
-    }
-
-    #[test]
-    fn only_a_control_on_the_rim_is_a_hurdle() {
+    fn obstacle_only_counts_when_near_rim() {
         let track = Rect {
             left: 100.0,
-            top: 500.0,
-            right: 900.0,
-            bottom: 508.0,
+            top: 400.0,
+            right: 500.0,
+            bottom: 408.0,
         };
         let chevron = Rect {
-            left: 480.0,
-            top: 470.0,
-            right: 504.0,
-            bottom: 494.0,
+            left: 290.0,
+            top: 374.0,
+            right: 318.0,
+            bottom: 402.0,
         };
-        let hurdle = obstacle_from_rects(&track, Some(&chevron)).unwrap();
-        assert_eq!(
-            (hurdle.left, hurdle.right, hurdle.height),
-            (380.0, 404.0, 40.0)
-        );
+        let o = obstacle_from_rects(&track, Some(&chevron)).expect("hurdle");
+        assert_eq!(o.left, 190.0);
+        assert_eq!(o.right, 218.0);
+        assert!(o.height >= ARC_MIN);
+
         let far = Rect {
-            top: 300.0,
-            bottom: 324.0,
+            top: 200.0,
+            bottom: 228.0,
             ..chevron
         };
         assert_eq!(obstacle_from_rects(&track, Some(&far)), None);
-    }
-
-    #[test]
-    fn coins_keep_clear_of_the_runner() {
-        let mut values = [0.0, 0.9].into_iter().cycle();
-        let x = pick_coin_x(800.0, 60.0, None, || values.next().unwrap()).unwrap();
-        assert!((x - 60.0).abs() >= 40.0);
-        assert_eq!(pick_coin_x(80.0, 0.0, None, || 0.5), None);
-        assert_eq!(next_coin_delay(true, 0.0), 3_500.0);
     }
 }

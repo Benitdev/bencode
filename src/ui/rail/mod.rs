@@ -40,7 +40,6 @@ pub use state::RailUi;
 
 use crate::app::session_folders::{palette_color, parse_hex};
 use crate::app::{BenCodeApp, Surface, same_project_path};
-use crate::bots::figure::Figure;
 use crate::ui::sidebar::TITLEBAR_HEIGHT;
 use crate::ui::sidebar_menus::SidebarMenuKind;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
@@ -114,15 +113,19 @@ impl BenCodeApp {
             .unwrap_or_else(|| tab_group_color(project_name(cwd)))
     }
 
-    /// A project's figure: its saved pick, else one from its name.
-    pub(crate) fn project_figure(&self, path: &str) -> Figure {
+    /// A project's Forge keycap badge: its saved mark (if any) and monogram
+    /// derived from its display label.
+    pub(crate) fn project_badge(&self, path: &str) -> crate::ui::project_badge::ProjectBadge {
         let pick = self.settings.rail.tab_group_mascots.get(&path_key(path));
-        Figure::from_pick(pick.map(String::as_str), project_name(path))
+        crate::ui::project_badge::ProjectBadge::from_pick(
+            pick.map(String::as_str),
+            &self.rail_project_label(path),
+        )
     }
 
-    /// A group's figure: its saved pick, else one from its id.
-    pub(crate) fn group_figure(group: &ProjectGroup) -> Figure {
-        Figure::from_pick(group.mascot.as_deref(), &group.id)
+    /// A group's Forge keycap badge: its saved mark and monogram.
+    pub(crate) fn group_badge(group: &ProjectGroup) -> crate::ui::project_badge::ProjectBadge {
+        crate::ui::project_badge::ProjectBadge::from_pick(group.mascot.as_deref(), &group.name)
     }
 
     /// The navigator, top to bottom: Search and the views, the Bots, the

@@ -155,10 +155,11 @@ impl BenCodeApp {
                     .items_center()
                     .gap(px(6.0))
                     .min_w_0()
-                    .child(crate::ui::figure::figure_still(
-                        self.project_figure(cwd),
-                        12.0,
+                    .child(crate::ui::project_badge::project_badge_still(
+                        self.project_badge(cwd),
+                        14.0,
                         self.project_color(cwd),
+                        cx,
                     ))
                     .child(div().min_w_0().truncate().child(project.to_string()))
             });

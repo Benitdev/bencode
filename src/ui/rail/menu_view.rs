@@ -25,6 +25,7 @@ use crate::bots::figure::{Body, Figure};
 use crate::ui::app_callback::app_callback_with;
 use crate::ui::explorer_menu::{self, MenuEntry, MenuPlace, MenuView};
 use crate::ui::icons::ExtraIcon;
+use crate::ui::project_badge::{BadgeMark, ProjectBadge, project_badge_still};
 use crate::ui::tokens::RED_400;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
@@ -132,7 +133,11 @@ impl BenCodeApp {
         let theme = cx.theme();
         let fg = theme.colors.fg;
         let prefs = &self.settings.rail;
-        let (extra, color_index, custom, current, figure, logo_path) = match &menu.target {
+        enum MenuLook {
+            Badge(ProjectBadge),
+            Bot(Figure),
+        }
+        let (extra, color_index, custom, current, look, logo_path) = match &menu.target {
             MenuTarget::Project(path) => {
                 let key = model::path_key(path);
                 (
@@ -143,7 +148,7 @@ impl BenCodeApp {
                         .get(&key)
                         .and_then(|h| parse_hex(h)),
                     self.project_color(path),
-                    self.project_figure(path),
+                    MenuLook::Badge(self.project_badge(path)),
                     Some(prefs.tab_group_logos.get(&key).cloned()),
                 )
             }
@@ -154,7 +159,7 @@ impl BenCodeApp {
                     group.color_index,
                     group.custom_color.as_deref().and_then(parse_hex),
                     group_color(group),
-                    Self::group_figure(group),
+                    MenuLook::Badge(Self::group_badge(group)),
                     None,
                 )
             }
@@ -165,7 +170,7 @@ impl BenCodeApp {
                     Some(bot.color_index),
                     bot.custom_color.as_deref().and_then(parse_hex),
                     self.bot_color(bot),
-                    bot.figure(),
+                    MenuLook::Bot(bot.figure()),
                     None,
                 )
             }
@@ -235,7 +240,14 @@ impl BenCodeApp {
                     ),
                 )
             })
-            .child(self.render_figure_row(&target, figure, cx))
+            .child(match look {
+                MenuLook::Badge(badge) => self
+                    .render_badge_row(&target, badge, current, cx)
+                    .into_any_element(),
+                MenuLook::Bot(figure) => self
+                    .render_figure_row(&target, figure, cx)
+                    .into_any_element(),
+            })
             .child(separator())
             .children(extra.into_iter().map(|item| {
                 let sep = item.sep_before;
@@ -527,6 +539,67 @@ impl BenCodeApp {
                     )
                 }),
         )
+    }
+
+    /// The "Badge" row for projects and groups: Forge keycap marks in the
+    /// project's own color (monogram initial or crisp vector symbol).
+    fn render_badge_row(
+        &self,
+        target: &MenuTarget,
+        current: ProjectBadge,
+        color: Hsla,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let fg = cx.theme().colors.fg;
+        let selected_bg = fg.fill(Fill::Selected);
+        div()
+            .mb_2()
+            .px(px(2.0))
+            .child(
+                div()
+                    .mb_1()
+                    .text_size(Text::Sm.px())
+                    .text_color(fg.ink(Ink::Secondary))
+                    .child("Badge"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .children(BadgeMark::ALL.iter().map(|&mark| {
+                        let preview = ProjectBadge {
+                            mark,
+                            initial: current.initial,
+                        };
+                        let selected = current.mark == mark;
+                        let target = target.clone();
+                        div()
+                            .id(SharedString::from(format!("rail-badge-{}", mark.code())))
+                            .flex()
+                            .flex_none()
+                            .size(px(24.0))
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .map(|el| {
+                                if selected {
+                                    el.bg(selected_bg)
+                                        .border_1()
+                                        .border_color(fg.ink(Ink::Secondary))
+                                } else {
+                                    el.hover(move |s| s.bg(fg.fill(Fill::Hover)))
+                                }
+                            })
+                            .tooltip(bencode_ui::primitives::Tooltip::text(mark.label()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_rail_badge(&target, mark, cx)
+                            }))
+                            .child(project_badge_still(preview, 16.0, color, cx))
+                    })),
+            )
     }
 
     /// The "Look" row: a swatch per body the figure could take (the eyes

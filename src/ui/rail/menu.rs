@@ -739,21 +739,32 @@ impl BenCodeApp {
         figure: Figure,
         cx: &mut Context<Self>,
     ) {
-        let code = figure.code();
+        if let MenuTarget::Bot(id) = target {
+            self.set_bot_figure(id, figure, cx);
+        }
+    }
+
+    pub(super) fn set_rail_badge(
+        &mut self,
+        target: &MenuTarget,
+        mark: crate::ui::project_badge::BadgeMark,
+        cx: &mut Context<Self>,
+    ) {
+        let code = mark.code();
         match target {
             MenuTarget::Project(path) => {
-                self.update_rail_prefs(|p| p.with_figure(path, Some(&code)), cx)
+                self.update_rail_prefs(|p| p.with_figure(path, Some(code)), cx)
             }
             MenuTarget::Group(id) => self.update_rail_prefs(
                 |p| {
                     p.with_group(id, |g| ProjectGroup {
-                        mascot: Some(code.clone()),
+                        mascot: Some(code.to_string()),
                         ..g.clone()
                     })
                 },
                 cx,
             ),
-            MenuTarget::Bot(id) => self.set_bot_figure(id, figure, cx),
+            MenuTarget::Bot(_) => {}
         }
     }
 }

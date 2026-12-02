@@ -79,10 +79,11 @@ impl BenCodeApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select_bot_changes_project(&target, cx)
                     }))
-                    .child(crate::ui::figure::figure_still(
-                        self.project_figure(path),
-                        12.0,
+                    .child(crate::ui::project_badge::project_badge_still(
+                        self.project_badge(path),
+                        14.0,
                         self.project_color(path),
+                        cx,
                     ))
                     .child(
                         div()

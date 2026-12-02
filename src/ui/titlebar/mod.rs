@@ -1047,7 +1047,7 @@ impl BenCodeApp {
                 )
                 .gap(px(6.0))
                 // Its project's figure tells two pins of one agent apart.
-                .children(self.pinned_tab_figure(&tab.id))
+                .children(self.pinned_tab_figure(&tab.id, cx))
                 .child(self.tab_harnesses(tab, active, cx));
             claim_press(card.aria_label(format!("{headline}, pinned"))).into_any_element()
         });
@@ -1062,18 +1062,16 @@ impl BenCodeApp {
             .into_any_element()
     }
 
-    /// The figure of the project a pinned tab's focused thread is in.
-    fn pinned_tab_figure(&self, tab_id: &str) -> Option<AnyElement> {
+    /// The Forge keycap badge of the project a pinned tab's focused thread is in.
+    fn pinned_tab_figure(&self, tab_id: &str, cx: &gpui::App) -> Option<AnyElement> {
         let tab = self.tabs.tabs().iter().find(|t| t.id == tab_id)?;
         let cwd = &self.sessions.iter().find(|s| s.id == tab.focused)?.cwd;
-        Some(
-            crate::ui::figure::figure_still(
-                self.project_figure(cwd),
-                12.0,
-                self.project_color(cwd),
-            )
-            .into_any_element(),
-        )
+        Some(crate::ui::project_badge::project_badge_still(
+            self.project_badge(cwd),
+            14.0,
+            self.project_color(cwd),
+            cx,
+        ))
     }
 
     /// The strip itself, scrolling sideways when the tabs do not fit.

@@ -518,10 +518,11 @@ impl BenCodeApp {
             .text_color(muted)
             .child(ran)
             .child(div().flex_none().child("·"))
-            .child(crate::ui::figure::figure_still(
-                self.project_figure(&auto.cwd),
-                12.0,
+            .child(crate::ui::project_badge::project_badge_still(
+                self.project_badge(&auto.cwd),
+                14.0,
                 self.project_color(&auto.cwd),
+                cx,
             ))
             .child(
                 div()

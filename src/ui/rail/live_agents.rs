@@ -13,7 +13,7 @@ use bencode_ui::menus::{DropdownMenu, Menu, MenuItem};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
-    AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::*, relative,
 };
 
@@ -21,7 +21,6 @@ use super::project_name;
 use super::widgets::figure_icon;
 use crate::app::live_agents::{LiveAgent, format_live_elapsed};
 use crate::app::{BenCodeApp, same_project_path};
-use crate::bots::figure::Figure;
 use crate::ui::region::Region;
 use crate::ui::scale::px;
 use crate::ui::spinner::terminal_spinner;
@@ -250,13 +249,22 @@ impl BenCodeApp {
         )
     }
 
-    /// An agent's mark: its Bot's figure and colour, else its project's.
-    pub(crate) fn live_agent_mark(&self, agent: &LiveAgent) -> (Figure, Hsla) {
+    /// Renders an agent's mark: its Bot's figure, or its project's Forge keycap.
+    pub(crate) fn render_live_agent_mark(
+        &self,
+        agent: &LiveAgent,
+        live: bool,
+        size: f32,
+        cx: &gpui::App,
+    ) -> AnyElement {
         match agent.bot.as_deref().and_then(|id| self.bot(id)) {
-            Some(bot) => (bot.figure(), self.bot_color(bot)),
-            None => (
-                self.project_figure(&agent.cwd),
+            Some(bot) => figure_icon(bot.figure(), self.bot_color(bot), live, size, cx),
+            None => crate::ui::project_badge::project_badge_view(
+                self.project_badge(&agent.cwd),
+                size.max(14.0),
                 self.project_color(&agent.cwd),
+                live,
+                cx,
             ),
         }
     }
@@ -413,10 +421,7 @@ impl BenCodeApp {
                     .min_w_0()
                     .items_center()
                     .gap_2()
-                    .child({
-                        let (figure, color) = self.live_agent_mark(agent);
-                        figure_icon(figure, color, live, 12.0, cx)
-                    })
+                    .child(self.render_live_agent_mark(agent, live, 14.0, cx))
                     .child(
                         div()
                             .min_w_0()

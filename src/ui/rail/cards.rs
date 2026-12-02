@@ -17,10 +17,10 @@ use crate::ui::thumbnail::{LOGO, thumbnail};
 
 use super::group_color;
 use super::model::{ProjectGroup, mute_status, notification_id, path_key};
-use super::reorder::{DraggedRailProject, preview_order};
+use super::reorder::{DraggedMark, DraggedRailProject, preview_order};
 use super::widgets::{
-    AMBER_400, EMERALD_400, ROW_HEIGHT, hover_control, nav_label, nav_row, project_card_title,
-    project_diff_stat, project_figure_icon, rail_label, section_button,
+    AMBER_400, EMERALD_400, ROW_HEIGHT, hover_control, nav_label, nav_row, project_badge_icon,
+    project_card_title, project_diff_stat, rail_label, section_button,
 };
 use crate::app::{BenCodeApp, same_project_path};
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
@@ -254,7 +254,7 @@ impl BenCodeApp {
         let (toggle_id, menu_id, options_id) =
             (group.id.clone(), group.id.clone(), group.id.clone());
         let color = group_color(group);
-        let figure = Self::group_figure(group);
+        let badge = Self::group_badge(group);
         let chevron = |icon: IconName| Icon::new(icon).size(IconSize::Sm).color(fg);
         let glyph = if group.collapsed {
             div()
@@ -269,7 +269,7 @@ impl BenCodeApp {
                         .items_center()
                         .justify_center()
                         .group_hover(header_group.clone(), |s| s.invisible())
-                        .child(project_figure_icon(figure, color, false, cx)),
+                        .child(project_badge_icon(badge, color, false, cx)),
                 )
                 .child(
                     div()
@@ -388,7 +388,7 @@ impl BenCodeApp {
         let group = SharedString::from(id.clone());
         let name = self.rail_project_label(&card.path);
         let color = self.project_color(&card.path);
-        let figure = self.project_figure(&card.path);
+        let badge = self.project_badge(&card.path);
         let logo = self
             .settings
             .rail
@@ -429,7 +429,7 @@ impl BenCodeApp {
             path: card.path.clone(),
             label: name.clone(),
             color,
-            mark: figure,
+            mark: DraggedMark::Project(badge),
             width: self.rail_width() - LIST_INSET,
         };
         let (select_path, menu_path, options_path, pin_path) = (
@@ -451,7 +451,7 @@ impl BenCodeApp {
                 .size_4()
                 .rounded(px(4.0))
                 .into_any_element(),
-            None => project_figure_icon(figure, color, card.busy && !hovered, cx),
+            None => project_badge_icon(badge, color, card.busy && !hovered, cx),
         };
         let hover_id = id.clone();
         nav_row(

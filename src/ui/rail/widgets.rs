@@ -90,13 +90,19 @@ pub(super) fn project_diff_stat(
         })
 }
 
-/// A project's figure at the rail's `size-3`, working while `busy`.
-pub(super) fn project_figure_icon(figure: Figure, color: Hsla, busy: bool, cx: &App) -> AnyElement {
-    figure_icon(figure, color, busy, 12.0, cx)
+/// A project's Forge keycap badge at the rail's `size-4`, orbiting an ember
+/// along its rim while `busy`.
+pub(super) fn project_badge_icon(
+    badge: crate::ui::project_badge::ProjectBadge,
+    color: Hsla,
+    busy: bool,
+    cx: &App,
+) -> AnyElement {
+    crate::ui::project_badge::project_badge_view(badge, 16.0, color, busy, cx)
 }
 
-/// A project's figure at `size`: idle, or working (a busy mark stepped by
-/// the app's clock) while `busy`.
+/// A bot's or subagent's figure at `size`: idle, or working (a busy mark
+/// stepped by the app's clock) while `busy`.
 pub(crate) fn figure_icon(
     figure: Figure,
     color: Hsla,

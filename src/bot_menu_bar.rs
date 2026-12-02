@@ -30,8 +30,6 @@ pub struct Entry {
 const WIDTH: f64 = 260.0;
 const PORTRAIT_SIZE: f64 = 28.0;
 pub const PORTRAIT_PIXELS: usize = 56;
-/// Pixels per figure cell: its 12 cells span the portrait's middle 48.
-const CELL: usize = 4;
 /// The menu bar icon: 18pt at 2×.
 const ICON_PIXELS: usize = 36;
 /// The icon's strokes, in its pixels: the chevron, then the underscore.
@@ -76,15 +74,16 @@ pub fn portrait(figure: Figure, color: gpui::Hsla) -> Vec<u8> {
             pixel.copy_from_slice(&[128, 128, 128, (alpha * 255.0).round() as u8]);
         }
     }
-    let inset = ((PORTRAIT_PIXELS - figure::GRID as usize * CELL) / 2) as i32;
-    let cells = figure::compose(figure, Frame::still(Mood::Idle, false));
-    figure::paint_cells(
+    let span = 38.0_f32;
+    let inset = (PORTRAIT_PIXELS as f32 - span) * 0.5;
+    figure::paint_visor(
         &mut rgba,
         PORTRAIT_PIXELS,
-        &cells,
+        figure,
+        Frame::still(Mood::Idle, false),
         color,
-        CELL,
         (inset, inset),
+        span,
     );
     rgba
 }
@@ -421,7 +420,7 @@ mod tests {
         assert_eq!(image.len(), PORTRAIT_PIXELS * PORTRAIT_PIXELS * 4);
         let pixel = |x: usize, y: usize| &image[(y * PORTRAIT_PIXELS + x) * 4..][..4];
         assert_eq!(pixel(0, 0)[3], 0, "corners stay clear");
-        assert_eq!(pixel(28, 30)[3], 255, "the figure fills its middle");
+        assert!(pixel(28, 30)[3] >= 240, "the figure fills its middle");
         assert_eq!(pixel(28, 4)[3], 31, "a clear cell shows the circle");
     }
 

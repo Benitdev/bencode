@@ -1,43 +1,46 @@
-//! MonoCode `ComposerRunner`: while the focused thread's turn runs, its
-//! project's figure runs along the composer's top edge (or the card stacked on
-//! it), grabs coins and bonks then hops "Jump to latest"; when the turn ends
-//! it leaps off and sinks behind the rim. `RunnerLayer` steps it once per
-//! frame and draws it in window coordinates above everything else.
+//! Forge ember comet layer (`RunnerLayer`): while the focused thread's turn
+//! runs, a glowing ember glides along the composer's top rim (or the card
+//! stacked on it) in the project's colour, leaving a luminous tapering tail,
+//! a soft rim reflection, and tiny rising sparks, arcing smoothly over "Jump
+//! to latest" and dissolving cleanly when the turn finishes.
+//!
+//! `RunnerLayer` is a sibling view beside the app in `WindowRoot`, so its
+//! per-frame redraws never invalidate the app or any cached region.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use bencode_ui::theme::ActiveTheme;
 use gpui::{
-    AnyElement, App, Bounds, Context, Hsla, IntoElement, ParentElement, Pixels, Render, Styled,
-    WeakEntity, Window, anchored, canvas, deferred, div, point,
+    AnyElement, App, Bounds, Context, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
+    Render, Styled, WeakEntity, Window, anchored, canvas, deferred, fill, point,
 };
 
+use crate::app::BenCodeApp;
 use crate::ui::scale::px;
+use crate::ui::spinner;
 
 use super::runner::{
-    COIN_HOVER, COIN_SIZE, COLLECT_POP_MS, COLLECT_POP_PX, CRASH_STUN_MS, Coin, EXIT_MS, Facing,
-    Obstacle, RUNNER_SIZE, Rect, STAR_SIZE, coin_collected, exit_jump_y, hits_chevron, inner_width,
-    jump_height, next_coin_delay, obstacle_from_rects, pick_coin_x, pose_at, recoil_along,
-    scale_track_x, sprite_clip_bottom, step_along, stun_shake, stun_stars,
+    EXIT_MS, Facing, Obstacle, Rect, Spark, TRAIL_LEN, TRAIL_SAMPLE_MS, TrailPoint,
+    exit_head_intensity, head_position, inner_width, next_spark_delay, obstacle_from_rects,
+    scale_track_x, spawn_spark, step_along, step_sparks,
 };
-use crate::app::BenCodeApp;
-use crate::bots::figure::{self, Figure, Mood};
-use crate::ui::figure::figure_frame;
 
-/// How wide the figure is drawn: two points a cell.
-const FIGURE_SIZE: f32 = 24.0;
-/// The figure's mouth opens and shuts each half of this.
-const TALK_HALF_BEAT_MS: u128 = 230;
-/// Coins and stars spin at MonoCode's 320ms.
-const SPIN_HALF_MS: u128 = 160;
-/// Frames longer than this (a stall, an inactive window) count as this.
+/// Frames longer than this (a stall, an inactive window) clamp to this.
 const MAX_STEP_MS: f32 = 48.0;
-const COIN_GOLD: u32 = 0xe8b923;
-const STAR_GOLD: u32 = 0xf4e27a;
+/// Canvas padding around the composer's top rim so the arc and rising sparks
+/// never clip.
+const PAD_X: f32 = 16.0;
+const PAD_TOP: f32 = 76.0;
+const PAD_BOTTOM: f32 = 10.0;
+/// Sparks shed when reversing at a corner or dissolving at turn end.
+const TURN_SPARKS: usize = 3;
+const EXIT_SPARKS: usize = 8;
 
-/// Where the runner runs, measured as the composer is laid out. Each frame
+/// Where the comet glides, measured as the composer is laid out. Each frame
 /// takes what the previous layout measured, so a composer that is no longer
 /// drawn leaves nothing behind.
 #[derive(Clone, Default)]
@@ -70,74 +73,42 @@ pub fn measure(cell: &Rc<Cell<Option<Rect>>>) -> impl IntoElement {
     .size_full()
 }
 
-struct LiveCoin {
-    coin: Coin,
-    collected_at: Option<Instant>,
-}
-
-struct Stun {
-    at: Instant,
-    hit_along: f32,
-    facing: Facing,
-}
-
-struct Exit {
-    at: Instant,
-    x: f32,
-    facing: Facing,
-}
-
-/// One run, from a turn's start until the figure has left.
-pub struct Runner {
+/// One run, from a turn's start until the exit sparks have faded.
+struct Comet {
     session_id: String,
-    figure: Figure,
     color: Hsla,
-    started: Instant,
     last: Instant,
     along: f32,
     facing: Facing,
     width: f32,
-    coins: Vec<LiveCoin>,
-    next_coin_at: Instant,
-    /// Bonked the chevron once this turn; hops it from now on.
-    learned: bool,
-    stun: Option<Stun>,
-    exit: Option<Exit>,
+    trail: VecDeque<TrailPoint>,
+    trail_accum_ms: f32,
+    sparks: Vec<Spark>,
+    next_spark_at: Instant,
+    exit_at: Option<Instant>,
     seed: u64,
 }
 
-/// What to draw this frame, in window coordinates.
-struct Frame {
-    sprite: (f32, f32, f32),
-    facing: Facing,
-    talking: bool,
-    stunned: bool,
-    coins: Vec<(f32, f32, f32)>,
-    stars: Vec<(f32, f32, f32)>,
-}
-
-impl Runner {
-    fn new(session_id: String, figure: Figure, color: Hsla, now: Instant) -> Self {
+impl Comet {
+    fn new(session_id: String, color: Hsla, now: Instant) -> Self {
         let seed = RandomState::new().hash_one(now) | 1;
-        let mut runner = Self {
+        let mut comet = Self {
             session_id,
-            figure,
             color,
-            started: now,
             last: now,
             along: 0.0,
             facing: Facing::Right,
             width: 0.0,
-            coins: Vec::new(),
-            next_coin_at: now,
-            learned: false,
-            stun: None,
-            exit: None,
+            trail: VecDeque::with_capacity(TRAIL_LEN + 1),
+            trail_accum_ms: 0.0,
+            sparks: Vec::new(),
+            next_spark_at: now,
+            exit_at: None,
             seed,
         };
-        let first = next_coin_delay(true, runner.random());
-        runner.next_coin_at = now + ms(first);
-        runner
+        let delay = next_spark_delay(comet.random());
+        comet.next_spark_at = now + ms(delay);
+        comet
     }
 
     /// xorshift64, in `0..1`.
@@ -148,186 +119,79 @@ impl Runner {
         (self.seed >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    /// Advances one frame. `busy` is whether the turn still runs; returns
-    /// false once the exit hop has finished.
+    fn emit_sparks(&mut self, x: f32, y: f32, count: usize, burst: bool) {
+        let facing = self.facing;
+        for _ in 0..count {
+            let mut draws = [self.random(), self.random(), self.random(), self.random()].into_iter();
+            self.sparks
+                .push(spawn_spark(x, y, facing, burst, || draws.next().unwrap_or(0.5)));
+        }
+    }
+
+    /// Advances one frame. Returns `false` once the exit burst has finished.
     fn step(&mut self, now: Instant, busy: bool, track: Rect, obstacle: Option<Obstacle>) -> bool {
-        let dt = (now - self.last).as_secs_f32() * 1000.0;
-        let dt = dt.min(MAX_STEP_MS);
+        let dt = ((now - self.last).as_secs_f32() * 1000.0).min(MAX_STEP_MS);
         self.last = now;
         let width = track.width();
-        if self.width > 0.0 && self.width != width {
+        if self.width > 0.0 && (self.width - width).abs() > 0.5 {
             let (from, to) = (inner_width(self.width), inner_width(width));
             self.along = scale_track_x(self.along, from, to);
-            if let Some(stun) = &mut self.stun {
-                stun.hit_along = scale_track_x(stun.hit_along, from, to);
+            for pt in &mut self.trail {
+                pt.x = scale_track_x(pt.x, self.width, width);
             }
-            if let Some(exit) = &mut self.exit {
-                exit.x = scale_track_x(exit.x, self.width, width);
-            }
-            for live in &mut self.coins {
-                live.coin.x = scale_track_x(live.coin.x, self.width, width);
+            for spark in &mut self.sparks {
+                spark.x = scale_track_x(spark.x, self.width, width);
             }
         }
         self.width = width;
         let track_len = inner_width(width);
 
-        if busy {
-            if self.exit.take().is_some() {
-                self.learned = false;
-                self.stun = None;
-            }
-            if self.stun.is_none() {
-                (self.along, self.facing) = step_along(self.along, self.facing, dt, track_len);
-            }
-        } else if self.exit.is_none() {
-            let pose = pose_at(self.along, self.facing, width, None, &[]);
-            self.exit = Some(Exit {
-                at: now,
-                x: pose.x,
-                facing: pose.facing,
-            });
-            self.stun = None;
-            for live in &mut self.coins {
-                live.collected_at.get_or_insert(now);
-            }
-        }
-        if let Some(exit) = &self.exit {
-            let done = since(exit.at, now) >= EXIT_MS;
-            self.coins.retain(|live| {
-                live.collected_at
-                    .is_none_or(|at| since(at, now) < COLLECT_POP_MS)
-            });
-            return !done;
-        }
+        step_sparks(&mut self.sparks, dt);
 
-        if let Some(stun) = &self.stun {
-            let elapsed = since(stun.at, now);
-            self.along = recoil_along(stun.hit_along, stun.facing, elapsed, track_len);
-            self.facing = stun.facing;
-            if elapsed >= CRASH_STUN_MS {
-                self.learned = true;
-                self.stun = None;
-            }
-        }
-        for live in &mut self.coins {
-            let off_track = live.coin.x < super::runner::RUNNER_INSET
-                || live.coin.x > width - super::runner::RUNNER_INSET;
-            if off_track {
-                live.collected_at.get_or_insert(now);
-            }
-        }
-        let hurdle = obstacle.filter(|_| self.learned);
-        let coins: Vec<Coin> = if self.stun.is_some() {
-            Vec::new()
-        } else {
-            self.coins.iter().map(|live| live.coin).collect()
-        };
-        let pose = pose_at(self.along, self.facing, width, hurdle.as_ref(), &coins);
-        if self.stun.is_none() && hits_chevron(&pose, obstacle.as_ref(), self.learned) {
-            self.stun = Some(Stun {
-                at: now,
-                hit_along: self.along,
-                facing: self.facing,
-            });
-        }
-        let has_live = self.coins.iter().any(|live| live.collected_at.is_none());
-        if self.stun.is_none() && !has_live && now >= self.next_coin_at {
-            let mut draws = [self.random(), self.random(), self.random(), self.random()]
-                .into_iter()
-                .chain(std::iter::repeat(0.5));
-            match pick_coin_x(width, pose.x, obstacle.as_ref(), || {
-                draws.next().unwrap_or(0.5)
-            }) {
-                Some(x) => self.coins.push(LiveCoin {
-                    coin: Coin {
-                        x,
-                        height: COIN_HOVER,
-                    },
-                    collected_at: None,
-                }),
-                None => self.next_coin_at = now + Duration::from_secs(2),
-            }
-        }
-        if self.stun.is_none() {
-            for i in 0..self.coins.len() {
-                if self.coins[i].collected_at.is_none()
-                    && coin_collected(&pose, &self.coins[i].coin)
-                {
-                    self.coins[i].collected_at = Some(now);
-                    let gap = next_coin_delay(false, self.random());
-                    self.next_coin_at = now + ms(gap);
+        if busy {
+            self.exit_at = None;
+            let (next_along, next_facing, turned) =
+                step_along(self.along, self.facing, dt, track_len);
+            self.along = next_along;
+            self.facing = next_facing;
+            let (hx, hy) = head_position(self.along, width, obstacle.as_ref());
+
+            self.trail_accum_ms += dt;
+            if self.trail.is_empty() || self.trail_accum_ms >= TRAIL_SAMPLE_MS {
+                self.trail_accum_ms %= TRAIL_SAMPLE_MS;
+                self.trail.push_back(TrailPoint { x: hx, y: hy });
+                while self.trail.len() > TRAIL_LEN {
+                    self.trail.pop_front();
                 }
             }
-        }
-        // A grabbed coin stays in the pose until the hop lands.
-        self.coins.retain(|live| {
-            live.collected_at.is_none_or(|at| {
-                since(at, now) < COLLECT_POP_MS || jump_height(pose.x, None, &[live.coin]) > 0.5
-            })
-        });
-        true
-    }
 
-    fn frame(&self, now: Instant, track: Rect, obstacle: Option<Obstacle>) -> Frame {
-        let width = track.width();
-        let elapsed = now.duration_since(self.started).as_millis();
-        let talking = self.stun.is_none() && (elapsed / TALK_HALF_BEAT_MS) % 2 == 1;
-        let (x, y, facing) = match &self.exit {
-            Some(exit) => {
-                let t = (since(exit.at, now) / EXIT_MS).min(1.0);
-                (exit.x, exit_jump_y(t), exit.facing)
+            if turned {
+                self.emit_sparks(hx, hy, TURN_SPARKS, true);
             }
-            None => {
-                let hurdle = obstacle.filter(|_| self.learned);
-                let coins: Vec<Coin> = if self.stun.is_some() {
-                    Vec::new()
-                } else {
-                    self.coins.iter().map(|live| live.coin).collect()
-                };
-                let pose = pose_at(self.along, self.facing, width, hurdle.as_ref(), &coins);
-                (pose.x, pose.y, pose.facing)
+            if now >= self.next_spark_at {
+                self.emit_sparks(hx, hy, 1, false);
+                let delay = next_spark_delay(self.random());
+                self.next_spark_at = now + ms(delay);
             }
-        };
-        let (shake_x, shake_y) = self
-            .stun
-            .as_ref()
-            .map_or((0.0, 0.0), |stun| stun_shake(since(stun.at, now)));
-        let left = (track.left + x - RUNNER_SIZE / 2.0 + shake_x).round();
-        let top = (track.top - RUNNER_SIZE - y + 1.0 + shake_y).round();
-        let stars = self.stun.as_ref().map_or_else(Vec::new, |stun| {
-            stun_stars(since(stun.at, now))
-                .into_iter()
-                .map(|(dx, dy, opacity)| (left + dx, top + dy, opacity))
-                .collect()
-        });
-        let bob = (elapsed as f32 / 180.0).sin() * 2.0;
-        let coins = self
-            .coins
-            .iter()
-            .map(|live| {
-                let pop = live
-                    .collected_at
-                    .map_or(0.0, |at| (since(at, now) / COLLECT_POP_MS).min(1.0));
-                let lift = if live.collected_at.is_none() {
-                    bob
-                } else {
-                    0.0
-                };
-                (
-                    (track.left + live.coin.x - COIN_SIZE / 2.0).round(),
-                    (track.top - live.coin.height - COIN_SIZE / 2.0 - lift - COLLECT_POP_PX * pop)
-                        .round(),
-                    1.0 - pop,
-                )
-            })
-            .collect();
-        Frame {
-            sprite: (left, top, sprite_clip_bottom(y)),
-            facing,
-            talking,
-            stunned: self.stun.is_some(),
-            coins,
-            stars,
+            true
+        } else {
+            let exit_at = match self.exit_at {
+                Some(at) => at,
+                None => {
+                    let (hx, hy) = head_position(self.along, width, obstacle.as_ref());
+                    self.emit_sparks(hx, hy, EXIT_SPARKS, true);
+                    self.exit_at = Some(now);
+                    now
+                }
+            };
+            // Let the tail shorten smoothly as the comet dissolves.
+            self.trail_accum_ms += dt;
+            if self.trail_accum_ms >= TRAIL_SAMPLE_MS {
+                self.trail_accum_ms %= TRAIL_SAMPLE_MS;
+                self.trail.pop_front();
+            }
+            let elapsed = since(exit_at, now);
+            elapsed < EXIT_MS || !self.sparks.is_empty()
         }
     }
 }
@@ -365,12 +229,206 @@ impl RunnerGeometry {
     }
 }
 
-/// The runner's own view, beside the (cached) app in the window root. Its
+/// Snapshot of everything to paint for one frame of the Forge ember comet.
+struct PaintSnapshot {
+    color: Hsla,
+    dark: bool,
+    reduced_motion: bool,
+    track_width: f32,
+    head: (f32, f32),
+    head_intensity: f32,
+    trail: Vec<TrailPoint>,
+    sparks: Vec<Spark>,
+}
+
+fn paint_dot(center: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
+    if radius <= 0.05 || color.a <= 0.005 {
+        return;
+    }
+    let r = px(radius);
+    window.paint_quad(
+        fill(
+            Bounds::from_corners(
+                point(center.x - r, center.y - r),
+                point(center.x + r, center.y + r),
+            ),
+            color,
+        )
+        .corner_radii(r),
+    );
+}
+
+fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window) {
+    let to_pt = |tx: f32, ty: f32| -> Point<Pixels> {
+        point(
+            bounds.origin.x + px(PAD_X + tx),
+            bounds.origin.y + px(PAD_TOP - ty),
+        )
+    };
+
+    let (bloom_color, bright_color, core_color) = if snap.dark {
+        (
+            Hsla {
+                h: snap.color.h,
+                s: (snap.color.s * 1.08).min(1.0),
+                l: snap.color.l.clamp(0.54, 0.68),
+                a: 1.0,
+            },
+            Hsla {
+                h: snap.color.h,
+                s: (snap.color.s * 1.05).min(1.0),
+                l: snap.color.l.clamp(0.68, 0.82),
+                a: 1.0,
+            },
+            Hsla {
+                h: snap.color.h,
+                s: 0.25,
+                l: 0.97,
+                a: 1.0,
+            },
+        )
+    } else {
+        (
+            Hsla {
+                h: snap.color.h,
+                s: (snap.color.s * 0.95).min(1.0),
+                l: snap.color.l.clamp(0.42, 0.56),
+                a: 1.0,
+            },
+            Hsla {
+                h: snap.color.h,
+                s: (snap.color.s * 1.0).min(1.0),
+                l: snap.color.l.clamp(0.46, 0.60),
+                a: 1.0,
+            },
+            Hsla {
+                h: snap.color.h,
+                s: 0.35,
+                l: 0.92,
+                a: 1.0,
+            },
+        )
+    };
+
+    // Reduced motion: a calm luminous ember bar resting on the top rim.
+    if snap.reduced_motion {
+        let span = (snap.track_width * 0.26).clamp(32.0, 96.0);
+        let cx = snap.track_width * 0.5;
+        let rim_y = bounds.origin.y + px(PAD_TOP);
+        for (half_w, half_h, alpha) in [
+            (span * 0.65, 2.2, 0.14),
+            (span * 0.45, 1.4, 0.32),
+            (span * 0.28, 0.9, 0.78),
+        ] {
+            let left = bounds.origin.x + px(PAD_X + cx - half_w);
+            let right = bounds.origin.x + px(PAD_X + cx + half_w);
+            window.paint_quad(
+                fill(
+                    Bounds::from_corners(
+                        point(left, rim_y - px(half_h)),
+                        point(right, rim_y + px(half_h)),
+                    ),
+                    bright_color.opacity(alpha),
+                )
+                .corner_radii(px(half_h)),
+            );
+        }
+        return;
+    }
+
+    let (hx, hy) = snap.head;
+    let head_pt = to_pt(hx, hy);
+
+    // 1. Soft rim under-glow right along the composer's top edge beneath the comet.
+    if snap.head_intensity > 0.01 {
+        let lift_fade = (1.0 - hy / 44.0).clamp(0.15, 1.0) * snap.head_intensity;
+        let rim_y = bounds.origin.y + px(PAD_TOP);
+        let min_x = PAD_X + 8.0;
+        let max_x = PAD_X + (snap.track_width - 8.0).max(8.0);
+        for (half_w, half_h, alpha) in [(32.0, 2.5, 0.11), (18.0, 1.6, 0.24), (8.0, 1.0, 0.52)] {
+            let l = (PAD_X + hx - half_w).max(min_x);
+            let r = (PAD_X + hx + half_w).min(max_x);
+            if r > l {
+                window.paint_quad(
+                    fill(
+                        Bounds::from_corners(
+                            point(bounds.origin.x + px(l), rim_y - px(half_h)),
+                            point(bounds.origin.x + px(r), rim_y + px(half_h)),
+                        ),
+                        bloom_color.opacity(alpha * lift_fade),
+                    )
+                    .corner_radii(px(half_h)),
+                );
+            }
+        }
+    }
+
+    // 2. Tapering glowing comet tail.
+    let n = snap.trail.len();
+    if n >= 2 {
+        let tail_scale = if snap.head_intensity > 0.01 {
+            1.0
+        } else {
+            0.75
+        };
+        for i in 0..n - 1 {
+            let p0 = snap.trail[i];
+            let p1 = snap.trail[i + 1];
+            // Fraction from tail tip (0.0) to head (1.0).
+            let frac = (i + 1) as f32 / n as f32;
+            let pt0 = to_pt(p0.x, p0.y);
+            let pt1 = to_pt(p1.x, p1.y);
+
+            // Outer soft halo ribbon.
+            let halo_w = 1.6 + frac * 5.2;
+            let halo_a = frac * frac * 0.24 * tail_scale;
+            let mut halo = PathBuilder::stroke(px(halo_w));
+            halo.move_to(pt0);
+            halo.line_to(pt1);
+            if let Ok(built) = halo.build() {
+                window.paint_path(built, bloom_color.opacity(halo_a));
+            }
+
+            // Crisp luminous inner filament.
+            let core_w = 0.7 + frac * 2.1;
+            let core_a = frac * frac * 0.88 * tail_scale;
+            let mut filament = PathBuilder::stroke(px(core_w));
+            filament.move_to(pt0);
+            filament.line_to(pt1);
+            if let Ok(built) = filament.build() {
+                window.paint_path(built, bright_color.opacity(core_a));
+            }
+        }
+    }
+
+    // 3. Radiant ember head (multi-layer bloom + white-hot core).
+    if snap.head_intensity > 0.01 {
+        let k = snap.head_intensity;
+        paint_dot(head_pt, 9.5 * (0.7 + 0.3 * k), bloom_color.opacity(0.16 * k), window);
+        paint_dot(head_pt, 5.2 * (0.75 + 0.25 * k), bright_color.opacity(0.42 * k), window);
+        paint_dot(head_pt, 2.7, bright_color.opacity(0.96 * k), window);
+        paint_dot(head_pt, 1.35, core_color.opacity(k), window);
+    }
+
+    // 4. Rising floating ember sparks.
+    for spark in &snap.sparks {
+        let a = spark.alpha();
+        if a <= 0.01 {
+            continue;
+        }
+        let pt = to_pt(spark.x, spark.y);
+        paint_dot(pt, spark.size * 2.1, bloom_color.opacity(a * 0.26), window);
+        paint_dot(pt, spark.size, bright_color.opacity(a * 0.92), window);
+        paint_dot(pt, spark.size * 0.45, core_color.opacity(a * 0.85), window);
+    }
+}
+
+/// The comet's own view, beside the (cached) app in the window root. Its
 /// per-frame redraws re-render only this layer; the app's last frame is
 /// reused until the app itself changes.
 pub struct RunnerLayer {
     app: WeakEntity<BenCodeApp>,
-    runner: Option<Runner>,
+    comet: Option<Comet>,
     frame: Option<(Rect, Option<Obstacle>)>,
 }
 
@@ -378,54 +436,65 @@ impl RunnerLayer {
     pub fn new(app: WeakEntity<BenCodeApp>) -> Self {
         Self {
             app,
-            runner: None,
+            comet: None,
             frame: None,
         }
     }
 
-    /// Steps the runner once per frame.
+    /// Steps the ember comet once per frame.
     fn step(&mut self, window: &mut Window, cx: &App) {
         let Some(app) = self.app.upgrade() else {
-            self.runner = None;
+            self.comet = None;
             return;
         };
         let app = app.read(cx);
         self.frame = app.runner_geometry.current();
         if app.composer_mascot_off {
-            self.runner = None;
+            self.comet = None;
             return;
         }
         let session = app.selected_session();
-        let busy_id = session
+        let busy_info = session
             .filter(|s| app.is_agent_running_in(&s.id))
-            .map(|s| (s.id.clone(), s.cwd.clone()));
+            .map(|s| (s.id.clone(), app.project_color(&s.cwd)));
         let now = Instant::now();
-        // A run belongs to one thread; another thread starts its own.
+
+        // A run belongs to one thread; switching threads starts fresh.
         if self
-            .runner
+            .comet
             .as_ref()
-            .is_some_and(|r| Some(&r.session_id) != app.selected_session_id.as_ref())
+            .is_some_and(|c| Some(&c.session_id) != app.selected_session_id.as_ref())
         {
-            self.runner = None;
+            self.comet = None;
         }
-        if self.runner.is_none() {
-            let Some((id, cwd)) = busy_id.clone() else {
+        if let Some((_, color)) = &busy_info
+            && let Some(comet) = self.comet.as_mut()
+        {
+            comet.color = *color;
+        }
+        if self.comet.is_none() {
+            let Some((id, color)) = busy_info.clone() else {
                 return;
             };
-            let (figure, color) = (app.project_figure(&cwd), app.project_color(&cwd));
-            self.runner = Some(Runner::new(id, figure, color, now));
+            self.comet = Some(Comet::new(id, color, now));
         }
         let Some((track, obstacle)) = self.frame else {
             window.request_animation_frame();
             return;
         };
-        let busy = busy_id.is_some();
+        let busy = busy_info.is_some();
+        if spinner::still(cx) {
+            if !busy {
+                self.comet = None;
+            }
+            return;
+        }
         let alive = self
-            .runner
+            .comet
             .as_mut()
-            .is_some_and(|runner| runner.step(now, busy, track, obstacle));
+            .is_some_and(|comet| comet.step(now, busy, track, obstacle));
         if !alive {
-            self.runner = None;
+            self.comet = None;
             return;
         }
         if window.is_window_active() {
@@ -433,145 +502,63 @@ impl RunnerLayer {
         }
     }
 
-    /// The runner, its coins and stars, over everything in the window.
-    fn render_runner(&self) -> Option<AnyElement> {
-        let runner = self.runner.as_ref()?;
+    fn render_comet(&self, cx: &App) -> Option<AnyElement> {
+        let comet = self.comet.as_ref()?;
         let (track, obstacle) = self.frame?;
-        let frame = runner.frame(Instant::now(), track, obstacle);
-        let elapsed = runner.started.elapsed().as_millis();
-        let face = (elapsed / SPIN_HALF_MS).is_multiple_of(2);
-        let at = |x: f32, y: f32| anchored().position(point(px(x), px(y)));
-        let (left, top, clip) = frame.sprite;
-        // Working as it runs, its mouth going; a bonk makes it wince.
-        let pose = if frame.stunned {
-            figure::Frame::still(Mood::Failed, false)
-        } else {
-            figure::Frame {
-                up: frame.talking,
-                talk: frame.talking,
-                glow: if frame.talking { 3 } else { 2 },
-                ..figure::Frame::still(Mood::Working, false)
-            }
+        let now = Instant::now();
+        let reduced_motion = spinner::still(cx);
+        let head = head_position(comet.along, track.width(), obstacle.as_ref());
+        let head_intensity = match comet.exit_at {
+            Some(at) => exit_head_intensity(since(at, now)),
+            None => 1.0,
         };
-        // Drawn larger than the box the run moves, its feet on the box's
-        // floor, so a cell is two points (12 cells at 16 would blur).
-        let rise = FIGURE_SIZE - RUNNER_SIZE;
-        let visible = (FIGURE_SIZE - clip).max(0.0);
-        let sprite = at(left - rise / 2.0, top - rise).child(
-            div()
-                .w(px(FIGURE_SIZE))
-                .h(px(visible))
-                .overflow_hidden()
-                .child(figure_frame(
-                    runner.figure,
-                    pose,
-                    FIGURE_SIZE,
-                    runner.color,
-                    frame.facing == Facing::Left,
-                )),
-        );
-        let coin_rows = if face { &COIN_FACE } else { &COIN_EDGE };
-        let coins = frame.coins.into_iter().map(|(x, y, opacity)| {
-            at(x, y).child(div().opacity(opacity).child(pixels(
-                coin_rows,
-                px(COIN_SIZE),
-                gpui::rgb(COIN_GOLD).into(),
-            )))
-        });
-        let star_rows = if face { &STAR_FACE } else { &STAR_EDGE };
-        let stars = frame.stars.into_iter().map(|(x, y, opacity)| {
-            at(x, y).child(div().opacity(opacity).child(pixels(
-                star_rows,
-                px(STAR_SIZE),
-                gpui::rgb(STAR_GOLD).into(),
-            )))
-        });
+        let mut trail: Vec<TrailPoint> = comet.trail.iter().copied().collect();
+        if comet.exit_at.is_none() {
+            trail.push(TrailPoint {
+                x: head.0,
+                y: head.1,
+            });
+        }
+        let snap = PaintSnapshot {
+            color: comet.color,
+            dark: cx.theme().is_dark(),
+            reduced_motion,
+            track_width: track.width(),
+            head,
+            head_intensity,
+            trail,
+            sparks: comet.sparks.clone(),
+        };
+        let origin_x = track.left - PAD_X;
+        let origin_y = track.top - PAD_TOP;
+        let width = track.width() + PAD_X * 2.0;
+        let height = PAD_TOP + PAD_BOTTOM;
+
         Some(
-            deferred(div().children(coins).child(sprite).children(stars))
-                .with_priority(2)
-                .into_any_element(),
+            deferred(
+                anchored()
+                    .position(point(px(origin_x), px(origin_y)))
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            move |bounds, (), window, _| {
+                                paint_comet(bounds, &snap, window);
+                            },
+                        )
+                        .w(px(width))
+                        .h(px(height)),
+                    ),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
-}
-
-/// An 8×8 frame, top row first: `#` painted, `.` clear.
-type Rows = [&'static str; 8];
-
-const COIN_FACE: Rows = [
-    "........", "..####..", ".######.", "########", "########", ".######.", "..####..", "........",
-];
-const COIN_EDGE: Rows = [
-    "........", "...##...", "...##...", "...##...", "...##...", "...##...", "...##...", "........",
-];
-const STAR_FACE: Rows = [
-    "...##...", "...##...", "..####..", "########", "########", "..####..", "...##...", "...##...",
-];
-const STAR_EDGE: Rows = [
-    "........", "...##...", "...##...", "..####..", "..####..", "...##...", "...##...", "........",
-];
-
-/// The filled runs of each row, as (row, column, length).
-fn runs(rows: &Rows) -> Vec<(usize, usize, usize)> {
-    let mut out = Vec::new();
-    for (y, row) in rows.iter().enumerate() {
-        let mut start = None;
-        for (x, filled) in row.chars().map(|c| c == '#').chain([false]).enumerate() {
-            match (filled, start) {
-                (true, None) => start = Some(x),
-                (false, Some(from)) => {
-                    out.push((y, from, x - from));
-                    start = None;
-                }
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
-/// `rows` `size` wide, one square per filled run of a row.
-fn pixels(rows: &Rows, size: Pixels, color: Hsla) -> AnyElement {
-    let unit = size / 8.0;
-    div()
-        .relative()
-        .size(size)
-        .flex_none()
-        .children(runs(rows).into_iter().map(|(y, x, len)| {
-            div()
-                .absolute()
-                .left(unit * x as f32)
-                .top(unit * y as f32)
-                .w(unit * len as f32)
-                .h(unit)
-                .bg(color)
-        }))
-        .into_any_element()
 }
 
 impl Render for RunnerLayer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.step(window, cx);
-        div().absolute().children(self.render_runner())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rows_become_runs() {
-        let rows: Rows = [
-            "##..#..#", "........", "........", "........", "........", "........", "........",
-            "........",
-        ];
-        assert_eq!(runs(&rows), [(0, 0, 2), (0, 4, 1), (0, 7, 1)]);
-    }
-
-    #[test]
-    fn every_frame_is_eight_by_eight() {
-        for rows in [COIN_FACE, COIN_EDGE, STAR_FACE, STAR_EDGE] {
-            assert!(rows.iter().all(|row| row.len() == 8));
-        }
+        self.render_comet(cx)
+            .unwrap_or_else(|| gpui::Empty.into_any_element())
     }
 }

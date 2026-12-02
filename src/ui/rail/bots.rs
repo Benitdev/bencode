@@ -359,7 +359,7 @@ impl BenCodeApp {
             path: bot.id.clone(),
             label: name.clone(),
             color: self.bot_color(bot),
-            mark: bot.figure(),
+            mark: super::reorder::DraggedMark::Bot(bot.figure()),
             width: self.rail_width() - 16.0,
         };
         nav_row(
@@ -481,9 +481,8 @@ impl BenCodeApp {
             .join("\n")
     }
 
-    /// MonoCode `MonoRailMascot`: its figure in `size-4` (its face and
-    /// motion follow its mood) with its status circle at the top right
-    /// (`size-1.5`, ringed with the background).
+    /// A bot's Forge Visor figure in the rail's `size-4`, with a crisp status
+    /// indicator dot only when working or waiting on the user.
     fn render_bot_rail_figure(
         &self,
         bot: &Bot,
@@ -493,9 +492,9 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let color = self.bot_color(bot);
         let dot = match state.status {
-            BotStatus::Working => color,
-            BotStatus::NeedsYou => colors.accent,
-            BotStatus::Idle => colors.fg.ink(Ink::Faint),
+            BotStatus::Working => Some(color),
+            BotStatus::NeedsYou => Some(colors.accent),
+            BotStatus::Idle => None,
         };
         div()
             .relative()
@@ -506,23 +505,23 @@ impl BenCodeApp {
             .justify_center()
             .child(crate::ui::figure::figure_view(
                 bot.figure(),
-                12.0,
+                16.0,
                 color,
                 self.bot_look(bot),
                 cx,
             ))
-            .child(
+            .children(dot.map(|dot| {
                 div()
                     .absolute()
                     .top(px(-2.0))
                     .right(px(-2.0))
-                    .size(px(8.0))
+                    .size(px(7.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_full()
                     .bg(colors.bg)
-                    .child(div().size(px(6.0)).rounded_full().bg(dot)),
-            )
+                    .child(div().size(px(5.0)).rounded_full().bg(dot))
+            }))
     }
 }

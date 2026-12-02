@@ -377,12 +377,12 @@ impl BenCodeApp {
             item(icon(IconName::Folder), "No project".to_string())
         } else {
             item(
-                crate::ui::figure::figure_still(
-                    self.project_figure(&draft.cwd),
-                    12.0,
+                crate::ui::project_badge::project_badge_still(
+                    self.project_badge(&draft.cwd),
+                    14.0,
                     self.project_color(&draft.cwd),
-                )
-                .into_any_element(),
+                    cx,
+                ),
                 self.rail_project_label(&draft.cwd),
             )
         };

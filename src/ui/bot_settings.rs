@@ -895,10 +895,11 @@ impl BenCodeApp {
                             .justify_center()
                             .rounded(px(8.0))
                             .bg(fg.fill(Fill::Hover))
-                            .child(crate::ui::figure::figure_still(
-                                self.project_figure(&path),
+                            .child(crate::ui::project_badge::project_badge_still(
+                                self.project_badge(&path),
                                 24.0,
                                 self.project_color(&path),
+                                cx,
                             )),
                     )
                     .child(
