@@ -4,6 +4,21 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [Unreleased]
+
+- Antigravity and Codex icons are sharp again on 1x (1080p) screens: each
+  is rasterized at the exact pixel size it is drawn at instead of a 128px
+  image scaled down.
+- Backlog tools read a user's activity and watchings (`"me"` or an id)
+  without admin rights; they no longer list the space's users first.
+- The Explorer opens symlinked folders that point out of the project again
+  (nothing is written through them).
+- While a commit message generates, hovering its button shows only the X;
+  the usage refresh spinner is faded again.
+- Keychain answers past the size limit fail instead of being cut, a failed
+  folder read loses only the bad thread, and local sockets never fall back
+  to the shared temp folder (older builds' leftovers there are swept).
+
 ## [0.2.10] - 2026-12-01
 
 - Restore full-color Antigravity and Codex provider icons rendered through

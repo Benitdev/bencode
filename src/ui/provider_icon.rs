@@ -3,15 +3,20 @@
 //! Renders native vector SVG icons for all supported providers:
 //! Claude, Codex (OpenAI), Antigravity, Cursor, OpenCode, Pi, Grok, Fx, Omp, Hermes.
 //!
-//! Multi-color marks (`codex`, `antigravity`) render via `gpui::img()` from SVG
-//! bytes because `gpui::svg()` only paints a single `currentColor`.
+//! Multi-color marks (`codex`, `antigravity`) render as images because
+//! `gpui::svg()` only paints a single `currentColor`. GPUI samples images
+//! without mipmaps, so a mark rasterized large and drawn at 14px comes out
+//! soft (worst at 1x): each is rasterized at exactly the device pixels it is
+//! drawn at, as `svg()` does, and kept per size.
 
-use std::sync::{Arc, LazyLock};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use bencode_ui::theme::ActiveTheme;
 use gpui::{
-    App, Hsla, Image, ImageFormat, IntoElement, ObjectFit, Pixels, RenderOnce, Styled,
-    StyledImage, Window, img, svg,
+    App, DevicePixels, Hsla, ImageSource, IntoElement, Pixels, RenderImage, RenderOnce, Size,
+    Styled, SvgSize, Window, img, svg,
 };
 
 use crate::ui::scale::px;
@@ -27,15 +32,12 @@ const FX_SVG: &[u8] = include_bytes!("../../assets/providers/fx.svg");
 const OMP_SVG: &[u8] = include_bytes!("../../assets/providers/omp.svg");
 const HERMES_SVG: &[u8] = include_bytes!("../../assets/providers/hermes.svg");
 
-// Cached once so each instance keeps a stable ImageId and GPUI never re-rasterizes.
-static CODEX_IMAGE: LazyLock<Arc<Image>> =
-    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Svg, CODEX_SVG.to_vec())));
-static ANTIGRAVITY_IMAGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
-    Arc::new(Image::from_bytes(
-        ImageFormat::Svg,
-        ANTIGRAVITY_SVG.to_vec(),
-    ))
-});
+thread_local! {
+    /// `(mark, edge in device pixels)` → its raster. A handful of sizes per
+    /// mark; the stable `Arc` keeps one atlas tile per size.
+    static COLOR_MARKS: RefCell<HashMap<(&'static str, i32), Arc<RenderImage>>> =
+        RefCell::new(HashMap::new());
+}
 
 fn normalize_harness_key(harness: &str) -> &str {
     harness.split(':').next().unwrap_or(harness).trim()
@@ -69,16 +71,32 @@ pub fn harness_svg_data(harness: &str) -> &'static [u8] {
     }
 }
 
-/// Returns the cached full-color image for multi-color provider marks.
-fn color_harness_image(harness: &str) -> Option<Arc<Image>> {
+/// The SVG of a multi-color provider mark, keyed by its name.
+fn color_harness_svg(harness: &str) -> Option<(&'static str, &'static [u8])> {
     let key = normalize_harness_key(harness);
     if key.eq_ignore_ascii_case("codex") {
-        Some(Arc::clone(&CODEX_IMAGE))
+        Some(("codex", CODEX_SVG))
     } else if key.eq_ignore_ascii_case("antigravity") {
-        Some(Arc::clone(&ANTIGRAVITY_IMAGE))
+        Some(("antigravity", ANTIGRAVITY_SVG))
     } else {
         None
     }
+}
+
+/// `svg` rasterized to `edge` device pixels square, cached under `name`.
+fn color_mark(name: &'static str, svg: &[u8], edge: i32, cx: &App) -> Option<Arc<RenderImage>> {
+    if let Some(image) = COLOR_MARKS.with_borrow(|marks| marks.get(&(name, edge)).cloned()) {
+        return Some(image);
+    }
+    let renderer = cx.svg_renderer();
+    let size = Size::new(DevicePixels(edge), DevicePixels(edge));
+    let image = renderer
+        .parse_svg(svg)
+        .and_then(|parsed| renderer.render_parsed(&parsed, SvgSize::ExactSize(size)))
+        .inspect_err(|err| log::error!("could not rasterize the {name} mark: {err}"))
+        .ok()?;
+    COLOR_MARKS.with_borrow_mut(|marks| marks.insert((name, edge), image.clone()));
+    Some(image)
 }
 
 /// Returns the default color for a harness icon, matching MonoCode's branding rules.
@@ -108,13 +126,15 @@ impl HarnessIcon {
 }
 
 impl RenderOnce for HarnessIcon {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        if let Some(image) = color_harness_image(&self.harness) {
-            return img(image)
-                .size(self.size)
-                .object_fit(ObjectFit::Contain)
-                .flex_none()
-                .into_any_element();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some((name, data)) = color_harness_svg(&self.harness) {
+            let edge = (f32::from(self.size) * window.scale_factor()).round().max(1.0) as i32;
+            if let Some(image) = color_mark(name, data, edge, cx) {
+                return img(ImageSource::Render(image))
+                    .size(self.size)
+                    .flex_none()
+                    .into_any_element();
+            }
         }
         let color = default_harness_color(&self.harness, cx.theme());
         let data = harness_svg_data(&self.harness);
@@ -153,11 +173,11 @@ mod tests {
     }
 
     #[test]
-    fn test_color_harness_image_normalizes_model_keys() {
-        assert!(color_harness_image("codex").is_some());
-        assert!(color_harness_image("codex:gpt-5.4").is_some());
-        assert!(color_harness_image("antigravity:gemini-3").is_some());
-        assert!(color_harness_image("claude").is_none());
+    fn test_color_harness_svg_normalizes_model_keys() {
+        assert!(color_harness_svg("codex").is_some());
+        assert!(color_harness_svg("codex:gpt-5.4").is_some());
+        assert!(color_harness_svg("antigravity:gemini-3").is_some());
+        assert!(color_harness_svg("claude").is_none());
     }
 
     #[test]
