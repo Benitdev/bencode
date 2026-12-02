@@ -397,8 +397,12 @@ impl BenCodeApp {
                         Load::Failed(err.to_string())
                     }
                 };
-                this.blame.histories.insert(key, load);
-                this.redraw_regions(&[Region::FilePane], cx);
+                // Its tab was closed meanwhile (`settle_file_pane` trimmed
+                // the entry): keep nothing for it.
+                if let Some(slot) = this.blame.histories.get_mut(&key) {
+                    *slot = load;
+                    this.redraw_regions(&[Region::FilePane], cx);
+                }
             });
             if let Err(err) = landed {
                 log::debug!("file history landed after app drop: {err:#}");

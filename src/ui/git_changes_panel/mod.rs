@@ -129,6 +129,9 @@ pub struct ChangesUi {
     pub(crate) status_generation: u64,
     /// Amending: the branch and HEAD it was turned on for.
     pub amend: Option<(Option<String>, Option<String>)>,
+    /// The pointer is over the generate button: while generating, its
+    /// spinner (a busy mark, which ignores `invisible()`) gives way to X.
+    pub(crate) wand_hovered: bool,
     pub staged_closed: bool,
     pub changes_closed: bool,
     pub graph_closed: bool,
@@ -208,6 +211,7 @@ impl Default for ChangesUi {
             status: None,
             status_generation: 0,
             amend: None,
+            wand_hovered: false,
             staged_closed: false,
             changes_closed: false,
             graph_closed: false,
@@ -478,6 +482,7 @@ impl BenCodeApp {
         let bg = colors.bg;
         let ui = &self.changes_ui;
         let generating = ui.busy == Some(Busy::Generate);
+        let wand_hovered = ui.wand_hovered;
         let can_generate = self.has_changes() && ui.busy.is_none();
         let can_commit = self.can_commit(cx);
         let amend = ui.amend.is_some();
@@ -497,7 +502,6 @@ impl BenCodeApp {
         // MonoCode `canOpenMenu`.
         let can_open_menu = sync.branch.is_some() && ui.busy.is_none();
         let wand_hover = fg.opacity(0.20);
-        let wand_group = SharedString::from("git-generate-message");
         div()
             .flex_none()
             .px_2p5()
@@ -541,11 +545,11 @@ impl BenCodeApp {
                     // `absolute top-1 right-1 grid size-5 rounded-md
                     // bg-content/10 hover:bg-content/20 disabled:opacity-40`:
                     // `WandSparkles size-3`, or a spinning `Loader size-3.5`
-                    // that turns into `X` on hover while generating.
+                    // that turns into `X` on hover while generating (hover
+                    // in state: the spinner is a busy mark).
                     .child(
                         div()
-                            .id(wand_group.clone())
-                            .group(wand_group.clone())
+                            .id("git-generate-message")
                             .absolute()
                             .top(px(4.0))
                             .right(px(4.0))
@@ -556,6 +560,18 @@ impl BenCodeApp {
                             .rounded(px(6.0))
                             .bg(fg.fill(Fill::Strong))
                             .when(!generating && !can_generate, |el| el.opacity(0.4))
+                            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                                if this.changes_ui.wand_hovered != *hovered {
+                                    this.changes_ui.wand_hovered = *hovered;
+                                    this.redraw_regions(
+                                        &[
+                                            crate::ui::region::Region::Inspector,
+                                            crate::ui::region::Region::FilePane,
+                                        ],
+                                        cx,
+                                    );
+                                }
+                            }))
                             .when(generating || can_generate, |el| {
                                 el.cursor_pointer()
                                     .hover(move |s| s.bg(wand_hover))
@@ -569,29 +585,15 @@ impl BenCodeApp {
                                 "Generate commit message"
                             }))
                             .map(|el| {
-                                if generating {
-                                    el.child(
-                                        div()
-                                            .absolute()
-                                            .flex()
-                                            .group_hover(wand_group.clone(), |s| s.invisible())
-                                            .child(crate::ui::spinner::spinning_icon(
-                                                IconName::LoaderCircle,
-                                                IconSize::Sm,
-                                                fg,
-                                                cx,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .flex()
-                                            .invisible()
-                                            .group_hover(wand_group.clone(), |s| s.visible())
-                                            .child(
-                                                Icon::new(IconName::X).size(IconSize::Sm).color(fg),
-                                            ),
-                                    )
+                                if generating && wand_hovered {
+                                    el.child(Icon::new(IconName::X).size(IconSize::Sm).color(fg))
+                                } else if generating {
+                                    el.child(crate::ui::spinner::spinning_icon(
+                                        IconName::LoaderCircle,
+                                        IconSize::Sm,
+                                        fg,
+                                        cx,
+                                    ))
                                 } else {
                                     el.child(
                                         Icon::new(IconName::WandSparkles)

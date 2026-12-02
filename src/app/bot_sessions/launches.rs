@@ -63,7 +63,9 @@ pub fn spawned_sessions(block: &Block) -> Vec<SpawnedSession> {
 }
 
 /// Zero-allocation count of valid, unique launch cards on `block`
-/// (matching `spawned_sessions(block).len()`).
+/// (matching `spawned_sessions(block).len()`); read per user block per
+/// frame by `LayoutKey::new`, so duplicates are found by looking back over
+/// the (short) list rather than through a set.
 pub fn spawned_sessions_count(block: &Block) -> usize {
     let Some(list) = block
         .extra
@@ -72,31 +74,26 @@ pub fn spawned_sessions_count(block: &Block) -> usize {
     else {
         return 0;
     };
-    let mut seen: Vec<&str> = Vec::with_capacity(list.len());
-    for item in list {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let Some(session_id) = obj.get("sessionId").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(cwd) = obj.get("cwd").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(harness) = obj.get("harness").and_then(Value::as_str) else {
-            continue;
-        };
-        let Some(model) = obj.get("model").and_then(Value::as_str) else {
-            continue;
-        };
-        if obj.get("title").and_then(Value::as_str).is_none() {
-            continue;
-        }
-        if is_valid_spawned(session_id, cwd, harness, model) && !seen.contains(&session_id) {
-            seen.push(session_id);
-        }
-    }
-    seen.len()
+    (0..list.len())
+        .filter(|&i| {
+            valid_spawned_id(&list[i])
+                .is_some_and(|id| !list[..i].iter().any(|e| valid_spawned_id(e) == Some(id)))
+        })
+        .count()
+}
+
+/// A launch card's session id, when the card is whole and valid.
+fn valid_spawned_id(item: &Value) -> Option<&str> {
+    let obj = item.as_object()?;
+    let field = |key| obj.get(key).and_then(Value::as_str);
+    let (session_id, cwd, harness, model) = (
+        field("sessionId")?,
+        field("cwd")?,
+        field("harness")?,
+        field("model")?,
+    );
+    field("title")?;
+    is_valid_spawned(session_id, cwd, harness, model).then_some(session_id)
 }
 
 /// Whether a block holds launch cards (cheap).

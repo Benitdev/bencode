@@ -143,13 +143,14 @@ impl BenCodeApp {
             .rounded(px(4.0))
             .map(|el| {
                 if self.usage_data.read(cx).refreshing() {
-                    el.opacity(0.5)
-                        .child(crate::ui::spinner::spinning_icon(
-                            IconName::RefreshCw,
-                            IconSize::Xs,
-                            fg.ink(Ink::Muted),
-                            cx,
-                        ))
+                    // Faded through its colour: a busy mark ignores the
+                    // box's opacity (`ui/marks.rs`).
+                    el.child(crate::ui::spinner::spinning_icon(
+                        IconName::RefreshCw,
+                        IconSize::Xs,
+                        fg.ink(Ink::Muted).opacity(0.5),
+                        cx,
+                    ))
                 } else {
                     el.cursor_pointer()
                         .hover(move |s| s.bg(fg.fill(Fill::Hover)))

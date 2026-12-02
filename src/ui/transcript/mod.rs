@@ -301,7 +301,6 @@ impl TranscriptView {
     }
 }
 
-/// The turn a row belongs to; the trailer and spacer follow the last one.
 /// Start index of the last turn's rows (`last`), scanning backwards past
 /// trailing `Row::Trailer` / `Row::Spacer` entries.
 fn last_turn_start(rows: &[Row], last: usize) -> Option<usize> {
@@ -316,6 +315,7 @@ fn last_turn_start(rows: &[Row], last: usize) -> Option<usize> {
     (i < end).then_some(i)
 }
 
+/// The turn a row belongs to; the trailer and spacer follow the last one.
 pub(super) fn row_turn(row: &Row) -> Option<usize> {
     match row {
         Row::Day { turn }

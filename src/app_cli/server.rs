@@ -104,9 +104,18 @@ fn is_running(pid: u32) -> bool {
 /// Removes the sockets of BenCodes that crashed (one that quits removes
 /// its own).
 fn sweep_stale() {
-    let Ok(entries) = std::fs::read_dir(crate::storage::runtime_dir()) else {
-        return;
+    // Builds before 0.2.10 left theirs in the temp folder itself.
+    let runtime = crate::storage::runtime_dir();
+    let legacy = std::env::temp_dir();
+    let dirs = if runtime == legacy {
+        vec![runtime]
+    } else {
+        vec![runtime, legacy]
     };
+    let entries = dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten();
     for entry in entries.flatten() {
         let stale = entry
             .file_name()

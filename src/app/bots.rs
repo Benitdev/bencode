@@ -593,6 +593,7 @@ impl BenCodeApp {
         self.bots.pending_reset = false;
         self.bots.overview.activity = None;
         self.save_open_bot(cx);
+        self.prune_transcripts();
         true
     }
 

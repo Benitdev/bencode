@@ -1331,6 +1331,7 @@ impl BenCodeApp {
         let Some(run) = self.runs.remove(session_id) else {
             return;
         };
+        self.prune_transcripts();
         #[cfg(target_os = "macos")]
         self.end_computer_use(run.id, cx);
         if run.remote.is_some() {
@@ -1435,6 +1436,7 @@ impl BenCodeApp {
         let Some(run) = self.runs.remove(session_id) else {
             return;
         };
+        self.prune_transcripts();
         #[cfg(target_os = "macos")]
         self.end_computer_use(run.id, cx);
         run.handle.cancel();

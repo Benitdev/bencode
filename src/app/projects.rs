@@ -348,7 +348,18 @@ fn read_sessions(db: &AppDb, request: &SessionsRequest) -> LoadedSessions {
                 }
                 loaded.rows.extend(rows);
             }
-            Err(err) => log::error!("could not load folder members: {err:#}"),
+            // One bad row fails the batch: read them one by one so only it
+            // is left out, as before the batch.
+            Err(err) => {
+                log::error!("could not load folder members together: {err:#}");
+                for id in &missing {
+                    match db.get_session(id) {
+                        Ok(Some(row)) => loaded.rows.push(row),
+                        Ok(None) => loaded.gone.push(id.clone()),
+                        Err(err) => log::error!("could not load folder member {id}: {err:#}"),
+                    }
+                }
+            }
         }
     }
     loaded

@@ -90,8 +90,9 @@ fn abs(root: &Path, rel: &str) -> PathBuf {
 /// is an error the tree shows under it.
 pub fn list_dir(root: &Path, rel_dir: &str) -> Result<Vec<FsEntry>, String> {
     let rel_dir = dir_rel(rel_dir)?;
+    // Reading follows symlinks out of the project (a linked package, a
+    // shared folder), as Finder does; only writes are held inside it.
     let dir = abs(root, rel_dir);
-    ensure_inside(root, &dir)?;
     let reader = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut out = Vec::new();
     for entry in reader.flatten() {
@@ -631,7 +632,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn root_containment_blocks_leading_slashes_move_symlinks_and_dangling_symlinks() {
+    fn root_containment_blocks_leading_slashes_writes_through_symlinks_and_dangling_symlinks() {
         use std::os::unix::fs::symlink;
 
         let root = temp_dir("containment-root");
@@ -649,9 +650,15 @@ mod tests {
         assert!(move_into(&root, secret_str, "").is_err());
         assert!(move_into(&root, "secret.txt", outside_str).is_err());
 
-        // `move_into` must refuse to follow a symlinked folder out of `root`.
+        // A symlinked folder out of `root` is listed (a linked package), but
+        // nothing is written or moved through it.
         symlink(&outside, root.join("out-link")).unwrap();
-        assert!(list_dir(&root, "out-link").is_err());
+        let listed = list_dir(&root, "out-link").unwrap();
+        assert_eq!(
+            listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            ["secret.txt"]
+        );
+        assert!(create(&root, "out-link", "x.txt", false).is_err());
         assert!(move_into(&root, "out-link/secret.txt", "").is_err());
         assert!(secret.is_file());
 

@@ -22,33 +22,35 @@ pub fn run(args: &[&str]) -> Result<Output, String> {
     run_with_input(args, None)
 }
 
-fn spawn_reader(
-    pipe: Option<impl Read + Send + 'static>,
-    label: &'static str,
-) -> Option<std::thread::JoinHandle<String>> {
+/// A pipe's text, or `None` when it ran past `MAX_OUTPUT` (never half an
+/// answer: a cut token or JSON would read as a different one).
+type Reader = std::thread::JoinHandle<Option<String>>;
+
+fn spawn_reader(pipe: Option<impl Read + Send + 'static>, label: &'static str) -> Option<Reader> {
     let mut pipe = pipe?;
     Some(std::thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Err(err) = pipe.by_ref().take(MAX_OUTPUT).read_to_end(&mut buf) {
+        if let Err(err) = pipe.by_ref().take(MAX_OUTPUT + 1).read_to_end(&mut buf) {
             log::debug!("keychain {label}: {err}");
         }
         // Drain any remaining bytes so the child never stalls on a full pipe.
         if let Err(err) = std::io::copy(&mut pipe, &mut std::io::sink()) {
             log::debug!("keychain {label} drain: {err}");
         }
-        String::from_utf8_lossy(&buf).into_owned()
+        (buf.len() as u64 <= MAX_OUTPUT).then(|| String::from_utf8_lossy(&buf).into_owned())
     }))
 }
 
-fn finish_reader(handle: Option<std::thread::JoinHandle<String>>, label: &'static str) -> String {
+fn finish_reader(handle: Option<Reader>, label: &'static str) -> Result<String, String> {
     let Some(handle) = handle else {
-        return String::new();
+        return Ok(String::new());
     };
     match handle.join() {
-        Ok(text) => text,
+        Ok(Some(text)) => Ok(text),
+        Ok(None) => Err(format!("security's {label} ran past {MAX_OUTPUT} bytes")),
         Err(_) => {
             log::debug!("keychain {label} reader panicked");
-            String::new()
+            Ok(String::new())
         }
     }
 }
@@ -102,6 +104,7 @@ fn run_command_with_input(
             Ok(Some(status)) => {
                 let stdout = finish_reader(stdout_reader, "stdout");
                 let stderr = finish_reader(stderr_reader, "stderr");
+                let (stdout, stderr) = (stdout?, stderr?);
                 return Ok(Output {
                     ok: status.success(),
                     stdout: stdout.trim().to_string(),
@@ -190,6 +193,18 @@ mod tests {
         .unwrap();
         assert!(out.ok);
         assert_eq!(out.stdout.len(), 128 * 1024);
+
+        // Past the limit is an error, never a cut answer.
+        let over = run_command_with_input(
+            "sh",
+            &[
+                "-c",
+                "dd if=/dev/zero bs=1024 count=300 2>/dev/null | tr '\\0' 'x'",
+            ],
+            None,
+            Duration::from_secs(5),
+        );
+        assert!(over.is_err());
 
         // Broken stdin pipe when child exits before reading must fail cleanly and reap child.
         let big_input = "a".repeat(512 * 1024);
