@@ -505,7 +505,7 @@ impl BenCodeApp {
             .justify_center()
             .child(crate::ui::figure::figure_view(
                 bot.figure(),
-                16.0,
+                15.0, // under `MARKS_FROM`: the status dot owns the corner
                 color,
                 self.bot_look(bot),
                 cx,

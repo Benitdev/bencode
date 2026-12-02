@@ -1226,8 +1226,8 @@ fn sdf_polygon(px: f32, py: f32, pts: &[(f32, f32)]) -> f32 {
         let (xi, yi) = pts[i];
         let (xj, yj) = pts[j];
         min_dist = min_dist.min(dist_segment(px, py, (xi, yi), (xj, yj)));
-        let crosses = (yi > py) != (yj > py)
-            && px < (xj - xi) * (py - yi) / (yj - yi).max(1e-6).copysign(yj - yi) + xi;
+        // The straddle test guarantees `yi != yj`, so the division is safe.
+        let crosses = (yi > py) != (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi;
         if crosses {
             inside = !inside;
         }
@@ -1367,6 +1367,18 @@ pub fn paint_visor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polygon_inside_test_counts_rising_and_falling_edges() {
+        // A spire: one edge falls, one rises; both must be counted.
+        let spire = [(0.5, 0.09), (0.72, 0.32), (0.28, 0.32)];
+        assert!(sdf_polygon(0.5, 0.25, &spire) < 0.0);
+        assert!(sdf_polygon(0.7, 0.15, &spire) > 0.0);
+        assert!(sdf_polygon(0.3, 0.15, &spire) > 0.0);
+        let square = [(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)];
+        assert!(sdf_polygon(0.5, 0.5, &square) < 0.0);
+        assert!(sdf_polygon(0.9, 0.5, &square) > 0.0);
+    }
 
     fn every_figure() -> impl Iterator<Item = Figure> {
         Body::ALL.iter().flat_map(|&body| {

@@ -473,8 +473,8 @@ impl BenCodeApp {
                 let entity = cx.entity().downgrade();
                 SettingsRow::new("Composer ember")
                     .description(
-                        "When a turn is running, a glowing ember glides along the composer's top \
-                         edge in the project's color.",
+                        "When a turn is running, a glowing ember orbits around the composer's \
+                         border in the project's color.",
                     )
                     .control(
                         Switch::new("composer-mascot", !self.composer_mascot_off).on_change(

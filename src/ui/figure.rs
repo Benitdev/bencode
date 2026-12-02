@@ -173,7 +173,7 @@ fn paint_ops(ops: &[VisorOp], bounds: Bounds<Pixels>, color: Hsla, window: &mut 
                 tone,
             } if points.len() >= 2 => {
                 let c = figure::tone_color(*tone, color);
-                let stroke_w = (span * *width).max(gpui::px(1.0));
+                let stroke_w = (span * *width).max(px(1.0));
                 let mut builder = PathBuilder::stroke(stroke_w);
                 builder.move_to(pt(points[0].0, points[0].1));
                 for &(x, y) in &points[1..] {

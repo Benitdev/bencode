@@ -286,10 +286,13 @@ Monos under BenCode's own name, look and words
   turn ends. Its files live in the data folder (`monos/<id>/`); every save
   names the hash it was made over; memory edits go through
   `bots/memory.rs`.
-- Its look is a figure (`bots/figure.rs`, pure; drawn by `ui/figure.rs`),
-  as a project's is (`project_figure`; MonoCode's 8×8 mascots are gone,
-  a saved mascot name reads as a figure through `Figure::from_pick`); its mood (working, needs you, done, failed,
-  asleep) comes from `bot_look`. A figure that moves is a busy mark.
+- Its look is a figure (`bots/figure.rs`, pure; drawn by `ui/figure.rs`;
+  a saved MonoCode mascot name reads as one through `Figure::from_mascot`);
+  its mood (working, needs you, done, failed, asleep) comes from
+  `bot_look`. A figure that moves is a busy mark. Projects and groups wear
+  a badge instead (`ui/project_badge.rs`, `project_badge`): a saved
+  `badge:` code, anything else (an old figure code or mascot name) reads
+  as the monogram.
 - Its settings dialog is a `bencode-ui` layer: what opens inside is raised, never
   `deferred`. The floating chat is a second window (`ui/bot_float/`) that
   owns no conversation state and binds the commands it answers. The

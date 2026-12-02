@@ -22,7 +22,8 @@ use gpui::{AsyncWindowContext, Context, ListOffset, WeakEntity, Window, px, size
 
 use crate::app::file_pane::PaneTab;
 use crate::app::surfaces::Surface;
-use crate::app::{BenCodeApp, InspectorMode, subagents};
+use crate::app::{AgentRun, BenCodeApp, InspectorMode, subagents};
+use crate::harness::{HarnessProcessHandle, PermissionRequest};
 use crate::ui::region::Region;
 use crate::ui::transcript::turns::{self, Item, Row};
 
@@ -199,6 +200,63 @@ fn stream_into_run(app: &mut BenCodeApp, cx: &mut Context<BenCodeApp>) {
     cx.notify();
 }
 
+/// A run as the app holds one, its process a stand-in: what draws while
+/// agents work, with nothing started (also the snapshots').
+pub(crate) fn staged_run(id: u64, pending: Option<PermissionRequest>) -> AgentRun {
+    let (stdin_tx, _) = tokio::sync::mpsc::unbounded_channel();
+    let (cancel_tx, _) = tokio::sync::oneshot::channel();
+    AgentRun {
+        id: u64::MAX - id,
+        handle: HarnessProcessHandle::new(stdin_tx, cancel_tx, None, None, Default::default()),
+        pending_permission: pending,
+        computer_turn: None,
+        unattended: false,
+        outcome: None,
+        automation: None,
+        auto_approve: false,
+        can_steer: false,
+        purpose: Default::default(),
+        compacted: None,
+        edit_paths: Default::default(),
+        last_saved: std::time::Instant::now(),
+        background: Vec::new(),
+        answered: true,
+        remote: None,
+    }
+}
+
+/// Turns in flight: the open thread's (the composer's comet) and those of
+/// up to `RUNS` other threads (their projects' badges and the Agents
+/// section), as while many agents work.
+fn stage_runs(app: &mut BenCodeApp, _: &mut Context<BenCodeApp>) {
+    const RUNS: usize = 6;
+    let open = app.selected_session_id.clone();
+    let others = (app.sessions.iter())
+        .filter(|s| s.has_user_message() && !app.is_bot_session(&s.id))
+        .map(|s| s.id.clone())
+        .filter(|id| Some(id) != open.as_ref())
+        .take(RUNS);
+    let ids: Vec<String> = open.clone().into_iter().chain(others).collect();
+    for (n, id) in ids.into_iter().enumerate() {
+        app.runs.insert(id, staged_run(n as u64, None));
+    }
+}
+
+/// The comet's frame: only the runner layer notified, as its animation
+/// frames do (the shell re-renders under it; the regions are reused).
+fn step_runner(_: &mut BenCodeApp, cx: &mut Context<BenCodeApp>) {
+    cx.defer(|cx| {
+        for window in cx.windows() {
+            let runner = window
+                .downcast::<crate::ui::window_root::WindowRoot>()
+                .and_then(|root| root.read(cx).ok().map(|root| root.runner.entity_id()));
+            if let Some(runner) = runner {
+                cx.notify(runner);
+            }
+        }
+    });
+}
+
 /// The cases in the order they run; each starts from the window the one
 /// before it left. `thread` is the long thread the bench opened.
 fn cases(thread: Option<String>) -> Vec<Case> {
@@ -355,6 +413,27 @@ fn cases(thread: Option<String>) -> Vec<Case> {
                 }
             }),
             |_, cx| cx.refresh_windows(),
+        ),
+        // Many agents at work: the busy badges, figures and spinners
+        // step on the mark layer; the comet circles the composer.
+        case(
+            "agents at work: clock step (mark layer)",
+            Box::new(|app, cx| {
+                while app.close_active_pane_tab(cx) {}
+                app.set_terminal_open(false, cx);
+                stage_runs(app, cx);
+            }),
+            |app, cx| app.step_marks(cx),
+        ),
+        case(
+            "agents at work: a comet frame (runner layer)",
+            Box::new(nothing),
+            step_runner,
+        ),
+        case(
+            "agents at work: app notified",
+            Box::new(nothing),
+            notify_app,
         ),
         case(
             "long thread: repainted after a GPU trim",

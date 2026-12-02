@@ -1,56 +1,56 @@
-//! Forge ember comet layer (`RunnerLayer`): while the focused thread's turn
-//! runs, a glowing ember glides along the composer's top rim (or the card
-//! stacked on it) in the project's colour, leaving a luminous tapering tail,
-//! a soft rim reflection, and tiny rising sparks, arcing smoothly over "Jump
-//! to latest" and dissolving cleanly when the turn finishes.
+//! Forge ember orbit layer (`RunnerLayer`): while the focused thread's turn
+//! runs, a glowing ember orbits smoothly clockwise around all four rounded
+//! edges of the composer box in the project's colour, leaving a curved
+//! luminous tail along the border and shedding tiny outward sparks before
+//! dissolving cleanly when the turn finishes.
 //!
 //! `RunnerLayer` is a sibling view beside the app in `WindowRoot`, so its
 //! per-frame redraws never invalidate the app or any cached region.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bencode_ui::theme::ActiveTheme;
 use gpui::{
-    AnyElement, App, Bounds, Context, Hsla, IntoElement, ParentElement, PathBuilder, Pixels, Point,
-    Render, Styled, WeakEntity, Window, anchored, canvas, deferred, fill, point,
+    AnyElement, App, Bounds, Context, Edges, Hsla, IntoElement, ParentElement, Pixels, Point,
+    Render, Styled, WeakEntity, Window, anchored, canvas, deferred, fill, point, quad,
 };
 
 use crate::app::BenCodeApp;
 use crate::ui::scale::px;
 use crate::ui::spinner;
 
+use super::COMPOSER_RADIUS;
 use super::runner::{
-    EXIT_MS, Facing, Obstacle, Rect, Spark, TRAIL_LEN, TRAIL_SAMPLE_MS, TrailPoint,
-    exit_head_intensity, head_position, inner_width, next_spark_delay, obstacle_from_rects,
-    scale_track_x, spawn_spark, step_along, step_sparks,
+    EXIT_MS, Rect, Spark, exit_head_intensity, next_spark_delay, perimeter_length,
+    sample_perimeter, scale_dist, spawn_spark, step_orbit, step_sparks, tail_length,
 };
 
 /// Frames longer than this (a stall, an inactive window) clamp to this.
 const MAX_STEP_MS: f32 = 48.0;
-/// Canvas padding around the composer's top rim so the arc and rising sparks
-/// never clip.
-const PAD_X: f32 = 16.0;
-const PAD_TOP: f32 = 76.0;
-const PAD_BOTTOM: f32 = 10.0;
-/// Sparks shed when reversing at a corner or dissolving at turn end.
-const TURN_SPARKS: usize = 3;
+/// Canvas padding around all four edges of the composer so bloom and outward
+/// sparks never clip.
+const PAD: f32 = 18.0;
+/// Spacing between GPU-batched tail dots along the perimeter in px.
+const TAIL_STEP_PX: f32 = 2.6;
+/// Upper bound on tail dot count to keep per-frame quad count bounded.
+const MAX_TAIL_DOTS: usize = 64;
+/// Sparks emitted in the turn-complete dissolve burst.
 const EXIT_SPARKS: usize = 8;
 
-/// Where the comet glides, measured as the composer is laid out. Each frame
+/// Where the comet orbits, measured as the composer is laid out. Each frame
 /// takes what the previous layout measured, so a composer that is no longer
 /// drawn leaves nothing behind.
 #[derive(Clone, Default)]
 pub struct RunnerGeometry {
     /// The composer box.
     pub track: Rc<Cell<Option<Rect>>>,
-    /// The card stacked on it (question, usage limit, queue), if any.
-    pub ledge: Rc<Cell<Option<Rect>>>,
-    /// The focused pane's "Jump to latest" chevron, while shown.
-    pub chevron: Rc<Cell<Option<Rect>>>,
+    /// Set while a run waits for a composer to circle: the layer reads the
+    /// box before the app lays out, so the box's next measure asks for one
+    /// more frame instead of the layer polling for it.
+    waiting: Rc<Cell<bool>>,
 }
 
 fn rect(bounds: Bounds<Pixels>) -> Rect {
@@ -62,11 +62,19 @@ fn rect(bounds: Bounds<Pixels>) -> Rect {
     }
 }
 
-/// A zero-cost element writing its bounds into `cell` as it is laid out.
-pub fn measure(cell: &Rc<Cell<Option<Rect>>>) -> impl IntoElement {
-    let cell = cell.clone();
+/// A zero-cost element writing the composer box into `geometry` as it is
+/// laid out, waking the layer once if a run was waiting for it.
+pub fn measure(geometry: &RunnerGeometry) -> impl IntoElement {
+    let track = geometry.track.clone();
+    let waiting = geometry.waiting.clone();
     canvas(
-        move |bounds, _, _| cell.set(Some(rect(bounds))),
+        move |bounds, window, _| {
+            track.set(Some(rect(bounds)));
+            if waiting.take() {
+                // `refresh` is ignored while drawing: ask for it next frame.
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
         |_, _, _, _| {},
     )
     .absolute()
@@ -78,11 +86,9 @@ struct Comet {
     session_id: String,
     color: Hsla,
     last: Instant,
-    along: f32,
-    facing: Facing,
-    width: f32,
-    trail: VecDeque<TrailPoint>,
-    trail_accum_ms: f32,
+    /// Clockwise arc-length around the composer's inset border perimeter.
+    dist: f32,
+    perimeter: f32,
     sparks: Vec<Spark>,
     next_spark_at: Instant,
     exit_at: Option<Instant>,
@@ -96,11 +102,8 @@ impl Comet {
             session_id,
             color,
             last: now,
-            along: 0.0,
-            facing: Facing::Right,
-            width: 0.0,
-            trail: VecDeque::with_capacity(TRAIL_LEN + 1),
-            trail_accum_ms: 0.0,
+            dist: 0.0,
+            perimeter: 0.0,
             sparks: Vec::new(),
             next_spark_at: now,
             exit_at: None,
@@ -119,57 +122,40 @@ impl Comet {
         (self.seed >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    fn emit_sparks(&mut self, x: f32, y: f32, count: usize, burst: bool) {
-        let facing = self.facing;
+    fn emit_sparks(&mut self, w: f32, h: f32, r: f32, count: usize, burst: bool) {
+        let pt = sample_perimeter(self.dist, w, h, r);
         for _ in 0..count {
-            let mut draws = [self.random(), self.random(), self.random(), self.random()].into_iter();
+            let mut draws = [
+                self.random(),
+                self.random(),
+                self.random(),
+                self.random(),
+                self.random(),
+            ]
+            .into_iter();
             self.sparks
-                .push(spawn_spark(x, y, facing, burst, || draws.next().unwrap_or(0.5)));
+                .push(spawn_spark(pt, burst, || draws.next().unwrap_or(0.5)));
         }
     }
 
     /// Advances one frame. Returns `false` once the exit burst has finished.
-    fn step(&mut self, now: Instant, busy: bool, track: Rect, obstacle: Option<Obstacle>) -> bool {
+    fn step(&mut self, now: Instant, busy: bool, track: Rect) -> bool {
         let dt = ((now - self.last).as_secs_f32() * 1000.0).min(MAX_STEP_MS);
         self.last = now;
-        let width = track.width();
-        if self.width > 0.0 && (self.width - width).abs() > 0.5 {
-            let (from, to) = (inner_width(self.width), inner_width(width));
-            self.along = scale_track_x(self.along, from, to);
-            for pt in &mut self.trail {
-                pt.x = scale_track_x(pt.x, self.width, width);
-            }
-            for spark in &mut self.sparks {
-                spark.x = scale_track_x(spark.x, self.width, width);
-            }
+        let (bw, bh, br) = border_box(track);
+        let next_perimeter = perimeter_length(bw, bh, br);
+        if self.perimeter > 0.0 && (self.perimeter - next_perimeter).abs() > 0.5 {
+            self.dist = scale_dist(self.dist, self.perimeter, next_perimeter);
         }
-        self.width = width;
-        let track_len = inner_width(width);
+        self.perimeter = next_perimeter;
 
         step_sparks(&mut self.sparks, dt);
 
         if busy {
             self.exit_at = None;
-            let (next_along, next_facing, turned) =
-                step_along(self.along, self.facing, dt, track_len);
-            self.along = next_along;
-            self.facing = next_facing;
-            let (hx, hy) = head_position(self.along, width, obstacle.as_ref());
-
-            self.trail_accum_ms += dt;
-            if self.trail.is_empty() || self.trail_accum_ms >= TRAIL_SAMPLE_MS {
-                self.trail_accum_ms %= TRAIL_SAMPLE_MS;
-                self.trail.push_back(TrailPoint { x: hx, y: hy });
-                while self.trail.len() > TRAIL_LEN {
-                    self.trail.pop_front();
-                }
-            }
-
-            if turned {
-                self.emit_sparks(hx, hy, TURN_SPARKS, true);
-            }
+            self.dist = step_orbit(self.dist, dt, next_perimeter);
             if now >= self.next_spark_at {
-                self.emit_sparks(hx, hy, 1, false);
+                self.emit_sparks(bw, bh, br, 1, false);
                 let delay = next_spark_delay(self.random());
                 self.next_spark_at = now + ms(delay);
             }
@@ -178,22 +164,26 @@ impl Comet {
             let exit_at = match self.exit_at {
                 Some(at) => at,
                 None => {
-                    let (hx, hy) = head_position(self.along, width, obstacle.as_ref());
-                    self.emit_sparks(hx, hy, EXIT_SPARKS, true);
+                    self.emit_sparks(bw, bh, br, EXIT_SPARKS, true);
                     self.exit_at = Some(now);
                     now
                 }
             };
-            // Let the tail shorten smoothly as the comet dissolves.
-            self.trail_accum_ms += dt;
-            if self.trail_accum_ms >= TRAIL_SAMPLE_MS {
-                self.trail_accum_ms %= TRAIL_SAMPLE_MS;
-                self.trail.pop_front();
-            }
+            // Glide slightly while fading out so the tail dissolves cleanly.
+            self.dist = step_orbit(self.dist, dt * 0.45, next_perimeter);
             let elapsed = since(exit_at, now);
             elapsed < EXIT_MS || !self.sparks.is_empty()
         }
     }
+}
+
+/// The 1px border centreline of `track`: inset by 0.5px on every side so the
+/// orbiting comet sits dead-centre on the composer's rounded border.
+fn border_box(track: Rect) -> (f32, f32, f32) {
+    let w = (track.width() - 1.0).max(1.0);
+    let h = (track.height() - 1.0).max(1.0);
+    let r = (COMPOSER_RADIUS - 0.5).clamp(1.0, w.min(h) * 0.5);
+    (w, h, r)
 }
 
 fn ms(value: f32) -> Duration {
@@ -209,35 +199,27 @@ impl RunnerGeometry {
     /// a composer it no longer draws leaves nothing behind.
     pub fn clear(&self) {
         self.track.set(None);
-        self.ledge.set(None);
-        self.chevron.set(None);
     }
 
-    /// The track (the stacked card when there is one, else the box) and the
-    /// chevron as a hurdle, as the app was last laid out.
-    fn current(&self) -> Option<(Rect, Option<Obstacle>)> {
-        let (track, ledge, chevron) = (self.track.get(), self.ledge.get(), self.chevron.get());
-        let track = ledge
-            .filter(|ledge| ledge.width() > 0.0 && ledge.bottom - ledge.top > 1.0)
-            .or(track)
-            .filter(|track| track.width() > 0.0)?;
-        let rim = Rect {
-            bottom: track.top + 8.0,
-            ..track
-        };
-        Some((track, obstacle_from_rects(&rim, chevron.as_ref())))
+    /// The composer box as the app last laid it out.
+    fn current(&self) -> Option<Rect> {
+        self.track
+            .get()
+            .filter(|track| track.width() > 2.0 && track.height() > 2.0)
     }
 }
 
-/// Snapshot of everything to paint for one frame of the Forge ember comet.
+/// Snapshot of everything to paint for one frame of the 4-edge Forge ember.
 struct PaintSnapshot {
     color: Hsla,
     dark: bool,
     reduced_motion: bool,
-    track_width: f32,
-    head: (f32, f32),
+    bw: f32,
+    bh: f32,
+    br: f32,
+    dist: f32,
     head_intensity: f32,
-    trail: Vec<TrailPoint>,
+    tail_len: f32,
     sparks: Vec<Spark>,
 }
 
@@ -259,10 +241,11 @@ fn paint_dot(center: Point<Pixels>, radius: f32, color: Hsla, window: &mut Windo
 }
 
 fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window) {
-    let to_pt = |tx: f32, ty: f32| -> Point<Pixels> {
+    // Border centreline sits at `(PAD + 0.5, PAD + 0.5)` inside the canvas.
+    let to_pt = |bx: f32, by: f32| -> Point<Pixels> {
         point(
-            bounds.origin.x + px(PAD_X + tx),
-            bounds.origin.y + px(PAD_TOP - ty),
+            bounds.origin.x + px(PAD + 0.5 + bx),
+            bounds.origin.y + px(PAD + 0.5 + by),
         )
     };
 
@@ -310,107 +293,55 @@ fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window
         )
     };
 
-    // Reduced motion: a calm luminous ember bar resting on the top rim.
+    // Reduced motion: calm luminous accent glow hugging all four rounded edges
+    // (single bordered quad, zero path tessellation).
     if snap.reduced_motion {
-        let span = (snap.track_width * 0.26).clamp(32.0, 96.0);
-        let cx = snap.track_width * 0.5;
-        let rim_y = bounds.origin.y + px(PAD_TOP);
-        for (half_w, half_h, alpha) in [
-            (span * 0.65, 2.2, 0.14),
-            (span * 0.45, 1.4, 0.32),
-            (span * 0.28, 0.9, 0.78),
-        ] {
-            let left = bounds.origin.x + px(PAD_X + cx - half_w);
-            let right = bounds.origin.x + px(PAD_X + cx + half_w);
-            window.paint_quad(
-                fill(
-                    Bounds::from_corners(
-                        point(left, rim_y - px(half_h)),
-                        point(right, rim_y + px(half_h)),
-                    ),
-                    bright_color.opacity(alpha),
-                )
-                .corner_radii(px(half_h)),
-            );
-        }
+        let box_bounds = Bounds::from_corners(to_pt(0.0, 0.0), to_pt(snap.bw, snap.bh));
+        window.paint_quad(quad(
+            box_bounds,
+            px(snap.br),
+            Hsla::transparent_black(),
+            Edges::all(px(1.5)),
+            bright_color.opacity(0.55),
+            gpui::BorderStyle::Solid,
+        ));
         return;
     }
 
-    let (hx, hy) = snap.head;
-    let head_pt = to_pt(hx, hy);
-
-    // 1. Soft rim under-glow right along the composer's top edge beneath the comet.
-    if snap.head_intensity > 0.01 {
-        let lift_fade = (1.0 - hy / 44.0).clamp(0.15, 1.0) * snap.head_intensity;
-        let rim_y = bounds.origin.y + px(PAD_TOP);
-        let min_x = PAD_X + 8.0;
-        let max_x = PAD_X + (snap.track_width - 8.0).max(8.0);
-        for (half_w, half_h, alpha) in [(32.0, 2.5, 0.11), (18.0, 1.6, 0.24), (8.0, 1.0, 0.52)] {
-            let l = (PAD_X + hx - half_w).max(min_x);
-            let r = (PAD_X + hx + half_w).min(max_x);
-            if r > l {
-                window.paint_quad(
-                    fill(
-                        Bounds::from_corners(
-                            point(bounds.origin.x + px(l), rim_y - px(half_h)),
-                            point(bounds.origin.x + px(r), rim_y + px(half_h)),
-                        ),
-                        bloom_color.opacity(alpha * lift_fade),
-                    )
-                    .corner_radii(px(half_h)),
-                );
-            }
-        }
-    }
-
-    // 2. Tapering glowing comet tail.
-    let n = snap.trail.len();
-    if n >= 2 {
-        let tail_scale = if snap.head_intensity > 0.01 {
-            1.0
-        } else {
-            0.75
-        };
-        for i in 0..n - 1 {
-            let p0 = snap.trail[i];
-            let p1 = snap.trail[i + 1];
-            // Fraction from tail tip (0.0) to head (1.0).
-            let frac = (i + 1) as f32 / n as f32;
-            let pt0 = to_pt(p0.x, p0.y);
-            let pt1 = to_pt(p1.x, p1.y);
-
-            // Outer soft halo ribbon.
-            let halo_w = 1.6 + frac * 5.2;
-            let halo_a = frac * frac * 0.24 * tail_scale;
-            let mut halo = PathBuilder::stroke(px(halo_w));
-            halo.move_to(pt0);
-            halo.line_to(pt1);
-            if let Ok(built) = halo.build() {
-                window.paint_path(built, bloom_color.opacity(halo_a));
-            }
-
-            // Crisp luminous inner filament.
-            let core_w = 0.7 + frac * 2.1;
-            let core_a = frac * frac * 0.88 * tail_scale;
-            let mut filament = PathBuilder::stroke(px(core_w));
-            filament.move_to(pt0);
-            filament.line_to(pt1);
-            if let Ok(built) = filament.build() {
-                window.paint_path(built, bright_color.opacity(core_a));
-            }
-        }
-    }
-
-    // 3. Radiant ember head (multi-layer bloom + white-hot core).
-    if snap.head_intensity > 0.01 {
+    // 1. Curved luminous comet tail hugging all four edges and rounded corners,
+    // painted strictly as GPU-batched rounded quads (no per-frame CPU path tessellation).
+    if snap.tail_len > 1.0 && snap.head_intensity > 0.01 {
         let k = snap.head_intensity;
-        paint_dot(head_pt, 9.5 * (0.7 + 0.3 * k), bloom_color.opacity(0.16 * k), window);
-        paint_dot(head_pt, 5.2 * (0.75 + 0.25 * k), bright_color.opacity(0.42 * k), window);
-        paint_dot(head_pt, 2.7, bright_color.opacity(0.96 * k), window);
-        paint_dot(head_pt, 1.35, core_color.opacity(k), window);
+        let steps = ((snap.tail_len / TAIL_STEP_PX).ceil() as usize).clamp(8, MAX_TAIL_DOTS);
+        for i in 0..steps {
+            // i = 0 is the faint tail tip, i = steps - 1 sits just behind the head.
+            let frac = (i + 1) as f32 / steps as f32;
+            let d = snap.dist - (1.0 - frac) * snap.tail_len;
+            let p = sample_perimeter(d, snap.bw, snap.bh, snap.br);
+            let pt = to_pt(p.x, p.y);
+            let fade = frac * frac * k;
+
+            // Soft outer bloom on every second sample (radii overlap cleanly).
+            if i % 2 == 0 {
+                paint_dot(pt, 1.4 + frac * 3.0, bloom_color.opacity(fade * 0.14), window);
+            }
+            // Crisp glowing filament directly on the composer border.
+            paint_dot(pt, 0.55 + frac * 1.15, bright_color.opacity(fade * 0.82), window);
+        }
     }
 
-    // 4. Rising floating ember sparks.
+    // 2. Radiant ember head (soft bloom + bright jewel + white-hot core).
+    if snap.head_intensity > 0.01 {
+        let head = sample_perimeter(snap.dist, snap.bw, snap.bh, snap.br);
+        let head_pt = to_pt(head.x, head.y);
+        let k = snap.head_intensity;
+        paint_dot(head_pt, 9.0 * (0.7 + 0.3 * k), bloom_color.opacity(0.16 * k), window);
+        paint_dot(head_pt, 5.0 * (0.75 + 0.25 * k), bright_color.opacity(0.42 * k), window);
+        paint_dot(head_pt, 2.6, bright_color.opacity(0.96 * k), window);
+        paint_dot(head_pt, 1.3, core_color.opacity(k), window);
+    }
+
+    // 3. Outward floating ember sparks.
     for spark in &snap.sparks {
         let a = spark.alpha();
         if a <= 0.01 {
@@ -429,7 +360,7 @@ fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window
 pub struct RunnerLayer {
     app: WeakEntity<BenCodeApp>,
     comet: Option<Comet>,
-    frame: Option<(Rect, Option<Obstacle>)>,
+    frame: Option<Rect>,
 }
 
 impl RunnerLayer {
@@ -478,21 +409,24 @@ impl RunnerLayer {
             };
             self.comet = Some(Comet::new(id, color, now));
         }
-        let Some((track, obstacle)) = self.frame else {
-            window.request_animation_frame();
-            return;
-        };
         let busy = busy_info.is_some();
-        if spinner::still(cx) {
+        // Hidden composer (a Surface or a Bot in view) or Reduce Motion: no
+        // frames are drawn for the comet. A finished run has nothing left
+        // to fade out along; a running one waits for the box's measure.
+        let still = spinner::still(cx);
+        let Some(track) = self.frame.filter(|_| !still) else {
             if !busy {
                 self.comet = None;
             }
+            app.runner_geometry
+                .waiting
+                .set(busy && self.frame.is_none());
             return;
-        }
+        };
         let alive = self
             .comet
             .as_mut()
-            .is_some_and(|comet| comet.step(now, busy, track, obstacle));
+            .is_some_and(|comet| comet.step(now, busy, track));
         if !alive {
             self.comet = None;
             return;
@@ -504,35 +438,32 @@ impl RunnerLayer {
 
     fn render_comet(&self, cx: &App) -> Option<AnyElement> {
         let comet = self.comet.as_ref()?;
-        let (track, obstacle) = self.frame?;
+        let track = self.frame?;
         let now = Instant::now();
         let reduced_motion = spinner::still(cx);
-        let head = head_position(comet.along, track.width(), obstacle.as_ref());
+        let (bw, bh, br) = border_box(track);
+        let perimeter = perimeter_length(bw, bh, br);
         let head_intensity = match comet.exit_at {
             Some(at) => exit_head_intensity(since(at, now)),
             None => 1.0,
         };
-        let mut trail: Vec<TrailPoint> = comet.trail.iter().copied().collect();
-        if comet.exit_at.is_none() {
-            trail.push(TrailPoint {
-                x: head.0,
-                y: head.1,
-            });
-        }
+        let tail_len = tail_length(perimeter) * head_intensity;
         let snap = PaintSnapshot {
             color: comet.color,
             dark: cx.theme().is_dark(),
             reduced_motion,
-            track_width: track.width(),
-            head,
+            bw,
+            bh,
+            br,
+            dist: comet.dist,
             head_intensity,
-            trail,
+            tail_len,
             sparks: comet.sparks.clone(),
         };
-        let origin_x = track.left - PAD_X;
-        let origin_y = track.top - PAD_TOP;
-        let width = track.width() + PAD_X * 2.0;
-        let height = PAD_TOP + PAD_BOTTOM;
+        let origin_x = track.left - PAD;
+        let origin_y = track.top - PAD;
+        let width = track.width() + PAD * 2.0;
+        let height = track.height() + PAD * 2.0;
 
         Some(
             deferred(

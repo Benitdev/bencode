@@ -23,8 +23,9 @@ use anyhow::{Context as _, Result};
 use gpui::{AsyncWindowContext, Context, Focusable, WeakEntity, Window, px, size};
 
 use crate::app::surfaces::Surface;
-use crate::app::{AgentRun, BenCodeApp, InspectorMode};
-use crate::harness::{HarnessProcessHandle, PermissionRequest};
+use crate::app::frame_bench::staged_run;
+use crate::app::{BenCodeApp, InspectorMode};
+use crate::harness::PermissionRequest;
 use crate::ui::layout::SplitDir;
 
 const ENV: &str = "BENCODE_SNAPSHOT";
@@ -512,8 +513,8 @@ const SCENES: &[(&str, SetUp)] = &[
             app.open_rail_project_menu(&path, at, cx);
         }
     }),
-    // A thread of this project at work (`stage_agents`): its project's
-    // figure runs along the composer.
+    // A thread of this project at work (`stage_agents`): the ember circles
+    // the composer.
     ("runner", |app, _, cx| {
         app.close_rail_menu(cx);
         if app.runs.is_empty() {
@@ -1831,29 +1832,6 @@ const INBOX_ISSUE_BODY_VI: &str = "\
 | B | Sửa tên sản phẩm thành bán góc | Không khớp với cách ghi của nhà sản xuất |
 | C | Gợi ý từ khóa khi tìm kiếm | Tăng thao tác trên màn hình |
 ";
-
-fn staged_run(id: u64, pending: Option<PermissionRequest>) -> AgentRun {
-    let (stdin_tx, _) = tokio::sync::mpsc::unbounded_channel();
-    let (cancel_tx, _) = tokio::sync::oneshot::channel();
-    AgentRun {
-        id: u64::MAX - id,
-        handle: HarnessProcessHandle::new(stdin_tx, cancel_tx, None, None, Default::default()),
-        pending_permission: pending,
-        computer_turn: None,
-        unattended: false,
-        outcome: None,
-        automation: None,
-        auto_approve: false,
-        can_steer: false,
-        purpose: Default::default(),
-        compacted: None,
-        edit_paths: Default::default(),
-        last_saved: std::time::Instant::now(),
-        background: Vec::new(),
-        answered: true,
-        remote: None,
-    }
-}
 
 /// What shows through the window's glass: `BENCODE_SNAPSHOT_BACKDROP` as
 /// `#rrggbb`, else a dark desktop.

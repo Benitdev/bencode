@@ -418,17 +418,12 @@ impl BenCodeApp {
             .child(scrollbar)
             .children(self.render_selection_menu(&session.id, cx))
             .when(scrolled_up, |el| {
-                el.child(self.render_jump_to_latest(&session.id, focused, cx))
+                el.child(self.render_jump_to_latest(&session.id, cx))
             })
     }
 
-    /// The chevron of the focused pane is the composer figure's hurdle.
-    fn render_jump_to_latest(
-        &self,
-        session_id: &str,
-        focused: bool,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
+    /// The "Jump to latest" chevron over a scrolled-up transcript.
+    fn render_jump_to_latest(&self, session_id: &str, cx: &Context<Self>) -> impl IntoElement {
         let sid = session_id.to_string();
         div()
             .absolute()
@@ -440,11 +435,6 @@ impl BenCodeApp {
             .child(
                 div()
                     .relative()
-                    .when(focused, |el| {
-                        el.child(crate::ui::composer::runner_view::measure(
-                            &self.runner_geometry.chevron,
-                        ))
-                    })
                     .child(
                         IconButton::new(
                             SharedString::from(format!("jump-latest-{session_id}")),

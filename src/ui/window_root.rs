@@ -13,7 +13,8 @@ use crate::ui::composer::runner_view::RunnerLayer;
 pub struct WindowRoot {
     app: Entity<BenCodeApp>,
     selection: Entity<bencode_ui::selection::TextSelection>,
-    runner: Entity<RunnerLayer>,
+    /// The frame bench steps it alone.
+    pub(crate) runner: Entity<RunnerLayer>,
     /// For the startup trace: the first render is marked.
     drawn: bool,
 }

@@ -298,7 +298,7 @@ impl BenCodeApp {
         }
     }
 
-    /// One agent: its project's figure, the title and elapsed time, then
+    /// One agent: its bot's figure or its project's badge, the title and elapsed time, then
     /// what it does (or asks) and its project; Allow / Deny under a
     /// request to run something, Answer under a question.
     fn render_live_agent(&self, agent: &LiveAgent, now: i64, cx: &Context<Self>) -> AnyElement {

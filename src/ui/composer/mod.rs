@@ -64,7 +64,7 @@ pub(crate) const COMPOSER_MAX_WIDTH: f32 = 896.0;
 /// MonoCode `max-h-40`: the prompt grows to this before it scrolls.
 const PROMPT_MAX_HEIGHT: f32 = 160.0;
 pub const PROMPT_PLACEHOLDER: &str = "Describe a task…  / commands · @ references";
-const COMPOSER_RADIUS: f32 = 14.0;
+pub(super) const COMPOSER_RADIUS: f32 = 14.0;
 /// The model and access chips.
 const CHIP_HEIGHT: f32 = 28.0;
 /// How far Send sits above the chips row's line, off the composer's edge.
@@ -569,10 +569,7 @@ impl BenCodeApp {
                             .filter(|_| focused)
                             .and_then(|s| self.render_transfer_notice(s, cx)),
                     )
-                    .children(queue.filter(|_| focused))
-                    .when(focused, |el| {
-                        el.child(runner_view::measure(&self.runner_geometry.ledge))
-                    }),
+                    .children(queue.filter(|_| focused)),
             )
             .when(shell, |el| {
                 el.child(self.composer_top_bar(session, cx).pb(px(8.0)))
@@ -581,7 +578,7 @@ impl BenCodeApp {
                 div()
                     .relative()
                     .when(focused, |el| {
-                        el.child(runner_view::measure(&self.runner_geometry.track))
+                        el.child(runner_view::measure(&self.runner_geometry))
                     })
                     // A press anywhere on the box that no button took
                     // (buttons prevent default) puts the caret in the prompt;

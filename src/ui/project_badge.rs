@@ -143,7 +143,7 @@ impl ProjectBadge {
 
 /// First meaningful character of a project or group name, uppercased.
 /// Skips leading punctuation such as `.` in `.config` or `@` in `@scope/pkg`.
-pub fn monogram_for(label: &str) -> char {
+fn monogram_for(label: &str) -> char {
     let chosen = label
         .chars()
         .find(|ch| ch.is_alphanumeric())
@@ -250,7 +250,7 @@ fn keycap_palette(color: Hsla, dark: bool) -> KeycapPalette {
 /// A point `(x, y)` in `0..=width, 0..=height` along a rounded rectangle's
 /// perimeter, starting at the top-left straight edge and travelling clockwise
 /// as `t` wraps around `0..1`.
-pub(crate) fn rounded_rect_point(t: f32, width: f32, height: f32, radius: f32) -> (f32, f32) {
+fn rounded_rect_point(t: f32, width: f32, height: f32, radius: f32) -> (f32, f32) {
     let r = radius.clamp(0.0, width.min(height) * 0.5);
     let top_len = (width - 2.0 * r).max(0.0);
     let side_len = (height - 2.0 * r).max(0.0);
@@ -326,25 +326,27 @@ fn paint_keycap_overlay(
     steady_busy: bool,
     window: &mut Window,
 ) {
-    let w = f32::from(bounds.size.width);
-    let h = f32::from(bounds.size.height);
+    // Logical lengths (before the UI scale), like `radius_px`; every length
+    // goes back through `scale::px`.
+    let w = crate::ui::scale::logical(bounds.size.width);
+    let h = crate::ui::scale::logical(bounds.size.height);
     if w <= 2.0 || h <= 2.0 {
         return;
     }
-    let scale = window.scale_factor();
-    let hairline = (1.0 / scale).max(0.5);
+    // One device pixel: a real length, so it stays `gpui::px`.
+    let hairline = gpui::px((1.0 / window.scale_factor()).max(0.5));
     let inset = 1.0;
 
     // Crisp metallic top bevel inside the top edge.
     let bevel_inset = (radius_px * 0.72).clamp(2.0, w * 0.35);
-    let bevel_left = bounds.origin.x + gpui::px(bevel_inset);
-    let bevel_right = bounds.origin.x + bounds.size.width - gpui::px(bevel_inset);
+    let bevel_left = bounds.origin.x + px(bevel_inset);
+    let bevel_right = bounds.origin.x + bounds.size.width - px(bevel_inset);
     if bevel_right > bevel_left {
-        let bevel_top = bounds.origin.y + gpui::px(inset);
+        let bevel_top = bounds.origin.y + px(inset);
         window.paint_quad(fill(
             Bounds::from_corners(
                 point(bevel_left, bevel_top),
-                point(bevel_right, bevel_top + gpui::px(hairline)),
+                point(bevel_right, bevel_top + hairline),
             ),
             palette.bevel,
         ));
@@ -353,12 +355,12 @@ fn paint_keycap_overlay(
     if steady_busy {
         // Reduced-motion busy indicator: a calm glowing ember bar along the top rim.
         let bar_inset = (radius_px * 0.6).clamp(2.0, w * 0.3);
-        let left = bounds.origin.x + gpui::px(bar_inset);
-        let right = bounds.origin.x + bounds.size.width - gpui::px(bar_inset);
+        let left = bounds.origin.x + px(bar_inset);
+        let right = bounds.origin.x + bounds.size.width - px(bar_inset);
         if right > left {
-            let y = bounds.origin.y + gpui::px(0.5);
+            let y = bounds.origin.y + px(0.5);
             window.paint_quad(fill(
-                Bounds::from_corners(point(left, y), point(right, y + gpui::px(1.5))),
+                Bounds::from_corners(point(left, y), point(right, y + px(1.5))),
                 palette.spark,
             ));
         }
@@ -377,8 +379,8 @@ fn paint_keycap_overlay(
     let at = |t: f32| -> Point<Pixels> {
         let (x, y) = rounded_rect_point(t, rw, rh, rr);
         point(
-            bounds.origin.x + gpui::px(inset_box + x),
-            bounds.origin.y + gpui::px(inset_box + y),
+            bounds.origin.x + px(inset_box + x),
+            bounds.origin.y + px(inset_box + y),
         )
     };
 
@@ -389,7 +391,7 @@ fn paint_keycap_overlay(
         let t0 = phase - (1.0 - f0) * TAIL_FRACTION;
         let t1 = phase - (1.0 - f1) * TAIL_FRACTION;
         let alpha = f1 * f1 * palette.spark.a;
-        let mut path = PathBuilder::stroke(gpui::px(stroke_w));
+        let mut path = PathBuilder::stroke(px(stroke_w));
         path.move_to(at(t0));
         path.line_to(at(t1));
         if let Ok(built) = path.build() {
@@ -403,12 +405,12 @@ fn paint_keycap_overlay(
     window.paint_quad(
         fill(
             Bounds::from_corners(
-                point(head.x - gpui::px(dot_r), head.y - gpui::px(dot_r)),
-                point(head.x + gpui::px(dot_r), head.y + gpui::px(dot_r)),
+                point(head.x - px(dot_r), head.y - px(dot_r)),
+                point(head.x + px(dot_r), head.y + px(dot_r)),
             ),
             palette.spark_core,
         )
-        .corner_radii(gpui::px(dot_r)),
+        .corner_radii(px(dot_r)),
     );
 }
 

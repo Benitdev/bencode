@@ -43,8 +43,9 @@ pub struct RailPrefs {
     pub tab_group_colors: BTreeMap<String, usize>,
     /// `monocode:tab-group:custom-colors`: project path → `#rrggbb`.
     pub tab_group_custom_colors: BTreeMap<String, String>,
-    /// `monocode:tab-group:mascots`: project path → figure code (or the
-    /// MonoCode mascot it was before, `Figure::from_pick`).
+    /// `monocode:tab-group:mascots`: project path → badge code
+    /// (`ProjectBadge::from_pick`; an older figure code or MonoCode mascot
+    /// reads as the monogram).
     pub tab_group_mascots: BTreeMap<String, String>,
     /// `monocode:tab-group:logos`: project path → image file.
     pub tab_group_logos: BTreeMap<String, String>,
@@ -130,8 +131,8 @@ pub struct ProjectGroup {
     pub color_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_color: Option<String>,
-    /// Its figure's code (or the MonoCode mascot it was before,
-    /// `Figure::from_pick`); the key keeps MonoCode's name.
+    /// Its badge's code (`ProjectBadge::from_pick`; an older figure code or
+    /// MonoCode mascot reads as the monogram); the key keeps MonoCode's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mascot: Option<String>,
 }
