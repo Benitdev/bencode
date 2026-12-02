@@ -4,6 +4,24 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.12] - 2026-12-02
+
+- BenCode's own look in place of MonoCode's pixel mascots. Projects and
+  groups wear a keycap badge (their initial or a mark picked in the
+  project's menu, Badge); an ember circles its rim while the project has
+  an agent at work. Bots are smooth vector figures (five shells, five
+  visor eyes, seven accents) whose mood shows in the face, with a status
+  dot on the navigator only while one works or needs you. Saved picks
+  carry over: an older project look reads as its initial.
+- While a turn runs, an ember orbits the composer's border in the
+  project's colour, trailing a glow and sparks; Reduce Motion keeps it
+  still.
+- Bots in the macOS menu bar are drawn smooth and whole (spires and ears
+  were missing or smeared).
+- Badges and figures keep their proportions at every interface scale.
+- With the composer hidden (Settings, the Inbox, a Bot in view), the window
+  no longer redraws every frame for the ember.
+
 ## [0.2.11] - 2026-12-02
 
 - Antigravity and Codex icons are sharp again on 1x (1080p) screens: each
