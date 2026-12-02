@@ -4,7 +4,7 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [Unreleased]
+## [0.2.11] - 2026-12-02
 
 - Antigravity and Codex icons are sharp again on 1x (1080p) screens: each
   is rasterized at the exact pixel size it is drawn at instead of a 128px
