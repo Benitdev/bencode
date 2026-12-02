@@ -607,16 +607,17 @@ pub fn working_duration(elapsed_ms: Option<i64>, model: Option<&str>, done: bool
 }
 
 /// Zero-allocation check matching `!turn_copy_text(blocks, range).is_empty()`.
+///
+/// `range` was taken when the footer was drawn; the thread may have been
+/// cut since (an edit, a rollback, a reset), so it is read, never indexed.
 pub fn has_turn_copy_text(blocks: &[Arc<Block>], range: Range<usize>) -> bool {
-    blocks[range]
-        .iter()
+    (blocks.get(range).unwrap_or_default().iter())
         .any(|b| b.role == "assistant" && !text(b).trim().is_empty())
 }
 
 /// MonoCode `turnCopyText`: the prose a turn produced, paragraphs apart.
 pub fn turn_copy_text(blocks: &[Arc<Block>], range: Range<usize>) -> String {
-    blocks[range]
-        .iter()
+    (blocks.get(range).unwrap_or_default().iter())
         .filter(|b| b.role == "assistant")
         .map(|b| text(b).trim())
         .filter(|t| !t.is_empty())
@@ -1119,6 +1120,14 @@ mod tests {
         assert!(turn_metrics_text(&json!({ "inputTokens": 0 }), None).is_none());
     }
     use serde_json::json;
+
+    #[test]
+    fn copy_text_of_a_turn_cut_since_it_was_drawn_is_empty() {
+        let blocks = vec![block("user", "hi"), block("assistant", "hello")];
+        assert_eq!(turn_copy_text(&blocks, 0..2), "hello");
+        assert_eq!(turn_copy_text(&blocks, 1..5), "");
+        assert!(!has_turn_copy_text(&blocks, 3..4));
+    }
 
     fn block(role: &str, text: &str) -> Arc<Block> {
         Arc::new(Block::new(format!("{role}-{text}"), role, text))

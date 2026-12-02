@@ -18,6 +18,13 @@ tagging (`docs/releasing.md`).
 - Keychain answers past the size limit fail instead of being cut, a failed
   folder read loses only the bad thread, and local sockets never fall back
   to the shared temp folder (older builds' leftovers there are swept).
+- Copying a turn's text after the thread was cut (an edit, a rollback, a
+  Bot reset) no longer crashes.
+- A thread shown in a Bot's overview keeps its scroll when a tab closes,
+  and its git pill follows git again.
+- The Notes and Automations lists keep their scroll when a save re-sorts
+  them; the Changes panel's Publish, Sync and Create PR spinners fade with
+  their buttons.
 
 ## [0.2.10] - 2026-12-01
 

@@ -42,7 +42,13 @@ impl BenCodeApp {
             .map(|&ix| self.notes.items[ix].id.clone())
             .collect();
         if self.notes.list_keys != keys {
-            self.notes.list.reset(keys.len());
+            // A save re-sorts by date without changing the count: keep the
+            // scroll. A new filter, an added or a removed row starts over.
+            if self.notes.list_keys.len() == keys.len() {
+                self.notes.list.remeasure();
+            } else {
+                self.notes.list.reset(keys.len());
+            }
             self.notes.list_keys = keys;
         }
         self.notes.list_indices = matched;

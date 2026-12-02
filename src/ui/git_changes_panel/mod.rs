@@ -751,8 +751,12 @@ impl BenCodeApp {
                 .color(fg)
                 .into_any_element()
         };
-        let spinner =
-            |name: IconName| crate::ui::spinner::spinning_icon(name, IconSize::Sm, fg, cx);
+        // Shown only while busy, when its button is disabled (faded to 0.4):
+        // faded through its colour, as a busy mark ignores the button's
+        // opacity (`ui/marks.rs`).
+        let spinner = |name: IconName| {
+            crate::ui::spinner::spinning_icon(name, IconSize::Sm, fg.opacity(0.4), cx)
+        };
         let count = |text: String| {
             div()
                 .flex_none()

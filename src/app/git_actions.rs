@@ -472,12 +472,17 @@ impl BenCodeApp {
     }
 
     /// Git moved in `cwd` (the watcher, a branch switch): the pills of the
-    /// threads drawn there that edited or committed something follow.
+    /// threads drawn there (a tab, or a Bot's overview) that edited or
+    /// committed something follow.
     pub(crate) fn refresh_git_actions_in(&mut self, cwd: &str, cx: &mut Context<Self>) {
+        let shown = self.bot_shown_session();
         let ids: Vec<String> = self
             .sessions
             .iter()
-            .filter(|s| s.work_dir() == cwd && self.tabs.tab_of(&s.id).is_some())
+            .filter(|s| {
+                s.work_dir() == cwd
+                    && (self.tabs.tab_of(&s.id).is_some() || shown == Some(s.id.as_str()))
+            })
             .filter(|s| {
                 let reviewed = self
                     .checkpoints

@@ -1516,7 +1516,7 @@ impl BenCodeApp {
 
 /// A Refresh button's place while its load runs: the spinner, in the
 /// button's footprint.
-pub(super) fn refreshing(_id: &'static str, cx: &gpui::App) -> AnyElement {
+pub(super) fn refreshing(cx: &gpui::App) -> AnyElement {
     let theme = cx.theme();
     div()
         .size(theme.control_height(ControlSize::Sm))

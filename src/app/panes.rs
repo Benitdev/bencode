@@ -251,7 +251,8 @@ impl BenCodeApp {
     }
 
     /// Drops cached transcript list state for sessions no longer in any open
-    /// tab, running turn, or open Bot view.
+    /// tab, running turn, or open Bot view (its chat or the thread its
+    /// overview shows).
     pub(crate) fn prune_transcripts(&mut self) {
         let open_bot_session = self
             .bots
@@ -260,12 +261,14 @@ impl BenCodeApp {
             .and_then(|id| self.bot(id))
             .and_then(|bot| bot.session_id.as_deref())
             .map(str::to_string);
+        let overview_session = self.bot_shown_session().map(str::to_string);
         let tabs = &self.tabs;
         let runs = &self.runs;
         self.transcripts.retain(|id, _| {
             tabs.tab_of(id).is_some()
                 || runs.contains_key(id)
                 || open_bot_session.as_deref() == Some(id.as_str())
+                || overview_session.as_deref() == Some(id.as_str())
         });
     }
 

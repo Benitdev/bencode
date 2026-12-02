@@ -338,7 +338,7 @@ impl BenCodeApp {
                     )
                 })
                 .child(if loading {
-                    super::refreshing("inbox-checks-refreshing", cx)
+                    super::refreshing(cx)
                 } else {
                     IconButton::new("inbox-checks-refresh", IconName::RefreshCw)
                         .variant(ButtonVariant::Ghost)

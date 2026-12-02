@@ -56,7 +56,13 @@ impl BenCodeApp {
             .map(|&ix| self.automations.items[ix].id.clone())
             .collect();
         if self.automations.list_keys != keys {
-            self.automations.list.reset(keys.len());
+            // A save re-sorts by date without changing the count: keep the
+            // scroll. A new filter, an added or a removed row starts over.
+            if self.automations.list_keys.len() == keys.len() {
+                self.automations.list.remeasure();
+            } else {
+                self.automations.list.reset(keys.len());
+            }
             self.automations.list_keys = keys;
         }
         self.automations.list_indices = matched;

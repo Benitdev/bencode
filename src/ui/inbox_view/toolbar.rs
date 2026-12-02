@@ -100,7 +100,7 @@ impl BenCodeApp {
                             .on_click(cx.listener(|this, _, _, cx| this.mark_inbox_read(cx))),
                     )
                     .child(if inbox.loading {
-                        refreshing("inbox-refreshing", cx)
+                        refreshing(cx)
                     } else {
                         IconButton::new("inbox-refresh", IconName::RefreshCw)
                             .variant(ButtonVariant::Ghost)
