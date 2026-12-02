@@ -3,8 +3,7 @@
 use serde_json::Value;
 
 use super::{
-    DEFAULT_LIMIT, bool_arg, i64_arg, parse_issue_key, pick_user, short_day, space_users,
-    string_arg,
+    DEFAULT_LIMIT, bool_arg, i64_arg, parse_issue_key, resolve_space_user, short_day, string_arg,
 };
 use crate::backlog::{PAGE, call, call_owned, require_config, text};
 
@@ -157,10 +156,7 @@ pub(super) fn mark_notifications_read(args: &Value) -> Result<String, String> {
 pub(super) fn list_watchings(args: &Value) -> Result<String, String> {
     let config = require_config()?;
     let user_id = match args.get("user").filter(|v| !v.is_null()) {
-        Some(wanted) => {
-            let users = space_users(&config)?;
-            pick_user(&users, config.user_id, wanted)?
-        }
+        Some(wanted) => resolve_space_user(&config, wanted)?,
         None => config.user_id,
     };
     let limit = args

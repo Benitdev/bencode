@@ -6,7 +6,7 @@
 use serde_json::Value;
 
 use super::{
-    DEFAULT_LIMIT, bool_arg, date, i64_arg, pick, pick_user, resolve_project, short_day,
+    DEFAULT_LIMIT, bool_arg, date, i64_arg, pick, resolve_project, resolve_space_user, short_day,
     string_arg,
 };
 use crate::backlog::fields::parse_named;
@@ -29,7 +29,7 @@ pub(super) fn get_space(args: &Value) -> Result<String, String> {
         let space = scope.spawn(|| call(&config, None, "/space", &[], &[]));
         let myself = scope.spawn(|| call(&config, None, "/users/myself", &[], &[]));
         let users = scope.spawn(|| {
-            if include_users || args.get("user").is_some() {
+            if include_users {
                 Some(call(&config, None, "/users", &[], &[]))
             } else {
                 None
@@ -95,11 +95,7 @@ pub(super) fn get_space(args: &Value) -> Result<String, String> {
             query.push(("maxId", max_id.to_string()));
         }
         let path = if let Some(wanted) = args.get("user").filter(|v| !v.is_null()) {
-            let choices = users_data
-                .as_ref()
-                .map(|d| parse_named(d, |_| false))
-                .unwrap_or_default();
-            let uid = pick_user(&choices, config.user_id, wanted)?;
+            let uid = resolve_space_user(&config, wanted)?;
             format!("/users/{uid}/activities")
         } else {
             "/space/activities".to_string()

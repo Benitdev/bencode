@@ -344,6 +344,29 @@ pub(super) fn pick_user(
     }
 }
 
+/// The id `"me"` or a user id names, needing no member list.
+fn direct_user(me: i64, wanted: &Value) -> Option<i64> {
+    match wanted {
+        Value::Number(id) => id.as_i64(),
+        Value::String(s) if s.trim().eq_ignore_ascii_case("me") => Some(me),
+        Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Resolves a user anywhere in the space. `"me"` and ids are taken as they
+/// are: Backlog lists the space's users (`GET /users`) only to admins, so a
+/// name is looked up there only when one is given.
+pub(super) fn resolve_space_user(config: &Config, wanted: &Value) -> Result<i64, String> {
+    if let Some(id) = direct_user(config.user_id, wanted) {
+        return Ok(id);
+    }
+    let users = space_users(config).map_err(|err| {
+        format!("{err}. Listing the space's users needs an admin; pass \"me\" or a user id instead")
+    })?;
+    pick_user(&users, config.user_id, wanted)
+}
+
 /// Resolves a JSON array (or single value) of choices into ids.
 pub(super) fn pick_many(
     choices: &[FieldChoice],
@@ -559,6 +582,16 @@ mod tests {
     use super::*;
     use crate::backlog::fields::{Attachment, Change, CustomFieldValue, IssueFields};
     use crate::work_items::{Comment, Details, Thread, WorkItem};
+
+    #[test]
+    fn me_and_ids_need_no_member_list() {
+        assert_eq!(direct_user(7, &json!("me")), Some(7));
+        assert_eq!(direct_user(7, &json!(" ME ")), Some(7));
+        assert_eq!(direct_user(7, &json!(42)), Some(42));
+        assert_eq!(direct_user(7, &json!("42")), Some(42));
+        assert_eq!(direct_user(7, &json!("ThienPV")), None);
+        assert_eq!(direct_user(7, &json!(null)), None);
+    }
 
     fn choice(id: i64, name: &str) -> FieldChoice {
         FieldChoice {
