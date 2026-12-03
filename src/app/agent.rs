@@ -238,9 +238,10 @@ fn plan_event(
     }
 }
 
-/// Whether an event only changes its thread's transcript (and the status
-/// its card shows, which the clock's next step redraws).
-fn streams_only(event: &AgentEvent) -> bool {
+/// Whether an event can redraw just its thread. The navigator's activity
+/// label follows on the next clock step, and usage also redraws its chip.
+/// A task snapshot can change a Bot's activity label immediately.
+fn redraws_thread_only(event: &AgentEvent) -> bool {
     matches!(
         event,
         AgentEvent::TextDelta(_)
@@ -248,8 +249,11 @@ fn streams_only(event: &AgentEvent) -> bool {
             | AgentEvent::ToolCallStart { .. }
             | AgentEvent::ToolCallFinish { .. }
             | AgentEvent::AgentStep { .. }
+            | AgentEvent::AgentModel { .. }
+            | AgentEvent::Background(_)
             | AgentEvent::Status(_)
             | AgentEvent::Usage { .. }
+            | AgentEvent::TurnMetrics(_)
     )
 }
 
@@ -1184,10 +1188,7 @@ impl BenCodeApp {
                 while let Ok(next) = events.try_recv() {
                     batch.push(next);
                 }
-                // Text and tool rows change the thread's transcript alone:
-                // they redraw the region showing it, or nothing while it
-                // is not on screen. Anything else may show anywhere.
-                let streaming = batch.iter().all(streams_only);
+                let thread_only = batch.iter().all(redraws_thread_only);
                 // A usage report also moves the usage chip.
                 let usage = batch
                     .iter()
@@ -1198,7 +1199,7 @@ impl BenCodeApp {
                             app.announce_input(&session_id, &request, cx);
                         }
                     }
-                    if !streaming {
+                    if !thread_only {
                         #[cfg(target_os = "macos")]
                         if app
                             .current_run(&session_id, run_id)
@@ -1232,7 +1233,7 @@ impl BenCodeApp {
                             }
                         });
                         if let Err(err) = stepped {
-                            log::debug!("floating chat closed while streaming: {err:#}");
+                            log::debug!("floating chat closed during an agent update: {err:#}");
                         }
                     }
                     Ok(None) => {}
@@ -2212,6 +2213,46 @@ mod tests {
             description: String::new(),
             input: json!({}),
         })
+    }
+
+    #[test]
+    fn thread_updates_keep_shared_events_on_the_app() {
+        let thread_updates = [
+            AgentEvent::AgentModel {
+                call_id: "agent".into(),
+                model: "haiku".into(),
+            },
+            AgentEvent::Background(vec!["Review".into()]),
+            AgentEvent::Background(Vec::new()),
+            AgentEvent::TurnMetrics(TurnMetrics::default()),
+            AgentEvent::Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+                total_tokens: 2,
+                context_window: Some(100),
+            },
+        ];
+        assert!(thread_updates.iter().all(redraws_thread_only));
+
+        for shared_update in [
+            permission("Bash"),
+            permission(QUESTION_TOOL),
+            AgentEvent::Tasks(Vec::new()),
+            AgentEvent::UsageLimited { resets_at: None },
+            AgentEvent::SessionStarted {
+                provider_session_id: "provider-id".into(),
+            },
+            AgentEvent::Compacted { tokens_after: None },
+            AgentEvent::Error("test error".into()),
+            AgentEvent::Done(DoneStatus::Completed),
+        ] {
+            assert!(
+                !thread_updates
+                    .iter()
+                    .chain([&shared_update])
+                    .all(redraws_thread_only)
+            );
+        }
     }
 
     #[test]
