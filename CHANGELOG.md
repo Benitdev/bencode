@@ -4,6 +4,12 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [Unreleased]
+
+- A Codex turn stopped by its usage limit shows the usage-limit notice, as
+  Claude and Antigravity turns do, counting down to the time Codex gives
+  ("try again at 1:51 PM"); its error shows once instead of twice.
+
 ## [0.2.13] - 2026-12-03
 
 - Settings › Worktrees › Clean up (and the Clean Up Worktrees command)

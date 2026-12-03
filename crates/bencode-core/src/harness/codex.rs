@@ -185,9 +185,28 @@ pub struct CodexParser {
     rollout_path: Option<PathBuf>,
     last_rollout_len: Option<u64>,
     last_emitted_usage: Option<RolloutUsage>,
+    /// What the last `error` said: `turn.failed` repeats it.
+    last_error: Option<String>,
+    /// `UsageLimited` was sent for this turn.
+    limited: bool,
 }
 
 impl CodexParser {
+    /// An error once (`turn.failed` repeats the `error` before it), and the
+    /// usage limit when that is what it says.
+    fn on_error(&mut self, message: &str, events: &mut Vec<AgentEvent>) {
+        if self.last_error.as_deref() != Some(message) {
+            events.push(AgentEvent::Error(message.to_string()));
+            self.last_error = Some(message.to_string());
+        }
+        if !self.limited
+            && let Some(resets_at) = usage_limit_reset(message, &jiff::Zoned::now())
+        {
+            self.limited = true;
+            events.push(AgentEvent::UsageLimited { resets_at });
+        }
+    }
+
     fn for_session(codex_home: Option<PathBuf>, thread_id: Option<String>) -> Self {
         Self {
             codex_home,
@@ -294,12 +313,12 @@ impl LineParser for CodexParser {
                     .pointer("/error/message")
                     .and_then(Value::as_str)
                     .unwrap_or("Codex turn failed");
-                events.push(AgentEvent::Error(message.to_string()));
+                self.on_error(message, &mut events);
                 events.push(AgentEvent::Done(DoneStatus::Failed));
             }
             Some("error") => {
                 let message = str_field(&rec, "message").unwrap_or("Codex error");
-                events.push(AgentEvent::Error(message.to_string()));
+                self.on_error(message, &mut events);
             }
             _ => {}
         }
@@ -584,6 +603,50 @@ fn parse_rollout_token_count(line: &[u8]) -> Option<RolloutUsage> {
     })
 }
 
+/// Codex's usage-limit error ("You've hit your usage limit. … or try again
+/// at 1:51 PM."), and when it resets (epoch ms) if it says. Codex writes a
+/// reset later than today as "Dec 5th, 2026 1:51 PM", in local time.
+fn usage_limit_reset(message: &str, now: &jiff::Zoned) -> Option<Option<i64>> {
+    // ASCII-only lowering keeps byte offsets.
+    let lower = message.to_ascii_lowercase();
+    if !lower.contains("hit your usage limit") {
+        return None;
+    }
+    let at = lower.find("try again at ").map(|start| {
+        message[start + "try again at ".len()..]
+            .trim()
+            .trim_end_matches('.')
+    });
+    Some(at.and_then(|at| reset_time(at, now)))
+}
+
+fn reset_time(at: &str, now: &jiff::Zoned) -> Option<i64> {
+    use jiff::civil::{DateTime, Time};
+    let zoned = if let Ok(time) = Time::strptime("%I:%M %p", at) {
+        let today = now
+            .date()
+            .to_datetime(time)
+            .to_zoned(now.time_zone().clone())
+            .ok()?;
+        // Said as a time of day: the next one.
+        if today <= *now {
+            today.tomorrow().ok()?
+        } else {
+            today
+        }
+    } else {
+        // "Dec 5th, 2026 1:51 PM": the day's suffix goes.
+        let plain = ["st,", "nd,", "rd,", "th,"]
+            .iter()
+            .fold(at.to_string(), |text, suffix| text.replacen(suffix, ",", 1));
+        DateTime::strptime("%b %d, %Y %I:%M %p", &plain)
+            .ok()?
+            .to_zoned(now.time_zone().clone())
+            .ok()?
+    };
+    Some(zoned.timestamp().as_millisecond())
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -862,6 +925,51 @@ mod tests {
                 AgentEvent::Done(DoneStatus::Failed)
             ]
         );
+    }
+
+    #[test]
+    fn a_usage_limit_is_reported_once_with_its_reset() {
+        let message = "You\u{2019}ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 1:51 PM.";
+        let error = json!({ "type": "error", "message": message }).to_string();
+        let failed = json!({ "type": "turn.failed", "error": { "message": message } }).to_string();
+        let events = parse_all(&[error.as_str(), failed.as_str()]);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, AgentEvent::Error(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, AgentEvent::UsageLimited { resets_at: Some(_) }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_reset_is_read_as_local_time() {
+        let now: jiff::Zoned = "2026-12-03T13:28:00+07:00[Asia/Ho_Chi_Minh]"
+            .parse()
+            .unwrap();
+        let at = |text: &str| {
+            usage_limit_reset(text, &now)
+                .flatten()
+                .map(|ms| jiff::Timestamp::from_millisecond(ms).unwrap().to_string())
+        };
+        let later = "You've hit your usage limit. Try again at 1:51 PM.";
+        assert_eq!(at(later).as_deref(), Some("2026-12-03T06:51:00Z"));
+        let past = "You've hit your usage limit. Try again at 9:05 AM.";
+        assert_eq!(at(past).as_deref(), Some("2026-12-04T02:05:00Z"));
+        let dated = "You've hit your usage limit. Try again at Dec 5th, 2026 1:51 PM.";
+        assert_eq!(at(dated).as_deref(), Some("2026-12-05T06:51:00Z"));
+        assert_eq!(
+            usage_limit_reset("You've hit your usage limit.", &now),
+            Some(None)
+        );
+        assert_eq!(usage_limit_reset("quota", &now), None);
     }
 
     #[test]
