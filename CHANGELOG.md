@@ -4,7 +4,7 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [Unreleased]
+## [0.2.13] - 2026-12-03
 
 - Settings › Worktrees › Clean up (and the Clean Up Worktrees command)
   removes, in one confirmation, the worktrees agents made (`mc/…`
