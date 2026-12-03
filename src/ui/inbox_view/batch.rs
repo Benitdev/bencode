@@ -373,7 +373,7 @@ impl BenCodeApp {
                 Button::new("inbox-batch-confirm", label)
                     .variant(ButtonVariant::Primary)
                     .disabled(count == 0 || starting)
-                    .loading(starting)
+                    .loading_with(starting, crate::ui::spinner::loading_icon)
                     .on_click(move |_, window, cx| confirm(window, cx))
             });
         Some(dialog.into_any_element())

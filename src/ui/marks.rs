@@ -7,7 +7,9 @@
 //! shell between the regions and the menus and dialogs, builds it again
 //! there on every frame. The clock notifies only the layer, so the regions
 //! are reused as painted. Drawn anywhere else (the shell's dialogs, the
-//! floating chat), a mark paints itself as any element does.
+//! floating chat), a mark paints itself as any element does. The main
+//! shell's busy marks also wake the clock and paint in place, above
+//! the layer when they sit in a menu or dialog.
 //!
 //! The layer knows a mark's box and clip, not its ancestors' opacity or
 //! visibility (GPUI keeps those to itself): a mark under a parent that is
@@ -52,13 +54,27 @@ struct Slot {
 
 #[derive(Default)]
 struct Registry {
-    /// The regions' views: a mark drawn inside one is left to the layer.
+    /// A mark drawn inside a region is left to the layer.
     regions: HashSet<EntityId>,
     /// Each region's marks as it last drew them.
     slots: HashMap<EntityId, Vec<Slot>>,
+    /// The shell paints its own marks inline, including menus and dialogs.
+    shell_owner: Option<EntityId>,
+    shell_busy: bool,
     /// Armed while `start_clock` is sleeping past `spinner::FRAME`, so a
     /// newly drawn `Pace::Busy` mark wakes it at once.
     wake_on_busy: bool,
+}
+
+impl Registry {
+    fn record_busy(&mut self, owner: EntityId, in_region: bool, pace: Pace) -> bool {
+        if pace != Pace::Busy {
+            return false;
+        }
+        let in_shell = self.shell_owner == Some(owner);
+        self.shell_busy |= in_shell;
+        (in_region || in_shell) && std::mem::take(&mut self.wake_on_busy)
+    }
 }
 
 thread_local! {
@@ -90,20 +106,29 @@ pub fn clear_region(view: EntityId) {
     REGISTRY.with(|registry| registry.borrow_mut().slots.remove(&view));
 }
 
-/// Whether any region currently drawn holds a `Pace::Busy` mark.
+pub fn begin_shell_frame(owner: EntityId) {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        registry.shell_owner = Some(owner);
+        registry.shell_busy = false;
+    });
+}
+
+/// Whether the shell or a region currently drawn holds a busy mark.
 pub fn has_busy() -> bool {
     REGISTRY.with(|registry| {
-        registry
-            .borrow()
-            .slots
-            .values()
-            .flatten()
-            .any(|slot| slot.pace == Pace::Busy)
+        let registry = registry.borrow();
+        registry.shell_busy
+            || registry
+                .slots
+                .values()
+                .flatten()
+                .any(|slot| slot.pace == Pace::Busy)
     })
 }
 
 /// Arms or disarms the wake-up fired when a `Pace::Busy` mark is next
-/// recorded in a region.
+/// recorded in the main window.
 pub fn arm_busy_wake(armed: bool) {
     REGISTRY.with(|registry| registry.borrow_mut().wake_on_busy = armed);
 }
@@ -176,7 +201,9 @@ impl Element for BusyMark {
         let mut wake = false;
         let left = REGISTRY.with(|registry| {
             let mut registry = registry.borrow_mut();
-            if !registry.regions.contains(&owner) {
+            let in_region = registry.regions.contains(&owner);
+            wake = registry.record_busy(owner, in_region, self.pace);
+            if !in_region {
                 return false;
             }
             registry.slots.entry(owner).or_default().push(Slot {
@@ -186,10 +213,6 @@ impl Element for BusyMark {
                 pace: self.pace,
                 build: self.build.clone(),
             });
-            if self.pace == Pace::Busy && registry.wake_on_busy {
-                registry.wake_on_busy = false;
-                wake = true;
-            }
             true
         });
         if wake {
@@ -346,6 +369,26 @@ mod tests {
         push_slot(view, Pace::Busy);
         assert!(has_busy());
         forget_region(view);
+        assert!(!has_busy());
+    }
+
+    #[test]
+    fn a_shell_spinner_wakes_the_clock_while_drawn_inline() {
+        let shell = EntityId::from(9_002u64);
+        let other = EntityId::from(9_003u64);
+        begin_shell_frame(shell);
+        arm_busy_wake(true);
+
+        REGISTRY.with(|registry| {
+            let mut registry = registry.borrow_mut();
+            assert!(!registry.record_busy(other, false, Pace::Busy));
+            assert!(!registry.record_busy(shell, false, Pace::Idle));
+            assert!(registry.record_busy(shell, false, Pace::Busy));
+            assert!(!registry.record_busy(shell, false, Pace::Busy));
+        });
+        assert!(has_busy());
+
+        begin_shell_frame(shell);
         assert!(!has_busy());
     }
 }

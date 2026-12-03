@@ -1,7 +1,7 @@
 use gpui::{
-    App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, IntoElement, MouseButton,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Window, div, prelude::*,
-    transparent_black,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
+    MouseButton, RenderOnce, Role, SharedString, StatefulInteractiveElement, Window, div,
+    prelude::*, transparent_black,
 };
 
 use crate::{
@@ -19,6 +19,7 @@ use crate::{
 };
 
 pub(crate) type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
+pub(crate) type LoadingIcon = fn(IconSize, Hsla, &App) -> AnyElement;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ButtonVariant {
@@ -140,6 +141,7 @@ pub struct Button {
     size: ControlSize,
     disabled: bool,
     loading: bool,
+    loading_icon: Option<LoadingIcon>,
     full_width: bool,
     focus: Option<FocusHandle>,
     pub(crate) slot: Option<Slot>,
@@ -158,6 +160,7 @@ impl Button {
             size: ControlSize::default(),
             disabled: false,
             loading: false,
+            loading_icon: None,
             full_width: false,
             focus: None,
             slot: None,
@@ -197,6 +200,13 @@ impl Button {
     /// Spins in place of its content, at the same width, and ignores presses. Tab still reaches it.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    /// Uses the caller's indicator while loading, keeping the button's footprint.
+    pub fn loading_with(mut self, loading: bool, icon: LoadingIcon) -> Self {
+        self.loading = loading;
+        self.loading_icon = loading.then_some(icon);
         self
     }
 
@@ -284,7 +294,13 @@ impl RenderOnce for Button {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Spinner::new(spinner).size(icon_size).color(tone.fg)),
+                        .child(match self.loading_icon {
+                            Some(icon) => icon(icon_size, tone.fg, cx),
+                            None => Spinner::new(spinner)
+                                .size(icon_size)
+                                .color(tone.fg)
+                                .into_any_element(),
+                        }),
                 )
             })
             .map(|el| {

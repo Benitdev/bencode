@@ -330,6 +330,8 @@ pub struct BenCodeApp {
     pub catalog_stale: std::collections::HashSet<(crate::harness::HarnessKind, String)>,
     /// The Providers page's rescan of PATH for agent CLIs is running.
     pub harness_rescan: bool,
+    /// Short visual acknowledgement of a refresh press, by control.
+    pub(crate) refresh_feedback: HashMap<gpui::ElementId, std::time::Instant>,
     /// Each provider's last "Import sessions" (`app/cli_import.rs`).
     pub cli_imports: crate::app::cli_import::CliImports,
     /// The launch check's harness updates and each row's progress.
@@ -1527,6 +1529,7 @@ impl BenCodeApp {
             catalog_probes: Default::default(),
             catalog_stale: Default::default(),
             harness_rescan: false,
+            refresh_feedback: Default::default(),
             cli_imports: Default::default(),
             harness_updates: Default::default(),
             alerts: crate::app::alerts::Alerts {
@@ -1858,6 +1861,7 @@ fn any_elements(items: impl IntoIterator<Item = impl IntoElement>) -> Vec<AnyEle
 
 impl Render for BenCodeApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::marks::begin_shell_frame(cx.entity_id());
         // How often the whole app re-renders, for perf work: run with
         // RUST_LOG=bencode::app=trace.
         if log::log_enabled!(log::Level::Trace) {

@@ -11,14 +11,16 @@
 //! (`--mascot-beat`) and pulse (`animate-pulse`, [`pulse`]), bencode-ui's `ShimmerText` and
 //! the ring of bencode-ui's `Spinner`.
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::TAU;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use bencode_ui::motion::Spinner;
+use bencode_ui::primitives::IconName;
 use bencode_ui::theme::{ActiveTheme, IconSize, Mix};
 use gpui::{
-    AnyElement, App, Bounds, DecorationRun, Hsla, IntoElement, ParentElement, PathBuilder, Pixels,
-    Point, Styled, StyledText, TextAlign, Window, canvas, div, point,
+    AnyElement, App, Bounds, DecorationRun, Hsla, IntoElement, ParentElement, Pixels, Styled,
+    StyledText, TextAlign, Window, canvas, div,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -34,17 +36,8 @@ pub const FRAME: Duration = Duration::from_millis(80);
 pub const WATCHED_FRAME: Duration = Duration::from_millis(33);
 /// bencode-ui `ShimmerText`'s sweep.
 const SHIMMER: Duration = Duration::from_millis(1800);
-/// bencode-ui `Spinner`'s ring: one turn.
-const RING: Duration = Duration::from_millis(900);
-/// One full turn of a spinning icon.
-const ICON_SPIN: Duration = Duration::from_secs(1);
 /// Tailwind `animate-pulse`: one breath.
 const PULSE: Duration = Duration::from_secs(2);
-/// Where a still ring rests in its turn (bencode-ui `STILL`).
-const RING_STILL: f32 = 0.3;
-/// Segments in a drawn arc (bencode-ui `ARC`).
-const ARC: usize = 32;
-
 /// One start for every spinner, so they turn together.
 fn epoch() -> Instant {
     static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -257,98 +250,39 @@ fn shimmer_runs(text: &str, band: f32, ink: impl Fn(f32) -> Hsla) -> Vec<(Range<
         .collect()
 }
 
-/// A rotating icon stepped by the app's clock on `MarkLayer` (for regions).
-pub fn spinning_icon(
-    icon: bencode_ui::primitives::IconName,
-    size: IconSize,
-    color: Hsla,
-    cx: &App,
-) -> AnyElement {
+/// A rotating icon stepped by the app's clock.
+pub fn spinning_icon(icon: IconName, size: IconSize, color: Hsla, cx: &App) -> AnyElement {
     crate::ui::marks::mark(
         move |cx| {
-            let mut el = bencode_ui::primitives::Icon::new(icon)
-                .size(size)
-                .color(color);
-            if !still(cx) {
-                el = el.rotate(gpui::percentage(cycle(ICON_SPIN)));
-            }
-            el.into_any_element()
+            Spinner::icon_at(
+                icon,
+                size,
+                color,
+                (!still(cx)).then(|| cycle(Spinner::ICON_PERIOD)),
+            )
         },
         cx,
     )
 }
 
-/// bencode-ui `Spinner`'s ring at `size` in muted ink: an arc running around a
-/// faint circle; a busy mark (`ui/marks.rs`).
+/// The standard busy indicator for text and icon buttons.
+pub fn loading_icon(size: IconSize, color: Hsla, cx: &App) -> AnyElement {
+    spinning_icon(IconName::LoaderCircle, size, color, cx)
+}
+
+/// The component library's ring stepped by the app's clock.
 pub fn ring(size: IconSize, cx: &App) -> AnyElement {
-    crate::ui::marks::mark(move |cx| ring_now(size, cx), cx)
-}
-
-fn ring_now(size: IconSize, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let color = theme.colors.fg_muted;
-    let t = if still(cx) { RING_STILL } else { cycle(RING) };
-    div()
-        .flex_none()
-        .size(theme.icon_size(size))
-        .child(
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| paint_ring(bounds, t, color, window),
+    crate::ui::marks::mark(
+        move |cx| {
+            Spinner::ring_at(
+                size,
+                cx.theme().colors.fg_muted,
+                (!still(cx)).then(|| cycle(Spinner::RING_PERIOD)),
+                cx,
             )
-            .size_full(),
-        )
-        .into_any_element()
-}
-
-/// bencode-ui `paint` for `SpinnerStyle::Ring` at `t` in its turn.
-fn paint_ring(bounds: Bounds<Pixels>, t: f32, color: Hsla, window: &mut Window) {
-    let side = bounds.size.width.min(bounds.size.height);
-    let center = bounds.center();
-    let stroke = side / 8.0;
-    let radius = side / 2.0 - stroke;
-    arc(center, radius, 0.0, TAU, stroke, color.opacity(0.2), window);
-    // bencode-ui `bump(t, 0)`: the arc grows and shrinks once a turn.
-    let sweep = TAU * (0.2 + 0.3 * (0.5 - 0.5 * (TAU * t).cos()));
-    arc(
-        center,
-        radius,
-        -FRAC_PI_2 + TAU * t,
-        sweep,
-        stroke,
-        color,
-        window,
-    );
-}
-
-/// bencode-ui `arc`.
-fn arc(
-    center: Point<Pixels>,
-    radius: Pixels,
-    from: f32,
-    sweep: f32,
-    width: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let steps = ((ARC as f32 * sweep / TAU).ceil() as usize).max(2);
-    let mut path = PathBuilder::stroke(width);
-    for step in 0..=steps {
-        let angle = from + sweep * step as f32 / steps as f32;
-        let at = point(
-            center.x + radius * angle.cos(),
-            center.y + radius * angle.sin(),
-        );
-        if step == 0 {
-            path.move_to(at);
-        } else {
-            path.line_to(at);
-        }
-    }
-    match path.build() {
-        Ok(path) => window.paint_path(path, color),
-        Err(err) => log::error!("spinner: an arc failed to build: {err:#}"),
-    }
+        },
+        cx,
+    )
 }
 
 #[cfg(test)]

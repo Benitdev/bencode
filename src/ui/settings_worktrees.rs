@@ -6,7 +6,6 @@
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::data_display::{Badge, Tone};
 use bencode_ui::forms::{Choice, Select, Switch};
-use bencode_ui::motion::Spinner;
 use bencode_ui::overlays::Dialog;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
@@ -97,16 +96,14 @@ impl BenCodeApp {
             .items_center()
             .gap_1()
             .child(
-                IconButton::new("worktrees-refresh", IconName::RefreshCw)
+                self.refresh_control("worktrees-refresh", None, page.loading, cx)
+                    .icon(refresh_tip, |this, _, _, cx| this.load_worktrees_page(cx))
                     .variant(if page.load_error.is_some() {
                         ButtonVariant::Danger
                     } else {
                         ButtonVariant::Ghost
                     })
-                    .size(ControlSize::Sm)
-                    .disabled(page.project.is_empty())
-                    .tooltip(refresh_tip)
-                    .on_click(cx.listener(|this, _, _, cx| this.load_worktrees_page(cx))),
+                    .disabled(page.loading || page.project.is_empty()),
             )
             .child(
                 Button::new("worktrees-clean-up", "Clean up…")
@@ -146,10 +143,7 @@ impl BenCodeApp {
                 return SettingsTab::Worktrees.page().group(project).group(list);
             }
             (None, None) => {
-                let list = list.row(
-                    SettingsRow::new("Loading worktrees…")
-                        .control(Spinner::new("worktrees-loading")),
-                );
+                let list = list.note("Loading worktrees…");
                 return SettingsTab::Worktrees.page().group(project).group(list);
             }
             (Some(_), _) => page.linked().collect::<Vec<_>>(),
@@ -357,17 +351,11 @@ impl BenCodeApp {
                     .on_click(move |_, window, cx| close(window, cx))
             })
             .action(move |_| {
-                Button::new(
-                    "create-worktree-confirm",
-                    if busy {
-                        "Creating…"
-                    } else {
-                        "Create worktree"
-                    },
-                )
-                .variant(ButtonVariant::Primary)
-                .disabled(!can_create)
-                .on_click(move |_, window, cx| confirm(window, cx))
+                Button::new("create-worktree-confirm", "Create worktree")
+                    .variant(ButtonVariant::Primary)
+                    .loading_with(busy, crate::ui::spinner::loading_icon)
+                    .disabled(!can_create && !busy)
+                    .on_click(move |_, window, cx| confirm(window, cx))
             });
         Some(dialog.into_any_element())
     }
@@ -542,17 +530,10 @@ impl BenCodeApp {
                     .on_click(move |_, window, cx| close(window, cx))
             });
         dialog = dialog.action(move |_| {
-            Button::new(
-                "delete-worktree-confirm",
-                if busy {
-                    "Deleting…".to_string()
-                } else {
-                    label
-                },
-            )
-            .variant(ButtonVariant::Danger)
-            .disabled(busy)
-            .on_click(move |_, window, cx| confirm(window, cx))
+            Button::new("delete-worktree-confirm", label)
+                .variant(ButtonVariant::Danger)
+                .loading_with(busy, crate::ui::spinner::loading_icon)
+                .on_click(move |_, window, cx| confirm(window, cx))
         });
         Some(dialog.into_any_element())
     }

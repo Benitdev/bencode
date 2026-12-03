@@ -8,7 +8,6 @@
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::forms::{Input, PasswordInput};
-use bencode_ui::motion::Spinner;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
@@ -225,15 +224,12 @@ impl BenCodeApp {
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_add_machine(cx))),
                     )
                     .child(
-                        Button::new(
-                            "connections-add-connect",
-                            if busy { "Connecting…" } else { "Connect" },
-                        )
-                        .primary()
-                        .size(ControlSize::Sm)
-                        .loading(busy)
-                        .disabled(busy || !typed)
-                        .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx))),
+                        Button::new("connections-add-connect", "Connect")
+                            .primary()
+                            .size(ControlSize::Sm)
+                            .loading_with(busy, crate::ui::spinner::loading_icon)
+                            .disabled(!typed && !busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx))),
                     ),
             ),
         )
@@ -249,7 +245,7 @@ impl BenCodeApp {
             .items_center()
             .gap_2()
             .text_size(Text::Md.px())
-            .child(Spinner::new("connections-setup-spinner"))
+            .child(crate::ui::spinner::ring(IconSize::Md, cx))
             .child(view.message.clone());
         let mut group = SettingsGroup::new("Connecting").row(SettingsRow::new("").control(status));
         if let Some(prompt) = view.prompt {

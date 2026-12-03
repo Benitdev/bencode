@@ -19,6 +19,8 @@ pub struct Integrations {
     /// Skills of `skills_project`, rescanned when the project changes.
     pub skills: Vec<Skill>,
     pub skills_project: String,
+    pub skills_loading: bool,
+    pub(super) skills_generation: u64,
     /// The skills' names, shared with the prompt's highlighter.
     pub skill_names: std::rc::Rc<std::cell::RefCell<std::sync::Arc<Vec<String>>>>,
 }
@@ -85,8 +87,11 @@ impl BenCodeApp {
             return;
         }
         self.integrations.skills_project = project.clone();
+        self.integrations.skills_loading = true;
+        self.integrations.skills_generation += 1;
+        let generation = self.integrations.skills_generation;
         let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        let scan_project = project.clone();
+        let scan_project = project;
         let task = cx.background_executor().spawn(async move {
             let disabled = std::collections::HashSet::new();
             skills::list_skills(
@@ -98,7 +103,8 @@ impl BenCodeApp {
         cx.spawn(async move |this, cx| {
             let found = task.await;
             let updated = this.update(cx, |app, cx| {
-                if app.integrations.skills_project == project {
+                if app.integrations.skills_generation == generation {
+                    app.integrations.skills_loading = false;
                     *app.integrations.skill_names.borrow_mut() =
                         std::sync::Arc::new(found.iter().map(|s| s.name.clone()).collect());
                     app.integrations.skills = found;

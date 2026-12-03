@@ -17,9 +17,9 @@ use crate::app::agy_accounts::AgyWork;
 use crate::harness::accounts::ProviderAccount;
 use crate::harness::agy_accounts::{AgyProfile, PROVIDER};
 use crate::ui::app_callback::app_callback;
-use crate::ui::git_changes_panel::spinning_icon;
 use crate::ui::scale::px;
 use crate::ui::settings_accounts::{plural_accounts, provider_header};
+use crate::ui::spinner::loading_icon;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
 impl BenCodeApp {
@@ -174,8 +174,8 @@ impl BenCodeApp {
                             )
                             .variant(ButtonVariant::Outline)
                             .size(ControlSize::Sm)
-                            .loading(switching)
-                            .disabled(busy)
+                            .loading_with(switching, loading_icon)
+                            .disabled(busy && !switching)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.switch_agy_account(&switch_target, cx);
@@ -196,43 +196,27 @@ impl BenCodeApp {
                             this.rename_agy_account(&rename_target, cx);
                         })),
                     )
-                    .map(|el| {
-                        if removing {
-                            return el.child(
-                                div()
-                                    .flex()
-                                    .size(px(28.0))
-                                    .items_center()
-                                    .justify_center()
-                                    .child(spinning_icon(
-                                        SharedString::from(format!("agy-account-removing-{id}")),
-                                        IconName::RefreshCw,
-                                        IconSize::Sm,
-                                        fg.ink(Ink::Secondary),
-                                    )),
-                            );
-                        }
+                    .child(
                         // Removing the one in use would only save it again.
-                        el.child(
-                            IconButton::new(
-                                SharedString::from(format!("agy-account-remove-{id}")),
-                                IconName::Trash2,
-                            )
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm)
-                            .tooltip(if active {
-                                "Switch to another account to remove this one"
-                            } else {
-                                "Remove account"
-                            })
-                            .disabled(busy || active)
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.request_remove_agy_account(&remove_target, cx);
-                                },
-                            )),
+                        IconButton::new(
+                            SharedString::from(format!("agy-account-remove-{id}")),
+                            IconName::Trash2,
                         )
-                    }),
+                        .variant(ButtonVariant::Ghost)
+                        .size(ControlSize::Sm)
+                        .loading_with(removing, loading_icon)
+                        .tooltip(if removing {
+                            "Removing account…"
+                        } else if active {
+                            "Switch to another account to remove this one"
+                        } else {
+                            "Remove account"
+                        })
+                        .disabled(busy || active)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request_remove_agy_account(&remove_target, cx);
+                        })),
+                    ),
             )
             .into_any_element()
     }
@@ -250,12 +234,7 @@ impl BenCodeApp {
             .py_2()
             .border_b_1()
             .border_color(fg.fill(Fill::Hover))
-            .child(spinning_icon(
-                "agy-account-signing-in".into(),
-                IconName::RefreshCw,
-                IconSize::Sm,
-                fg.ink(Ink::Secondary),
-            ))
+            .child(loading_icon(IconSize::Sm, fg.ink(Ink::Secondary), cx))
             .child(
                 div()
                     .flex_1()

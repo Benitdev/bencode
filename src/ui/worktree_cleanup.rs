@@ -6,7 +6,6 @@
 use bencode_ui::buttons::{Button, ButtonVariant};
 use bencode_ui::data_display::{Badge, Tone};
 use bencode_ui::forms::{Checkbox, Choice, Select};
-use bencode_ui::motion::Spinner;
 use bencode_ui::overlays::Dialog;
 use bencode_ui::theme::ActiveTheme;
 use gpui::{
@@ -159,7 +158,10 @@ impl BenCodeApp {
                         .items_center()
                         .gap_2()
                         .py(px(6.0))
-                        .child(Spinner::new("worktree-cleanup-loading"))
+                        .child(crate::ui::spinner::ring(
+                            bencode_ui::theme::IconSize::Md,
+                            cx,
+                        ))
                         .child(quiet("Loading worktrees…".into())),
                 )
             }

@@ -22,9 +22,9 @@ use crate::ui::appearance::{
     ChatBackgroundScope, CollapsedRailMode, DARK_LIGHTNESS_MAX, DARK_LIGHTNESS_MIN, DiffPalette,
     HUE_MAX, HUE_MIN, SATURATION_MAX, SATURATION_MIN, ThemeTint, parse_hex, ui_scale_percents,
 };
-use crate::ui::git_changes_panel::spinning_icon;
 use crate::ui::icons::ExtraIcon;
 use crate::ui::rail::model::ProjectTheme;
+use crate::ui::spinner::loading_icon;
 
 use crate::ui::scale::px;
 use crate::ui::settings_modal::SettingsTab;
@@ -549,13 +549,7 @@ impl BenCodeApp {
                         .on_click(cx.listener(|this, _, _, cx| this.choose_chat_background(cx)))
                 })
                 .child(if busy {
-                    spinning_icon(
-                        "chat-background-busy".into(),
-                        IconName::LoaderCircle,
-                        IconSize::Lg,
-                        fg.ink(Ink::Muted),
-                    )
-                    .into_any_element()
+                    loading_icon(IconSize::Lg, fg.ink(Ink::Muted), cx)
                 } else {
                     ExtraIcon::ImagePlus
                         .icon()
@@ -581,8 +575,7 @@ impl BenCodeApp {
                         .child(
                             Button::new("chat-background-change", "Change")
                                 .size(ControlSize::Sm)
-                                .loading(busy)
-                                .disabled(busy)
+                                .loading_with(busy, loading_icon)
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.choose_chat_background(cx)),
                                 ),

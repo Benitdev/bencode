@@ -33,6 +33,8 @@ pub struct AgyAccountsState {
     pub live_email: Option<String>,
     /// The first read was asked for.
     requested: bool,
+    /// Account snapshots requested separately from sign-in or removal.
+    pub(crate) reading: usize,
     /// Settings waits on this; its buttons are off meanwhile.
     pub working: Option<AgyWork>,
     pub error: Option<String>,
@@ -139,6 +141,8 @@ impl BenCodeApp {
             self.agy_accounts.working = work;
             self.agy_accounts.error = None;
             cx.notify();
+        } else {
+            self.agy_accounts.reading += 1;
         }
         let task = cx.background_executor().spawn(async move {
             let done = job();
@@ -149,6 +153,8 @@ impl BenCodeApp {
             let landed = this.update(cx, |app, cx| {
                 if waited {
                     app.agy_accounts.working = None;
+                } else {
+                    app.agy_accounts.reading -= 1;
                 }
                 if let Err(error) = done {
                     log::warn!("antigravity account: {error}");

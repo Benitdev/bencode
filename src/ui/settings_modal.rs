@@ -674,12 +674,10 @@ impl BenCodeApp {
         let clis = SettingsGroup::new("Agent CLIs")
             .description("Found on PATH. Sign in through each CLI.")
             .action(
-                IconButton::new("harnesses-rescan", IconName::RefreshCw)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .disabled(self.harness_rescan)
-                    .tooltip("Look for agent CLIs again")
-                    .on_click(cx.listener(|this, _, _, cx| this.rescan_harnesses(cx))),
+                self.refresh_control("harnesses-rescan", None, self.harness_rescan, cx)
+                    .icon("Look for agent CLIs again", |this, _, _, cx| {
+                        this.rescan_harnesses(cx)
+                    }),
             );
         let clis = if self.harnesses.is_empty() {
             clis.note("No agent CLIs found. Install Claude Code, Codex, OpenCode or Antigravity, then refresh.")
@@ -769,7 +767,10 @@ impl BenCodeApp {
                     .variant(ButtonVariant::Outline)
                     .size(ControlSize::Sm)
                     .icon(IconName::Download)
-                    .loading(state == Some(&ImportState::Running))
+                    .loading_with(
+                        state == Some(&ImportState::Running),
+                        crate::ui::spinner::loading_icon,
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.import_cli_sessions(kind, cx);
                     })),
@@ -806,11 +807,8 @@ impl BenCodeApp {
         let group = SettingsGroup::new(plural(skills.len(), "skill", "skills"))
             .description("Add a folder with a SKILL.md under .agents/skills, in a project or your home folder.")
             .action(
-                IconButton::new("skills-rescan", IconName::RefreshCw)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .tooltip("Rescan skill folders")
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_skills(true, cx))),
+                self.refresh_control("skills-rescan", None, self.integrations.skills_loading, cx)
+                    .icon("Rescan skill folders", |this, _, _, cx| this.refresh_skills(true, cx)),
             );
         let group = if skills.is_empty() {
             group.note("No skills found yet.")
@@ -966,16 +964,13 @@ impl BenCodeApp {
                     ),
             )
             .child(
-                Button::new("about-update", label)
-                    .variant(ButtonVariant::Outline)
-                    .size(ControlSize::Sm)
-                    .icon(icon)
-                    .loading(busy)
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, window, cx| match this.updater.phase {
+                self.refresh_control("about-update", None, busy, cx)
+                    .button(label, |this, _, window, cx| match this.updater.phase {
                         Phase::Available | Phase::Ready => this.install_update(cx),
                         _ => this.check_for_updates(window, cx),
-                    })),
+                    })
+                    .variant(ButtonVariant::Outline)
+                    .icon(icon),
             );
         let app = SettingsGroup::new("BenCode")
             .description(env!("CARGO_PKG_DESCRIPTION"))

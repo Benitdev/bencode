@@ -27,10 +27,10 @@ use crate::rate_limits::{
 use crate::ui::HarnessIcon;
 use crate::ui::app_callback::app_callback;
 use crate::ui::buttons::with_tooltip;
-use crate::ui::git_changes_panel::spinning_icon;
 use crate::ui::scale::px;
 use crate::ui::sidebar_popovers::popover_frame;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use bencode_ui::motion::Spinner;
 
 /// MonoCode's notice on the chip of a thread whose account is gone.
 const REMOVED_ACCOUNT: &str = "This conversation uses a removed account";
@@ -472,12 +472,11 @@ impl BenCodeApp {
                         .mt(px(2.0))
                         .text_size(Text::Xs.px())
                         .text_color(fg.ink(Ink::Muted))
-                        .child(spinning_icon(
-                            "usage-popover-spin".into(),
-                            IconName::RefreshCw,
-                            IconSize::Xs,
-                            fg.ink(Ink::Muted),
-                        ))
+                        .child(
+                            Spinner::new("usage-popover-spin")
+                                .icon(IconName::LoaderCircle)
+                                .size(IconSize::Xs),
+                        )
                         .child("Updating"),
                 )
             });

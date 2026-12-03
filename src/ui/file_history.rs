@@ -2,7 +2,6 @@
 //! one file, newest first; a click opens the commit beside it, a double
 //! click keeps it.
 
-use bencode_ui::buttons::{ButtonVariant, IconButton};
 use bencode_ui::data_display::Avatar;
 use bencode_ui::feedback::EmptyState;
 use bencode_ui::primitives::{Icon, IconName};
@@ -49,7 +48,13 @@ impl BenCodeApp {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(self.render_history_header(cwd, path, count, cx))
+            .child(self.render_history_header(
+                cwd,
+                path,
+                count,
+                matches!(load, Some(Load::Loading)),
+                cx,
+            ))
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -59,6 +64,7 @@ impl BenCodeApp {
         cwd: &str,
         path: &str,
         count: Option<usize>,
+        loading: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
@@ -91,13 +97,15 @@ impl BenCodeApp {
             .child(div().flex_1().min_w_0().truncate().child(shown_path))
             .children(counted.map(|text| div().flex_none().child(text)))
             .child(
-                IconButton::new("file-history-reload", IconName::RefreshCw)
-                    .size(ControlSize::Sm)
-                    .variant(ButtonVariant::Ghost)
-                    .tooltip("Reload history")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.load_file_history(reload_cwd.clone(), reload_path.clone(), cx);
-                    })),
+                self.refresh_control(
+                    format!("file-history-reload-{full}"),
+                    crate::ui::region::Region::FilePane,
+                    loading,
+                    cx,
+                )
+                .icon("Reload history", move |this, _, _, cx| {
+                    this.load_file_history(reload_cwd.clone(), reload_path.clone(), cx);
+                }),
             )
     }
 

@@ -2,19 +2,19 @@
 //! top right under the due reminders, each with Update; Update all when
 //! several can start.
 
-use bencode_ui::buttons::IconButton;
-use bencode_ui::motion::Spinner;
+use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    SharedString, Styled, deferred, div, prelude::*, relative, rgb,
+    Styled, deferred, div, prelude::*, relative, rgb,
 };
 
 use crate::app::BenCodeApp;
 use crate::app::harness_updates::RowState;
 use crate::ui::provider_icon::HarnessIcon;
 use crate::ui::scale::px;
+use crate::ui::spinner::loading_icon;
 use crate::ui::tokens::EMERALD_400;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
@@ -123,41 +123,19 @@ impl BenCodeApp {
                     .into_any_element(),
                 _ => {
                     let updating = *row == RowState::Updating;
-                    // `rounded-md bg-content/10 px-2 py-1 text-[11px]
-                    // font-medium hover:bg-content/15 disabled:opacity-60`
-                    let button = div()
-                        .id(SharedString::from(format!("harness-update-{id}")))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px_2()
-                        .py_1()
-                        .rounded(px(6.0))
-                        .bg(fg.fill(Fill::Strong))
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(updating, |el| {
-                            el.opacity(0.6)
-                                .child(
-                                    Spinner::new(SharedString::from(format!(
-                                        "harness-update-spin-{id}"
-                                    )))
-                                    .size(IconSize::Xs),
-                                )
-                                .child("Updating")
-                        })
-                        .when(!updating, |el| {
-                            el.cursor_pointer()
-                                .hover(move |s| s.bg(fg.fill(Fill::Bold)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.update_harnesses(vec![kind], cx)
-                                }))
-                                .child(if matches!(row, RowState::Failed(_)) {
-                                    "Retry"
-                                } else {
-                                    "Update"
-                                })
-                        });
+                    let label = match row {
+                        RowState::Updating => "Updating…",
+                        RowState::Failed(_) => "Retry",
+                        _ => "Update",
+                    };
+                    let button =
+                        Button::new(format!("harness-update-{id}"), label)
+                            .variant(ButtonVariant::Secondary)
+                            .size(ControlSize::Sm)
+                            .loading_with(updating, loading_icon)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.update_harnesses(vec![kind], cx)
+                            }));
                     div()
                         .flex_none()
                         .flex()

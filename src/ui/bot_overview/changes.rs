@@ -188,17 +188,20 @@ impl BenCodeApp {
             None
         };
         if let Some((label, sync)) = push_label {
+            let operation = if sync { "sync" } else { "push" };
+            let running = changes.busy.as_ref().is_some_and(|(root, name)| {
+                changes.root.as_ref() == Some(root) && *name == operation
+            });
             actions = actions.child(
-                Button::new("bot-push", label)
-                    .size(ControlSize::Sm)
+                self.refresh_control("bot-push", crate::ui::region::Region::Bot, running, cx)
+                    .button(label, move |this, _, _, cx| this.bot_push(sync, cx))
                     .variant(ButtonVariant::Ghost)
                     .icon(if sync {
                         IconName::RefreshCw
                     } else {
                         IconName::Upload
                     })
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| this.bot_push(sync, cx))),
+                    .disabled(busy && !running),
             );
         }
         let commit_box = div()

@@ -244,7 +244,7 @@ impl BenCodeApp {
                     })
                     .size(ControlSize::Sm)
                     .disabled(!dirty || !valid)
-                    .loading(self.automations.saving)
+                    .loading_with(self.automations.saving, crate::ui::spinner::loading_icon)
                     .when(dirty && valid, |button| {
                         button
                             .on_click(cx.listener(|this, _, _, cx| this.save_automation_draft(cx)))
@@ -301,7 +301,7 @@ impl BenCodeApp {
                     })
                     .size(ControlSize::Sm)
                     .disabled(!valid)
-                    .loading(self.automations.saving)
+                    .loading_with(self.automations.saving, crate::ui::spinner::loading_icon)
                     .on_click(cx.listener(|this, _, _, cx| this.save_automation_draft(cx))),
             )
     }

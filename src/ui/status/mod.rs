@@ -12,15 +12,15 @@ pub(crate) use account_views::{account_status_label, usage_meter};
 pub use usage_chip::UsageChipVariant;
 
 use bencode_ui::buttons::IconButton;
-use bencode_ui::primitives::{Icon, IconName, Tooltip};
+use bencode_ui::primitives::IconName;
 use bencode_ui::theme::{ActiveTheme, IconSize};
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
 use crate::app::BenCodeApp;
 use crate::rate_limits::{RateLimitProvider, RateLimitStatus};
 use crate::ui::HarnessIcon;
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Ink, Text, Tone as _};
 
 impl BenCodeApp {
     /// The focused thread's usage chip as `variant` draws it (Refresh beside
@@ -133,36 +133,15 @@ impl BenCodeApp {
     /// `size-4.5 rounded` at the navigator's foot; turning while it reads.
     fn render_usage_refresh(&self, cx: &Context<Self>) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
-        div()
-            .id("usage-refresh")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(18.0))
-            .rounded(px(4.0))
-            .map(|el| {
-                if self.usage_data.read(cx).refreshing() {
-                    // Faded through its colour: a busy mark ignores the
-                    // box's opacity (`ui/marks.rs`).
-                    el.child(crate::ui::spinner::spinning_icon(
-                        IconName::RefreshCw,
-                        IconSize::Xs,
-                        fg.ink(Ink::Muted).opacity(0.5),
-                        cx,
-                    ))
-                } else {
-                    el.cursor_pointer()
-                        .hover(move |s| s.bg(fg.fill(Fill::Hover)))
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh_usage(cx)))
-                        .child(
-                            Icon::new(IconName::RefreshCw)
-                                .size(IconSize::Xs)
-                                .color(fg.ink(Ink::Muted)),
-                        )
-                }
-            })
-            .tooltip(Tooltip::text("Refresh usage"))
+        self.refresh_control(
+            "usage-refresh",
+            crate::ui::region::Region::Rail,
+            self.usage_data.read(cx).refreshing(),
+            cx,
+        )
+        .icon("Refresh usage", |this, _, _, cx| this.refresh_usage(cx))
+        .side(px(18.0))
+        .icon_color(fg.ink(Ink::Muted))
     }
 
     /// BenCode's own: shows the in-app browser (a new tab when none is open),

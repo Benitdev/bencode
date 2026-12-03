@@ -3,7 +3,7 @@ use gpui::{
     SharedString, Window, div, prelude::*,
 };
 
-use super::button::{ButtonVariant, ClickHandler, label_size, tone};
+use super::button::{ButtonVariant, ClickHandler, LoadingIcon, label_size, tone};
 use crate::{
     i18n,
     primitives::{FocusRing, Icon, Tooltip},
@@ -16,6 +16,7 @@ use crate::{
 pub struct IconButton {
     id: ElementId,
     icon: Icon,
+    loading_icon: Option<LoadingIcon>,
     variant: ButtonVariant,
     size: ControlSize,
     side: Option<DefiniteLength>,
@@ -33,6 +34,7 @@ impl IconButton {
         Self {
             id: id.into(),
             icon: icon.into(),
+            loading_icon: None,
             variant: ButtonVariant::Ghost,
             size: ControlSize::default(),
             side: None,
@@ -92,6 +94,12 @@ impl IconButton {
         self
     }
 
+    /// Draws the caller's indicator in place. Set `disabled` to block presses.
+    pub fn loading_with(mut self, loading: bool, icon: LoadingIcon) -> Self {
+        self.loading_icon = loading.then_some(icon);
+        self
+    }
+
     /// Names what the icon does, on hover.
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.tooltip = Some(text.into());
@@ -132,13 +140,18 @@ impl RenderOnce for IconButton {
             None if self.muted && !self.active => tone.fg.ink(Ink::Secondary),
             None => tone.fg,
         };
-        let glyph = self
-            .icon
-            .size(icon_size)
-            .color(fg)
-            .when_some(group.clone(), |icon, group| {
-                icon.group_hover_color(group, tone.fg)
-            });
+        let loading = self.loading_icon.is_some();
+        let glyph = match self.loading_icon {
+            Some(icon) => icon(icon_size, fg, cx),
+            None => self
+                .icon
+                .size(icon_size)
+                .color(fg)
+                .when_some(group.clone(), |icon, group| {
+                    icon.group_hover_color(group, tone.fg)
+                })
+                .into_any_element(),
+        };
 
         div()
             .id(self.id)
@@ -160,7 +173,7 @@ impl RenderOnce for IconButton {
                 if self.disabled {
                     return el
                         .aria_description(i18n::text(cx, "state.unavailable", &[]))
-                        .opacity(0.45)
+                        .when(!loading, |el| el.opacity(0.45))
                         .cursor_not_allowed();
                 }
                 el.cursor_pointer()

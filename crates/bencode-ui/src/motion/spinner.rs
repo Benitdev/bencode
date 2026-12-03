@@ -5,62 +5,36 @@ use std::{
 
 use gpui::{
     Animation, AnimationExt, App, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Pixels, Point,
-    RenderOnce, Styled, Window, canvas, div, fill, point, prelude::*, size,
+    RenderOnce, Styled, Window, canvas, div, point, prelude::*,
 };
 
+use crate::primitives::{Icon, IconName};
 use crate::theme::{ActiveTheme, IconSize};
-
-/// How a spinner moves.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SpinnerStyle {
-    /// An arc that runs around a faint ring.
-    #[default]
-    Ring,
-    /// Three dots that brighten in turn.
-    Dots,
-    /// Four bars that rise in turn.
-    Bars,
-    /// A dot that sends out a fading ring.
-    Pulse,
-    /// A dot that circles a faint ring.
-    Orbit,
-    /// Three dots that bob in a wave.
-    Wave,
-}
-
-impl SpinnerStyle {
-    fn period(self) -> Duration {
-        Duration::from_millis(match self {
-            Self::Ring => 900,
-            Self::Dots | Self::Wave => 1_200,
-            Self::Bars => 1_000,
-            Self::Pulse => 1_400,
-            Self::Orbit => 1_100,
-        })
-    }
-}
 
 /// Where in its cycle a still spinner rests.
 const STILL: f32 = 0.3;
 /// Segments in a drawn arc.
 const ARC: usize = 32;
 
-/// A small busy mark, one of six motions. Under reduced motion it rests on one frame.
+/// A ring or rotating icon that holds a still frame under reduced motion.
 #[derive(IntoElement)]
 pub struct Spinner {
     id: ElementId,
-    style: SpinnerStyle,
     size: IconSize,
     color: Option<Hsla>,
+    icon: Option<IconName>,
 }
 
 impl Spinner {
+    pub const RING_PERIOD: Duration = Duration::from_millis(900);
+    pub const ICON_PERIOD: Duration = Duration::from_secs(1);
+
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            style: SpinnerStyle::default(),
             size: IconSize::Md,
             color: None,
+            icon: None,
         }
     }
 
@@ -74,20 +48,44 @@ impl Spinner {
         self.color = Some(color);
         self
     }
+
+    /// Rotates an icon in the same slot instead of painting the ring.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// A ring frame for hosts that step animation with their own clock.
+    pub fn ring_at(
+        size: IconSize,
+        color: Hsla,
+        progress: Option<f32>,
+        cx: &App,
+    ) -> gpui::AnyElement {
+        let t = progress.unwrap_or(STILL);
+        div()
+            .flex_none()
+            .size(cx.theme().icon_size(size))
+            .child(ring_face(color, t))
+            .into_any_element()
+    }
+
+    /// An icon frame for hosts that step animation with their own clock.
+    pub fn icon_at(
+        icon: IconName,
+        size: IconSize,
+        color: Hsla,
+        progress: Option<f32>,
+    ) -> gpui::AnyElement {
+        Icon::new(icon)
+            .size(size)
+            .color(color)
+            .when_some(progress, |icon, t| icon.rotate(gpui::percentage(t)))
+            .into_any_element()
+    }
 }
 
-/// A 0..1 bump that peaks once per cycle, `lag` cycles late.
-fn bump(t: f32, lag: f32) -> f32 {
-    0.5 - 0.5 * (TAU * (t - lag)).cos()
-}
-
-fn dot(center: Point<Pixels>, radius: Pixels, color: Hsla, window: &mut Window) {
-    let side = radius * 2.0;
-    let corner = point(center.x - radius, center.y - radius);
-    window.paint_quad(fill(Bounds::new(corner, size(side, side)), color).corner_radii(radius));
-}
-
-pub(crate) fn arc(
+fn arc(
     center: Point<Pixels>,
     radius: Pixels,
     from: f32,
@@ -116,17 +114,17 @@ pub(crate) fn arc(
     }
 }
 
-/// One frame of `style` at `t` in its cycle.
-fn paint(style: SpinnerStyle, bounds: Bounds<Pixels>, t: f32, color: Hsla, window: &mut Window) {
-    let side = bounds.size.width.min(bounds.size.height);
-    let center = bounds.center();
-    let stroke = side / 8.0;
-    let faint = color.opacity(0.2);
-    match style {
-        SpinnerStyle::Ring => {
+fn ring_face(color: Hsla, t: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds: Bounds<Pixels>, _, window, _| {
+            let side = bounds.size.width.min(bounds.size.height);
+            let center = bounds.center();
+            let stroke = side / 8.0;
             let radius = side / 2.0 - stroke;
-            arc(center, radius, 0.0, TAU, stroke, faint, window);
-            let sweep = TAU * (0.2 + 0.3 * bump(t, 0.0));
+            arc(center, radius, 0.0, TAU, stroke, color.opacity(0.2), window);
+            let bump = 0.5 - 0.5 * (TAU * t).cos();
+            let sweep = TAU * (0.2 + 0.3 * bump);
             arc(
                 center,
                 radius,
@@ -136,91 +134,32 @@ fn paint(style: SpinnerStyle, bounds: Bounds<Pixels>, t: f32, color: Hsla, windo
                 color,
                 window,
             );
-        }
-        SpinnerStyle::Dots | SpinnerStyle::Wave => {
-            let radius = side / 9.0;
-            for ix in 0..3 {
-                let lag = ix as f32 * 0.18;
-                let x = center.x + (ix as f32 - 1.0) * radius * 3.2;
-                if style == SpinnerStyle::Dots {
-                    dot(
-                        point(x, center.y),
-                        radius,
-                        color.opacity(0.3 + 0.7 * bump(t, lag)),
-                        window,
-                    );
-                } else {
-                    let lift = side * 0.22 * bump(t, lag);
-                    dot(
-                        point(x, center.y + side * 0.11 - lift),
-                        radius,
-                        color,
-                        window,
-                    );
-                }
-            }
-        }
-        SpinnerStyle::Bars => {
-            let width = side / 8.0;
-            for ix in 0..4 {
-                let height = side * (0.3 + 0.55 * bump(t, ix as f32 * 0.14));
-                let x = center.x + (ix as f32 - 1.5) * width * 2.0 - width / 2.0;
-                let top = center.y - height / 2.0;
-                window.paint_quad(
-                    fill(Bounds::new(point(x, top), size(width, height)), color)
-                        .corner_radii(width / 2.0),
-                );
-            }
-        }
-        SpinnerStyle::Pulse => {
-            let core = side / 6.0;
-            let reach = core + (side / 2.0 - core) * t;
-            arc(
-                center,
-                reach,
-                0.0,
-                TAU,
-                stroke * 0.75,
-                color.opacity(1.0 - t),
-                window,
-            );
-            dot(center, core, color, window);
-        }
-        SpinnerStyle::Orbit => {
-            let radius = side / 2.0 - stroke;
-            arc(center, radius, 0.0, TAU, stroke * 0.75, faint, window);
-            let angle = -FRAC_PI_2 + TAU * t;
-            let at = point(
-                center.x + radius * angle.cos(),
-                center.y + radius * angle.sin(),
-            );
-            dot(at, stroke * 1.1, color, window);
-        }
-    }
+        },
+    )
+    .size_full()
 }
 
 impl RenderOnce for Spinner {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let color = self.color.unwrap_or(theme.colors.fg_muted);
-        let style = self.style;
-        let face = move |t: f32| {
-            canvas(
-                |_, _, _| {},
-                move |bounds, _, window, _| paint(style, bounds, t, color, window),
-            )
-            .size_full()
+        let period = if self.icon.is_some() {
+            Self::ICON_PERIOD
+        } else {
+            Self::RING_PERIOD
+        };
+        let draw = move |progress| match self.icon {
+            Some(icon) => Self::icon_at(icon, self.size, color, progress),
+            None => ring_face(color, progress.unwrap_or(STILL)).into_any_element(),
         };
         let frame = div().flex_none().size(theme.icon_size(self.size));
-        if theme.reduced_motion {
-            return frame.child(face(STILL)).into_any_element();
+        if cx.reduce_motion() || theme.reduced_motion {
+            return frame.child(draw(None)).into_any_element();
         }
         frame
-            .with_animation(
-                self.id,
-                Animation::new(style.period()).repeat(),
-                move |frame, t| frame.child(face(t)),
-            )
+            .with_animation(self.id, Animation::new(period).repeat(), move |frame, t| {
+                frame.child(draw(Some(t)))
+            })
             .into_any_element()
     }
 }

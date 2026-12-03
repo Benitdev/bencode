@@ -206,18 +206,11 @@ impl BenCodeApp {
             )
             .row(
                 connect.control(
-                    Button::new(
-                        "backlog-connect",
-                        if self.backlog.busy {
-                            "Checking the key…"
-                        } else {
-                            "Connect"
-                        },
-                    )
-                    .primary()
-                    .loading(self.backlog.busy)
-                    .disabled(busy || !typed)
-                    .on_click(cx.listener(|this, _, _, cx| this.connect_backlog(cx))),
+                    Button::new("backlog-connect", "Connect")
+                        .primary()
+                        .loading_with(self.backlog.busy, crate::ui::spinner::loading_icon)
+                        .disabled(busy || !typed)
+                        .on_click(cx.listener(|this, _, _, cx| this.connect_backlog(cx))),
                 ),
             )
     }
@@ -362,18 +355,11 @@ impl BenCodeApp {
                     }),
             )
             .child(
-                Button::new(
-                    "jira-connect",
-                    if self.jira.busy {
-                        "Checking credentials…"
-                    } else {
-                        "Connect"
-                    },
-                )
-                .primary()
-                .loading(self.jira.busy)
-                .disabled(busy || !typed)
-                .on_click(cx.listener(|this, _, _, cx| this.connect_jira(cx))),
+                Button::new("jira-connect", "Connect")
+                    .primary()
+                    .loading_with(self.jira.busy, crate::ui::spinner::loading_icon)
+                    .disabled(busy || !typed)
+                    .on_click(cx.listener(|this, _, _, cx| this.connect_jira(cx))),
             );
         self.jira_group()
             .row(
@@ -436,14 +422,16 @@ impl BenCodeApp {
                 SettingsRow::new("Refresh projects")
                     .description("Reload accessible projects from Jira.")
                     .control(
-                        Button::new("jira-projects-refresh", "Refresh")
-                            .variant(ButtonVariant::Outline)
-                            .size(ControlSize::Sm)
-                            .loading(self.jira.projects_loading)
-                            .disabled(self.jira.projects_loading)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_jira_projects(true, cx);
-                            })),
+                        self.refresh_control(
+                            "jira-projects-refresh",
+                            None,
+                            self.jira.projects_loading,
+                            cx,
+                        )
+                        .button("Refresh", |this, _, _, cx| {
+                            this.load_jira_projects(true, cx);
+                        })
+                        .variant(ButtonVariant::Outline),
                     ),
             );
         let projects = match &self.jira.projects {

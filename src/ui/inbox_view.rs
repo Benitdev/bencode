@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use bencode_ui::layout::resize_grip;
 use bencode_ui::primitives::{IconName, Tooltip};
-use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     Styled, div, prelude::*,
@@ -1514,23 +1514,9 @@ impl BenCodeApp {
     }
 }
 
-/// A Refresh button's place while its load runs: the spinner, in the
-/// button's footprint.
-pub(super) fn refreshing(cx: &gpui::App) -> AnyElement {
-    let theme = cx.theme();
-    div()
-        .size(theme.control_height(ControlSize::Sm))
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .child(loading_icon(theme.colors.fg.ink(Ink::Secondary), cx))
-        .into_any_element()
-}
-
 /// MonoCode's `animate-spin` loader at the Inbox's small size, stepped on `MarkLayer`.
 pub(super) fn loading_icon(color: gpui::Hsla, cx: &gpui::App) -> AnyElement {
-    crate::ui::spinner::spinning_icon(IconName::LoaderCircle, IconSize::Xs, color, cx)
+    crate::ui::spinner::loading_icon(IconSize::Xs, color, cx)
 }
 
 /// Whether `path` is a folder on disk: for actions and background work,

@@ -6,7 +6,7 @@
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::overlays::Dialog;
 use bencode_ui::primitives::IconName;
-use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use bencode_ui::theme::{ActiveTheme, ControlSize};
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::*, relative,
@@ -18,9 +18,9 @@ use crate::harness::accounts::ProviderAccount;
 use crate::rate_limits::{ProviderRateLimits, RateLimitProvider, account_status};
 use crate::ui::HarnessIcon;
 use crate::ui::app_callback::app_callback;
-use crate::ui::git_changes_panel::spinning_icon;
 use crate::ui::scale::px;
 use crate::ui::settings_parts::{SettingsGroup, SettingsRow, icon_tile};
+use crate::ui::spinner::loading_icon;
 use crate::ui::status::{account_status_label, usage_meter};
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
@@ -78,19 +78,17 @@ pub(crate) fn provider_header(
 impl BenCodeApp {
     /// MonoCode `ProviderAccountsSettings`.
     pub(crate) fn render_settings_accounts(&self, cx: &Context<Self>) -> SettingsGroup {
-        let refreshing = self.usage_data.read(cx).refreshing();
+        let refreshing = self.usage_data.read(cx).refreshing() || self.agy_accounts.reading > 0;
         let group = SettingsGroup::new("Accounts")
             .description(
                 "Isolated sign-ins for providers that support account profiles. Switch \
                  accounts from the usage control in the title bar.",
             )
             .action(
-                IconButton::new("accounts-refresh", IconName::RefreshCw)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .tooltip("Refresh usage limits")
-                    .disabled(refreshing)
-                    .on_click(cx.listener(|this, _, _, cx| this.load_accounts_page(true, cx))),
+                self.refresh_control("accounts-refresh", None, refreshing, cx)
+                    .icon("Refresh usage limits", |this, _, _, cx| {
+                        this.load_accounts_page(true, cx)
+                    }),
             );
         let error = self
             .accounts
@@ -319,21 +317,6 @@ impl BenCodeApp {
                         })),
                     )
                     .when(!account.is_default(), |el| {
-                        if removing {
-                            return el.child(
-                                div()
-                                    .flex()
-                                    .size(px(28.0))
-                                    .items_center()
-                                    .justify_center()
-                                    .child(spinning_icon(
-                                        SharedString::from(format!("account-removing-{id}")),
-                                        IconName::RefreshCw,
-                                        IconSize::Sm,
-                                        fg.ink(Ink::Secondary),
-                                    )),
-                            );
-                        }
                         el.child(
                             IconButton::new(
                                 SharedString::from(format!("account-remove-{id}")),
@@ -341,7 +324,12 @@ impl BenCodeApp {
                             )
                             .variant(ButtonVariant::Ghost)
                             .size(ControlSize::Sm)
-                            .tooltip("Remove account")
+                            .tooltip(if removing {
+                                "Removing account…"
+                            } else {
+                                "Remove account"
+                            })
+                            .loading_with(removing, loading_icon)
                             .disabled(busy)
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
@@ -413,7 +401,7 @@ impl BenCodeApp {
                         Button::new("account-editor-submit", submit)
                             .variant(ButtonVariant::Primary)
                             .size(ControlSize::Sm)
-                            .loading(working)
+                            .loading_with(working, loading_icon)
                             .disabled(working || !named)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_account_editor(cx))),
                     ),

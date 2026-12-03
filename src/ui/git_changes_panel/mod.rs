@@ -20,15 +20,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
 
 use bencode_ui::overlays::ConfirmDialog;
 use bencode_ui::primitives::{Icon, IconName, Severity, Tooltip};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
-    Animation, AnimationExt, AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, PathBuilder, Pixels, ScrollHandle, SharedString,
-    Styled, canvas, div, percentage, point, prelude::*, relative, rgb,
+    AnyElement, Bounds, Context, FontWeight, Hsla, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, PathBuilder, Pixels, ScrollHandle, SharedString, Styled, canvas, div, point,
+    prelude::*, relative, rgb,
 };
 
 use crate::app::BenCodeApp;
@@ -267,26 +266,6 @@ pub(crate) fn status_color(status: &GitFileStatus, diff: DiffColors) -> Hsla {
         GitFileStatus::Deleted => diff.del_fg,
         _ => rgb(AMBER_400).into(),
     }
-}
-
-/// MonoCode `animate-spin` (one turn a second, linear) on `icon`.
-/// Kept for shell-drawn popovers and dialogs above `MarkLayer`; region views
-/// use `crate::ui::spinner::spinning_icon` instead.
-pub(crate) fn spinning_icon(
-    id: SharedString,
-    icon: IconName,
-    size: IconSize,
-    color: Hsla,
-) -> AnyElement {
-    Icon::new(icon)
-        .size(size)
-        .color(color)
-        .with_animation(
-            id,
-            Animation::new(Duration::from_secs(1)).repeat(),
-            |icon, delta| icon.rotate(percentage(delta)),
-        )
-        .into_any_element()
 }
 
 impl BenCodeApp {

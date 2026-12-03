@@ -420,7 +420,7 @@ impl BenCodeApp {
             DetailRow::Description(block) => {
                 column.child(self.render_description_block(item, block, view, cx))
             }
-            DetailRow::Checks => column.pt_3().child(self.render_pr_checks(item, cx)),
+            DetailRow::Checks => column.pt_3().child(self.render_pr_checks(item, view, cx)),
             DetailRow::ConversationHead => {
                 column.pt_7().child(self.render_conversation_head(item, cx))
             }

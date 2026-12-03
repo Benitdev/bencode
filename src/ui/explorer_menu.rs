@@ -299,12 +299,7 @@ pub fn render_menu_layered(
                     colors.fg
                 };
                 if item.spin {
-                    crate::ui::git_changes_panel::spinning_icon(
-                        SharedString::from(format!("{id}-icon-{ix}")),
-                        icon,
-                        IconSize::Sm,
-                        color,
-                    )
+                    crate::ui::spinner::spinning_icon(icon, IconSize::Sm, color, cx)
                 } else {
                     Icon::new(icon)
                         .size(IconSize::Sm)

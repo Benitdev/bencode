@@ -14,7 +14,7 @@ use gpui::{
 };
 
 use super::grouping::{GroupBy, SortBy};
-use super::{KindFilter, WorkItem, refreshing, status_choices};
+use super::{KindFilter, WorkItem, status_choices};
 use crate::app::BenCodeApp;
 use crate::github::Kind;
 use crate::ui::icons::ExtraIcon;
@@ -99,16 +99,15 @@ impl BenCodeApp {
                             .disabled(!any_unseen)
                             .on_click(cx.listener(|this, _, _, cx| this.mark_inbox_read(cx))),
                     )
-                    .child(if inbox.loading {
-                        refreshing(cx)
-                    } else {
-                        IconButton::new("inbox-refresh", IconName::RefreshCw)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm)
-                            .tooltip("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_inbox(cx)))
-                            .into_any_element()
-                    }),
+                    .child(
+                        self.refresh_control(
+                            "inbox-refresh",
+                            crate::ui::region::Region::Surface,
+                            inbox.loading,
+                            cx,
+                        )
+                        .icon("Refresh", |this, _, _, cx| this.refresh_inbox(cx)),
+                    ),
             )
             .child(self.render_inbox_chips(cx))
     }

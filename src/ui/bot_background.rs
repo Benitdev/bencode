@@ -4,18 +4,14 @@
 
 use bencode_ui::buttons::{Button, ButtonVariant};
 use bencode_ui::overlays::Dialog;
-use bencode_ui::primitives::IconName;
-use bencode_ui::theme::{ActiveTheme, IconSize};
-use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::*, rgb,
-};
+use bencode_ui::theme::ActiveTheme;
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*, rgb};
 
 use crate::app::BenCodeApp;
 use crate::ui::app_callback::app_callback;
 use crate::ui::appearance::CHAT_BACKGROUND_OPACITY_DEFAULT;
-use crate::ui::git_changes_panel::spinning_icon;
 use crate::ui::scale::px;
+use crate::ui::spinner::loading_icon;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
 impl BenCodeApp {
@@ -60,50 +56,23 @@ impl BenCodeApp {
             });
 
         let choose_id = id.clone();
-        let choose = app_callback(cx, move |this, cx| {
-            this.choose_bot_background(&choose_id, cx)
-        });
-        // `mt-2 w-full justify-center gap-1.5 rounded-md border
-        // border-content/10 px-2.5 py-1.5 text-[12px] text-content/70`
-        let choose_button = div()
-            .id("bot-background-choose")
-            .mt_2()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.0))
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(fg.fill(Fill::Strong))
-            .px(px(10.0))
-            .py(px(6.0))
-            .text_size(Text::Base.px())
-            .text_color(fg.ink(Ink::Body))
-            .when(busy, |el| el.opacity(0.4))
-            .when(!busy, |el| {
-                el.cursor_pointer()
-                    .hover(|el| el.bg(fg.fill(Fill::Strong)).text_color(fg))
-                    .on_click(move |_, window, cx| choose(window, cx))
-            })
-            .when(busy, |el| {
-                el.child(spinning_icon(
-                    "bot-background-busy".into(),
-                    IconName::LoaderCircle,
-                    IconSize::Sm,
-                    fg.ink(Ink::Body),
-                ))
-            })
-            .child(if has_image {
+        let choose_button = Button::new(
+            "bot-background-choose",
+            if has_image {
                 "Change image"
             } else {
                 "Choose image"
-            });
+            },
+        )
+        .variant(ButtonVariant::Outline)
+        .full_width()
+        .loading_with(busy, loading_icon)
+        .on_click(cx.listener(move |this, _, _, cx| this.choose_bot_background(&choose_id, cx)));
 
         let mut body = div()
             .p_4()
             .child(preview)
-            .child(choose_button)
+            .child(div().mt_2().child(choose_button))
             .child(
                 div()
                     .mt(px(6.0))
@@ -122,35 +91,16 @@ impl BenCodeApp {
             }));
         if has_image {
             let remove_id = id.clone();
-            let remove = app_callback(cx, move |this, cx| {
-                this.remove_bot_background(&remove_id, cx)
-            });
-            // `w-full rounded-md border border-content/10 text-red-400
-            // hover:border-red-400/40 hover:bg-red-400/10`
             body = body.child(
-                div()
-                    .id("bot-background-remove")
-                    .mt_5()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(fg.fill(Fill::Strong))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .text_size(Text::Base.px())
-                    .text_color(red_400)
-                    .when(busy, |el| el.opacity(0.4))
-                    .when(!busy, |el| {
-                        el.cursor_pointer()
-                            .hover(move |el| {
-                                el.border_color(red_400.opacity(0.4))
-                                    .bg(red_400.opacity(0.1))
-                            })
-                            .on_click(move |_, window, cx| remove(window, cx))
-                    })
-                    .child("Remove background image"),
+                div().mt_5().child(
+                    Button::new("bot-background-remove", "Remove background image")
+                        .variant(ButtonVariant::Danger)
+                        .full_width()
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_bot_background(&remove_id, cx)
+                        })),
+                ),
             );
         }
 

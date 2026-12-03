@@ -85,9 +85,11 @@ impl BenCodeApp {
             race.entrants.len()
         );
         let race_id = race.id.clone();
-        let refresh = app_callback(cx, move |this, cx| {
-            this.refresh_race_stats(&race_id, cx);
-            this.redraw_regions(&[Region::FilePane], cx);
+        let counting = race.entrants.iter().any(|entrant| {
+            matches!(
+                self.races.stat(&entrant.session_id),
+                Some(StatState::Counting)
+            )
         });
         let notice = self.races.notices.get(&race.id).map(|notice| {
             let (text, color) = match notice {
@@ -140,11 +142,17 @@ impl BenCodeApp {
                             })),
                     )
                     .child(
-                        Button::new("race-refresh", "Refresh")
-                            .icon(IconName::RefreshCw)
-                            .variant(ButtonVariant::Ghost)
-                            .size(ControlSize::Sm)
-                            .on_click(move |_, window, cx| refresh(window, cx)),
+                        self.refresh_control(
+                            format!("race-refresh-{race_id}"),
+                            Region::FilePane,
+                            counting,
+                            cx,
+                        )
+                        .button("Refresh", move |this, _, _, cx| {
+                            this.refresh_race_stats(&race_id, cx)
+                        })
+                        .icon(IconName::RefreshCw)
+                        .variant(ButtonVariant::Ghost),
                     ),
             )
             .children(notice)
@@ -381,7 +389,10 @@ impl BenCodeApp {
                                     .variant(ButtonVariant::Primary)
                                     .size(ControlSize::Sm)
                                     .disabled(!can_keep)
-                                    .loading(self.races.keeping.contains(&race.id))
+                                    .loading_with(
+                                        self.races.keeping.contains(&race.id),
+                                        crate::ui::spinner::loading_icon,
+                                    )
                                     .on_click(move |_, window, cx| keep(window, cx)),
                             ),
                     ),

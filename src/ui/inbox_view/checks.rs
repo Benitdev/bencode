@@ -291,12 +291,21 @@ impl BenCodeApp {
     }
 
     /// The Checks section of a pull request.
-    pub(super) fn render_pr_checks(&self, item: &WorkItem, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn render_pr_checks(
+        &self,
+        item: &WorkItem,
+        view: super::DetailView,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let key = item.key();
         let loading = self.inbox(cx).checks.is_loading(&key);
         let refresh_key = key.clone();
+        let refresh_id = match view {
+            super::DetailView::Inbox => format!("inbox-checks-refresh-{key}"),
+            super::DetailView::Tab => format!("tab-checks-refresh-{key}"),
+        };
         let header = |summary: String, failed: Vec<String>| {
             let item_for_fix = item.clone();
             let all_open = self
@@ -337,18 +346,12 @@ impl BenCodeApp {
                             })),
                     )
                 })
-                .child(if loading {
-                    super::refreshing(cx)
-                } else {
-                    IconButton::new("inbox-checks-refresh", IconName::RefreshCw)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ControlSize::Sm)
-                        .tooltip("Refresh checks")
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                .child(
+                    self.refresh_control(refresh_id.clone(), view.region(), loading, cx)
+                        .icon("Refresh checks", move |this, _, _, cx| {
                             this.load_pr_checks(&refresh_key, true, cx)
-                        }))
-                        .into_any_element()
-                })
+                        }),
+                )
         };
         let section = div()
             .mt_4()

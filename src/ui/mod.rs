@@ -61,6 +61,7 @@ pub mod quick_open;
 pub mod quit_confirm;
 pub mod race_view;
 pub mod rail;
+mod refresh;
 pub mod region;
 pub mod relative_time;
 pub mod reminder_notices;

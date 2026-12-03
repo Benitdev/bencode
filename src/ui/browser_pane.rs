@@ -8,8 +8,8 @@ use bencode_ui::feedback::EmptyState;
 use bencode_ui::primitives::IconName;
 use bencode_ui::theme::{ActiveTheme, ControlSize, TextSize};
 use gpui::{
-    AnyElement, ClickEvent, Context, DispatchPhase, IntoElement, MouseDownEvent, ParentElement,
-    Styled, canvas, div, prelude::*,
+    AnyElement, Context, DispatchPhase, IntoElement, MouseDownEvent, ParentElement, Styled, canvas,
+    div, prelude::*,
 };
 
 use crate::app::BenCodeApp;
@@ -169,19 +169,17 @@ impl BenCodeApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.browser_forward(id, cx))),
             )
             .child(
-                button(
-                    "browser-reload",
-                    IconName::RotateCw,
-                    if loading {
-                        "Loading…"
-                    } else {
-                        "Reload (⌘⇧R or ⇧-click skips the cache)"
-                    },
+                self.refresh_control(
+                    ("browser-reload", id),
+                    crate::ui::region::Region::FilePane,
+                    loading,
+                    cx,
                 )
-                .disabled(!has_page)
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    this.browser_reload(id, event.modifiers().shift, cx)
-                })),
+                .icon(
+                    "Reload (⌘⇧R or ⇧-click skips the cache)",
+                    move |this, event, _, cx| this.browser_reload(id, event.modifiers().shift, cx),
+                )
+                .disabled(!has_page),
             )
             .child(
                 SearchField::new("browser-url", &self.browser.url_input)

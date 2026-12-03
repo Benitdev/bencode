@@ -39,6 +39,7 @@ pub struct WorktreesPage {
     pub stored_activity: HashMap<String, i64>,
     pub branches: Vec<Branch>,
     pub load_error: Option<String>,
+    pub loading: bool,
     /// The last failed deletion, shown above the list.
     pub error: Option<String>,
     /// A failed deletion invalidated the list; Delete waits for a reload.
@@ -270,6 +271,7 @@ impl BenCodeApp {
         let page = &mut self.worktrees_page;
         page.generation += 1;
         let generation = page.generation;
+        page.loading = !page.project.is_empty();
         let project = page.project.clone();
         cx.notify();
         if project.is_empty() {
@@ -286,6 +288,7 @@ impl BenCodeApp {
                 if page.generation != generation {
                     return;
                 }
+                page.loading = false;
                 page.refreshing_after_failure = false;
                 match trees {
                     Ok((trees, stored)) => {

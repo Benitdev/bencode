@@ -342,12 +342,7 @@ impl BenCodeApp {
         };
         let anchor = self.changes_ui.menu_anchor(kind);
         let icon = if look.spin {
-            crate::ui::git_changes_panel::spinning_icon(
-                SharedString::from(format!("{id}-spin")),
-                look.icon,
-                look.size,
-                look.color,
-            )
+            crate::ui::spinner::spinning_icon(look.icon, look.size, look.color, cx)
         } else {
             Icon::new(look.icon)
                 .size(look.size)
