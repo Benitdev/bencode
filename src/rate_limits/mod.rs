@@ -42,7 +42,7 @@ impl RateLimitProvider {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
             "opencode" => Some(Self::OpenCode),
-            "antigravity" => antigravity::USAGE_ENABLED.then_some(Self::Antigravity),
+            "antigravity" => Some(Self::Antigravity),
             _ => None,
         }
     }

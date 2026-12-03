@@ -270,41 +270,6 @@ fn read_live() -> Result<Option<String>, String> {
     }
 }
 
-/// The access token of `agy`'s sign-in and when it stops working.
-pub struct AccessToken {
-    pub access_token: String,
-    /// Unix ms; None when the item does not say.
-    pub expires_at: Option<i64>,
-}
-
-/// The token `agy` calls its API with now; None when it is signed out.
-/// `agy` refreshes it as it runs, nothing here does.
-pub fn live_access_token() -> Result<Option<AccessToken>, String> {
-    let Some(item) = read_live()? else {
-        return Ok(None);
-    };
-    Ok(access_token_of(&item))
-}
-
-fn access_token_of(item: &str) -> Option<AccessToken> {
-    let json = decode_item(item)?;
-    let token = json.get("token")?;
-    let access_token = token
-        .get("access_token")?
-        .as_str()
-        .filter(|t| !t.is_empty())?
-        .to_string();
-    let expires_at = token
-        .get("expiry")
-        .and_then(Value::as_str)
-        .and_then(|expiry| expiry.parse::<jiff::Timestamp>().ok())
-        .map(|expiry| expiry.as_millisecond());
-    Some(AccessToken {
-        access_token,
-        expires_at,
-    })
-}
-
 /// Makes `item` the one `agy` signs in with.
 fn write_live(item: &str) -> Result<(), String> {
     let item = item.trim();
@@ -491,17 +456,6 @@ mod tests {
         assert_eq!(email_of(r#"{"id_token_email":""}"#), None);
         assert_eq!(email_of("go-keyring-base64:not base64"), None);
         assert_eq!(email_of(""), None);
-    }
-
-    #[test]
-    fn reads_the_access_token_and_its_expiry() {
-        let json = serde_json::json!({
-            "token": { "access_token": "ya29.x", "expiry": "2026-10-08T16:10:48.882+07:00" },
-        });
-        let token = access_token_of(&json.to_string()).unwrap();
-        assert_eq!(token.access_token, "ya29.x");
-        assert_eq!(token.expires_at, Some(1_791_450_648_882));
-        assert!(access_token_of("{}").is_none());
     }
 
     #[test]

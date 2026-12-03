@@ -4,6 +4,13 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [Unreleased]
+
+- Antigravity threads show their 5-hour and weekly usage again, for the
+  Gemini and the Claude and GPT groups. It is read with `agy usage`
+  (`agy` 1.5.22 or later), so BenCode no longer touches `agy`'s sign-in
+  token or calls Google's API itself.
+
 ## [0.2.12] - 2026-12-02
 
 - BenCode's own look in place of MonoCode's pixel mascots. Projects and

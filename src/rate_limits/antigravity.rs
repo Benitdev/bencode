@@ -1,37 +1,23 @@
 //! Antigravity's 5-hour and weekly usage (BenCode's own; MonoCode reads
-//! none). Asked of the endpoint `agy` itself uses (the `daily` host: the
-//! plain one answers in the same shape but counts none of `agy`'s turns,
-//! so everything reads as unused), with the access token of its Keychain
-//! sign-in. Models share limits in groups (Gemini; Claude
-//! and GPT), so a snapshot is one group's. The token is `agy`'s to
-//! refresh: once it has expired, usage waits for the next Antigravity turn.
-//!
-//! The summary (`retrieveUserQuotaSummary`) gives a group's 5-hour and
-//! weekly buckets, but since 2026-11 it lists the Claude and GPT group
-//! alone; a group it leaves out takes its 5-hour window from the per-model
-//! quotas (`retrieveUserQuota`), which have no weekly one.
+//! none), as `agy usage --output-format json` reports it (`agy` 1.5.22 and
+//! later). `agy` asks its own API with its own sign-in; BenCode reads no
+//! token and calls nothing itself. Models share limits in groups (Gemini;
+//! Claude and GPT), so a snapshot is one group's.
 
+use std::path::PathBuf;
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use super::{
     Fetched, ProviderRateLimits, RateLimitWindow, SESSION_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES,
-    clamp_used_percent, http, number_field, ok_limits, parse_reset_timestamp,
+    clamp_used_percent, number_field, ok_limits, parse_reset_timestamp,
 };
+use crate::harness::probe::run_to_end;
+use crate::harness::resolver::HarnessResolver;
 
-/// Off for now: reading usage takes `agy`'s own OAuth token from the
-/// Keychain and calls Google's internal API with it, which Antigravity's
-/// terms may count as a third-party tool using its sign-in. While off, an
-/// Antigravity thread shows no usage and nothing here reads the token.
-pub const USAGE_ENABLED: bool = false;
-
-/// Where `agy` sends its turns, and so where they are counted.
-const API: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// `agy` refreshes its token when it runs; nothing here does.
-const TOKEN_EXPIRED: &str = "Antigravity usage updates after its next turn";
+const CLI_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The limit groups, as the usage key's account id.
 pub const GEMINI_GROUP: &str = "gemini";
@@ -58,89 +44,41 @@ pub fn group_title(group: &str) -> &'static str {
 }
 
 pub fn fetch(group: &str, now: i64) -> Fetched {
-    if !USAGE_ENABLED {
-        return Fetched::Unavailable("Antigravity usage is turned off".into());
-    }
-    let token = match crate::harness::agy_accounts::live_access_token() {
-        Ok(Some(token)) => token,
-        Ok(None) => return Fetched::Unavailable("Antigravity is signed out".into()),
-        Err(error) => return Fetched::Error(error),
+    let Some(program) = HarnessResolver::resolve_antigravity_cli() else {
+        return Fetched::Unavailable("Antigravity CLI not found".into());
     };
-    if token.expires_at.is_some_and(|at| at <= now) {
-        return Fetched::Error(TOKEN_EXPIRED.into());
-    }
-    let project = match post(
-        &token.access_token,
-        "loadCodeAssist",
-        r#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#,
-    ) {
-        Ok(body) => body
-            .get("cloudaicompanionProject")
-            .and_then(Value::as_str)
-            .map(String::from),
-        Err(error) => return Fetched::Error(error),
+    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let mut command = Command::new(&program);
+    command
+        .args(["usage", "--output-format", "json"])
+        // A usage read never updates `agy` behind the user's back.
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
+    let reply = match run_to_end(&mut command, &home, CLI_TIMEOUT) {
+        Ok(out) => serde_json::from_str::<Value>(out.trim()).ok(),
+        Err(error) => return Fetched::Error(format!("Antigravity usage: {error:#}")),
     };
-    let request = match project {
-        Some(project) => serde_json::json!({ "project": project }),
-        None => serde_json::json!({}),
+    let Some(reply) = reply else {
+        // It prints its failures on stderr; one before 1.5.22 knows no
+        // `usage` at all.
+        return Fetched::Error(
+            "Antigravity usage could not be read (needs a signed-in agy 1.5.22 or later)".into(),
+        );
     };
-    let request = request.to_string();
-    let summary = match post(&token.access_token, "retrieveUserQuotaSummary", &request) {
-        Ok(body) => parse_quota_summary(&body, group, now),
-        Err(error) => return Fetched::Error(error),
-    };
-    if summary.has_windows() {
-        return Fetched::Limits(Box::new(summary));
-    }
-    match post(&token.access_token, "retrieveUserQuota", &request) {
-        Ok(body) => {
-            let limits = parse_model_quotas(&body, group, now);
-            if limits.has_windows() {
-                Fetched::Limits(Box::new(limits))
-            } else {
-                Fetched::Error("Antigravity usage response was unexpected".into())
-            }
-        }
-        Err(error) => Fetched::Error(error),
-    }
-}
-
-/// One JSON call; the failure is what the usage chip shows.
-fn post(token: &str, method: &str, body: &str) -> Result<Value, String> {
-    let response = http::send(
-        &format!("{API}:{method}"),
-        &[
-            ("Authorization", &format!("Bearer {token}")),
-            ("Content-Type", "application/json"),
-            // curl's own user agent is turned away (403).
-            ("User-Agent", "antigravity"),
-        ],
-        http::Send {
-            body: Some(body),
-            ..Default::default()
-        },
-        HTTP_TIMEOUT,
-    );
-    match response {
-        Ok(response) if (200..300).contains(&response.status) => {
-            serde_json::from_str(&response.body)
-                .map_err(|_| "Antigravity usage response was not JSON".to_string())
-        }
-        Ok(response) if response.status == 401 => Err(TOKEN_EXPIRED.into()),
-        Ok(response) => Err(format!(
-            "Antigravity usage request failed ({})",
-            response.status
-        )),
-        Err(error) => Err(format!("Antigravity usage request failed: {error:#}")),
+    let limits = parse_usage(&reply, group, now);
+    if limits.has_windows() {
+        Fetched::Limits(Box::new(limits))
+    } else {
+        Fetched::Error("Antigravity usage response was unexpected".into())
     }
 }
 
 /// `group`'s 5-hour and weekly buckets (`gemini-5h`, `gemini-weekly`) out
-/// of every group's.
-fn parse_quota_summary(body: &Value, group: &str, now: i64) -> ProviderRateLimits {
+/// of every group's in `agy usage`'s reply. A bucket never used resets at
+/// the epoch, which means no reset.
+fn parse_usage(reply: &Value, group: &str, now: i64) -> ProviderRateLimits {
     let prefix = format!("{group}-");
-    let buckets: Vec<&Value> = body
-        .get("groups")
+    let buckets: Vec<&Value> = reply
+        .pointer("/command/data/groups")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -148,7 +86,7 @@ fn parse_quota_summary(body: &Value, group: &str, now: i64) -> ProviderRateLimit
         .flatten()
         .filter(|bucket| {
             bucket
-                .get("bucketId")
+                .get("id")
                 .and_then(Value::as_str)
                 .is_some_and(|id| id.starts_with(&prefix))
         })
@@ -159,10 +97,13 @@ fn parse_quota_summary(body: &Value, group: &str, now: i64) -> ProviderRateLimit
             .find(|bucket| bucket.get("window").and_then(Value::as_str) == Some(name))?;
         Some(RateLimitWindow {
             used_percent: clamp_used_percent(
-                (1.0 - number_field(bucket, "remainingFraction")?) * 100.0,
+                (1.0 - number_field(bucket, "remaining_fraction")?) * 100.0,
             ),
             window_minutes,
-            resets_at: bucket.get("resetTime").and_then(parse_reset_timestamp),
+            resets_at: bucket
+                .get("reset_time")
+                .and_then(parse_reset_timestamp)
+                .filter(|at| *at > 0),
         })
     };
     ok_limits(
@@ -173,54 +114,30 @@ fn parse_quota_summary(body: &Value, group: &str, now: i64) -> ProviderRateLimit
     )
 }
 
-/// `group`'s 5-hour window out of the per-model quotas: the model of the
-/// group with the least left (they share one limit, so they agree but for
-/// rounding). Entries without a reset time (`chat_…`, `tab_…`) are the
-/// editor's own and limit nothing.
-fn parse_model_quotas(body: &Value, group: &str, now: i64) -> ProviderRateLimits {
-    let session = body
-        .get("buckets")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|bucket| {
-            bucket.get("resetTime").is_some()
-                && bucket
-                    .get("modelId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|model| group_of(model) == group)
-        })
-        .filter_map(|bucket| Some((number_field(bucket, "remainingFraction")?, bucket)))
-        .min_by(|(a, _), (b, _)| a.total_cmp(b))
-        .map(|(remaining, bucket)| RateLimitWindow {
-            used_percent: clamp_used_percent((1.0 - remaining) * 100.0),
-            window_minutes: SESSION_WINDOW_MINUTES,
-            resets_at: bucket.get("resetTime").and_then(parse_reset_timestamp),
-        });
-    ok_limits(session, None, None, now)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_group_reads_its_own_buckets() {
-        let body = serde_json::json!({
-            "groups": [
-                { "displayName": "Gemini Models", "buckets": [
-                    { "bucketId": "gemini-weekly", "window": "weekly",
-                      "resetTime": "2026-10-12T01:43:38Z", "remainingFraction": 0.75 },
-                    { "bucketId": "gemini-5h", "window": "5h",
-                      "resetTime": "2026-10-08T12:23:14Z", "remainingFraction": 0.9 },
+        // `agy usage --output-format json` as of 1.5.22.
+        let reply = serde_json::json!({
+            "status": "SUCCESS",
+            "command": { "name": "usage", "data": { "groups": [
+                { "name": "Gemini Models", "buckets": [
+                    { "id": "gemini-weekly", "window": "weekly",
+                      "remaining_fraction": 0.75, "reset_time": "2026-10-12T01:43:38Z" },
+                    { "id": "gemini-5h", "window": "5h",
+                      "remaining_fraction": 0.9, "reset_time": "2026-10-08T12:23:14Z" },
                 ]},
-                { "displayName": "Claude and GPT models", "buckets": [
-                    { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 1 },
-                    { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 0 },
+                { "name": "Claude and GPT models", "buckets": [
+                    { "id": "3p-weekly", "window": "weekly",
+                      "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z" },
+                    { "id": "3p-5h", "window": "5h", "remaining_fraction": 0 },
                 ]},
-            ],
+            ]}},
         });
-        let gemini = parse_quota_summary(&body, GEMINI_GROUP, 7);
+        let gemini = parse_usage(&reply, GEMINI_GROUP, 7);
         let session = gemini.session.unwrap();
         assert!((session.used_percent - 10.0).abs() < 1e-6);
         assert_eq!(session.window_minutes, SESSION_WINDOW_MINUTES);
@@ -228,47 +145,21 @@ mod tests {
         assert!((gemini.weekly.unwrap().used_percent - 25.0).abs() < 1e-6);
         assert_eq!(gemini.updated_at, 7);
 
-        let third = parse_quota_summary(&body, THIRD_PARTY_GROUP, 7);
+        let third = parse_usage(&reply, THIRD_PARTY_GROUP, 7);
         assert_eq!(third.session.unwrap().used_percent, 100.0);
         let weekly = third.weekly.unwrap();
         assert_eq!((weekly.used_percent, weekly.resets_at), (0.0, None));
 
-        assert!(!parse_quota_summary(&serde_json::json!({}), GEMINI_GROUP, 7).has_windows());
+        assert!(!parse_usage(&serde_json::json!({}), GEMINI_GROUP, 7).has_windows());
     }
 
-    #[test]
-    fn a_group_the_summary_leaves_out_reads_the_model_quotas() {
-        // `retrieveUserQuota` as of 2026-11-13.
-        let body = serde_json::json!({ "buckets": [
-            { "tokenType": "WTUS", "modelId": "chat_20706", "remainingFraction": 1 },
-            { "tokenType": "WTUS", "modelId": "gemini-2.5-flash",
-              "resetTime": "2026-11-13T07:26:43Z", "remainingFraction": 0.95 },
-            { "tokenType": "WTUS", "modelId": "gemini-3.8-flash-tiered",
-              "resetTime": "2026-11-13T07:26:43Z", "remainingFraction": 0.9 },
-            { "tokenType": "WTUS", "modelId": "claude-opus-5-5-high",
-              "resetTime": "2026-11-13T07:50:21Z", "remainingFraction": 1 },
-        ]});
-        let gemini = parse_model_quotas(&body, GEMINI_GROUP, 7);
-        let session = gemini.session.unwrap();
-        assert!((session.used_percent - 10.0).abs() < 1e-6);
-        assert_eq!(session.window_minutes, SESSION_WINDOW_MINUTES);
-        assert_eq!(session.resets_at, Some(1_794_554_803_000));
-        assert!(gemini.weekly.is_none());
-
-        let third = parse_model_quotas(&body, THIRD_PARTY_GROUP, 7);
-        assert_eq!(third.session.unwrap().used_percent, 0.0);
-
-        assert!(!parse_model_quotas(&serde_json::json!({}), GEMINI_GROUP, 7).has_windows());
-    }
-
-    /// Live: reads the Keychain and Google's endpoint.
+    /// Live: runs the installed `agy usage`.
     #[test]
     #[ignore]
     fn live_usage_round_trip() {
         let now = jiff::Timestamp::now().as_millisecond();
         for group in GROUPS {
             match fetch(group, now) {
-                // A group read from the model quotas has no weekly window.
                 Fetched::Limits(limits) => {
                     assert!(limits.session.is_some(), "{limits:?}");
                     println!("{group}: {limits:?}");
