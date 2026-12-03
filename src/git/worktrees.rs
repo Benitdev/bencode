@@ -341,11 +341,22 @@ pub fn remove_worktree(cwd: &str, path: &str, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// Prunes dead worktree references from git metadata.
-pub fn prune_worktrees(cwd: &str) -> Result<()> {
+/// Removes a linked worktree only as git allows without `--force`: never
+/// one with uncommitted or untracked changes, whatever BenCode last saw.
+/// Unpushed commits stay on its branch. A worktree whose folder is gone is
+/// dropped from git's list alone, the others' left as they are.
+pub fn remove_clean_worktree(cwd: &str, path: &str) -> Result<()> {
     let root = Path::new(cwd);
-    git_cmd(root, &["worktree", "prune"])?;
+    let tree = removal_target(root, Path::new(path))?;
+    git_cmd(root, &["worktree", "remove", "--", tree.path.as_str()])?;
     Ok(())
+}
+
+/// When `path`'s `HEAD` was committed (ms): work there that no thread
+/// recorded.
+pub fn head_commit_time(path: &str) -> Option<i64> {
+    let out = git_cmd(Path::new(path), &["log", "-1", "--format=%ct", "HEAD"]).ok()?;
+    out.trim().parse::<i64>().ok().map(|secs| secs * 1000)
 }
 
 #[cfg(test)]
@@ -567,16 +578,24 @@ mod tests {
     }
 
     #[test]
-    fn prune_drops_worktrees_whose_directory_vanished() {
+    fn a_clean_removal_drops_one_vanished_worktree_and_refuses_changes() {
         let repo = repo();
         let cwd = repo.main.to_str().unwrap();
-        let tree = create_worktree(cwd, "gone", "", false).unwrap();
-        std::fs::remove_dir_all(&tree.path).unwrap();
+        let gone = create_worktree(cwd, "gone", "", false).unwrap();
+        let other = create_worktree(cwd, "other", "", false).unwrap();
+        std::fs::remove_dir_all(&gone.path).unwrap();
+        std::fs::remove_dir_all(&other.path).unwrap();
 
-        prune_worktrees(cwd).unwrap();
-
+        remove_clean_worktree(cwd, &gone.path).unwrap();
         let trees = list_worktrees(cwd).unwrap();
-        assert_eq!(trees.len(), 1);
+        assert_eq!(trees.len(), 2, "only the one asked for leaves git's list");
+
+        let dirty = create_worktree(cwd, "dirty", "", false).unwrap();
+        std::fs::write(Path::new(&dirty.path).join("new.txt"), "work").unwrap();
+        assert!(remove_clean_worktree(cwd, &dirty.path).is_err());
+        assert!(Path::new(&dirty.path).join("new.txt").exists());
+
+        assert!(head_commit_time(&dirty.path).is_some_and(|at| at > 0));
     }
 
     #[test]

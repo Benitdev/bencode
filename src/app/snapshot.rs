@@ -22,8 +22,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use gpui::{AsyncWindowContext, Context, Focusable, WeakEntity, Window, px, size};
 
-use crate::app::surfaces::Surface;
 use crate::app::frame_bench::staged_run;
+use crate::app::surfaces::Surface;
 use crate::app::{BenCodeApp, InspectorMode};
 use crate::harness::PermissionRequest;
 use crate::ui::layout::SplitDir;
@@ -624,7 +624,7 @@ const SCENES: &[(&str, SetUp)] = &[
         app.close_surface(cx);
         app.set_inspector_open(false, cx);
         app.set_terminal_open(false, cx);
-        while app.close_active_pane_tab(cx) {}
+        app.drop_all_pane_tabs(cx);
         app.create_new_session(cx);
         app.split_active_pane(SplitDir::Right, cx);
         if let Some(tab) = app.tabs.active() {

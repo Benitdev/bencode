@@ -20,7 +20,9 @@ use crate::app::file_pane::PaneTab;
 use crate::app::{BenCodeApp, is_path_in_project, normalize_project_path, same_project_path};
 use crate::db::{AppDb, SessionBeforeRemoval, SessionRow};
 use crate::git::Worktree;
-use crate::git::worktrees::{create_worktree, list_worktrees, remove_worktree};
+use crate::git::worktrees::{
+    create_worktree, head_commit_time, list_worktrees, remove_clean_worktree, remove_worktree,
+};
 use crate::git::{Branch, list_branches};
 
 /// The page's project and what was last loaded for it. A failed reload
@@ -200,7 +202,16 @@ fn load_page(project: &str, db_file: Option<std::path::PathBuf>) -> PageLoad {
                 );
                 last = reader.worktree_last_activity(&tree.path)?;
             }
-            if let Some(at) = last.or_else(|| folder_modified(&tree.path)) {
+            // Work no thread recorded counts too: a commit, a new file.
+            let last = [
+                last,
+                folder_modified(&tree.path),
+                head_commit_time(&tree.path),
+            ]
+            .into_iter()
+            .flatten()
+            .max();
+            if let Some(at) = last {
                 stored.activity.insert(tree.path.clone(), at);
             }
         }
@@ -233,7 +244,11 @@ impl BenCodeApp {
     }
 
     /// MonoCode `onSelectProject`.
+    /// A cleanup removing worktrees keeps the page on its project.
     pub fn select_worktrees_project(&mut self, project: &str, cx: &mut Context<Self>) {
+        if self.worktree_cleanup_running() {
+            return;
+        }
         let page = &mut self.worktrees_page;
         if !same_project_path(&page.project, project) {
             page.trees = None;
@@ -614,6 +629,7 @@ impl BenCodeApp {
                             project,
                             kept,
                             journal,
+                            only_clean: false,
                             cleanup_label: "worktree journal cleanup (retries on restart)",
                             warn_prefix: "delete worktree",
                         },
@@ -660,6 +676,9 @@ pub(crate) struct DetachedWorktreeRemoval {
     pub project: String,
     pub kept: Vec<String>,
     pub journal: Vec<SessionBeforeRemoval>,
+    /// Git's own removal without `--force`, which refuses changes (the
+    /// cleanup's); otherwise forced, the user having confirmed this one.
+    pub only_clean: bool,
     pub cleanup_label: &'static str,
     pub warn_prefix: &'static str,
 }
@@ -674,7 +693,8 @@ pub(crate) enum DetachedWorktreeOutcome {
 
 impl BenCodeApp {
     /// Deletion, last step: the kept threads are detached in the database;
-    /// detaches them here, runs `git worktree remove --force`, and either
+    /// detaches them here, runs `git worktree remove` (`--force` unless
+    /// `only_clean`), and either
     /// clears the journal or rolls back the detached sessions on failure.
     pub(crate) fn execute_detached_worktree_removal(
         &mut self,
@@ -688,6 +708,7 @@ impl BenCodeApp {
             project,
             kept,
             journal,
+            only_clean,
             cleanup_label,
             warn_prefix,
         } = req;
@@ -707,7 +728,13 @@ impl BenCodeApp {
         cx.notify();
         let task = cx.background_executor().spawn({
             let path = path.clone();
-            async move { remove_worktree(&project, &path, true) }
+            async move {
+                if only_clean {
+                    remove_clean_worktree(&project, &path)
+                } else {
+                    remove_worktree(&project, &path, true)
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

@@ -124,9 +124,13 @@ A new looping mark goes through `marks::mark`, its builder a function of
 plain values and the clock.
 
 **Measured while drawn.** What a region measures or places as it draws
-(the runner's geometry, the browser and artifact pages) is reset by that region in `render_region`, so a region reused as
-painted keeps it; the shell resets it while the region is not drawn
-(`settle_undrawn_regions`). Never reset such state in the shell's render.
+is reset by that region as it renders, so a region reused as painted
+keeps it: the browser and artifact pages in `render_region`; its marks
+and the runner's track for each composer it shows (a chat pane, the Bot)
+in `RegionView::render`, keyed by the region's view
+(`RunnerGeometry::clear_region`). The shell resets it while the region is
+not drawn (`settle_undrawn_regions`). Never reset such state in the
+shell's render.
 
 ### Window
 

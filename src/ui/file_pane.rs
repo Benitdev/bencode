@@ -206,6 +206,17 @@ impl BenCodeApp {
         true
     }
 
+    /// Removes every tab without asking (benches and pictures of the
+    /// window: closing a dirty file or a busy terminal would ask and stay).
+    pub(crate) fn drop_all_pane_tabs(&mut self, cx: &mut Context<Self>) {
+        while let Some(key) = self.file_pane.active_key().map(str::to_string) {
+            self.drop_pane_tab(&key, cx);
+            if self.file_pane.active_key() == Some(key.as_str()) {
+                break;
+            }
+        }
+    }
+
     /// Removes a tab without asking.
     pub(crate) fn drop_pane_tab(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.file_pane.close(key).is_some() {

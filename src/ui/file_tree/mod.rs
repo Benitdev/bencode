@@ -273,6 +273,39 @@ fn tree_relative_path(root: &str, file: &Path) -> Option<String> {
         .ok()
 }
 
+/// The folders to open on the way to `path` (`""` is the root), as far as
+/// the listings so far reach (an entry not listed yet waits for a refresh);
+/// None when the way is hidden (an excluded entry while those are not shown).
+fn reveal_step(
+    path: &str,
+    listings: &HashMap<String, Vec<FsEntry>>,
+    show_excluded: bool,
+) -> Option<Vec<String>> {
+    let mut chain: Vec<String> = Path::new(path)
+        .ancestors()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    chain.reverse();
+    let mut open = vec![String::new()];
+    for pair in chain.windows(2) {
+        let (parent, step) = (&pair[0], &pair[1]);
+        let Some(entries) = listings.get(parent) else {
+            // Still listing; the folders so far are open.
+            return Some(open);
+        };
+        let Some(entry) = entries.iter().find(|e| e.rel_path == *step) else {
+            return Some(open);
+        };
+        if entry.ignored && !show_excluded {
+            return None;
+        }
+        if *step != path {
+            open.push(step.clone());
+        }
+    }
+    Some(open)
+}
+
 /// One line of the flattened tree.
 enum Row<'a> {
     Entry { entry: &'a FsEntry, depth: usize },
@@ -307,7 +340,7 @@ impl BenCodeApp {
     }
 
     /// Follows a tab once, leaving subsequent folder clicks and folding alone.
-    fn follow_active_tree_file(&mut self, cx: &mut Context<Self>) {
+    fn follow_active_tree_file(&mut self) {
         let activation = self.file_pane.activation();
         if self.file_tree.followed_activation == Some(activation) {
             return;
@@ -320,13 +353,19 @@ impl BenCodeApp {
         };
         self.file_tree.pending_reveal =
             file.and_then(|file| tree_relative_path(&self.file_tree.root, file));
-        if let Some(path) = &self.file_tree.pending_reveal {
-            let dirs: Vec<_> = Path::new(path)
-                .ancestors()
-                .skip(1)
-                .map(|dir| dir.to_string_lossy().into_owned())
-                .collect();
-            self.expand_tree_dirs(&dirs, cx);
+    }
+
+    /// Opens the folders down to the file being revealed as their listings
+    /// arrive; gives up at one the tree hides, so an excluded folder is
+    /// never opened (and listed) for it.
+    fn advance_tree_reveal(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.file_tree.pending_reveal.as_deref() else {
+            return;
+        };
+        let show_excluded = self.appearance.show_excluded_files;
+        match reveal_step(path, &self.file_tree.dir_cache, show_excluded) {
+            Some(dirs) => self.expand_tree_dirs(&dirs, cx),
+            None => self.file_tree.pending_reveal = None,
         }
     }
 
@@ -405,7 +444,8 @@ impl BenCodeApp {
                 .child("No project folder")
                 .into_any_element();
         }
-        self.follow_active_tree_file(cx);
+        self.follow_active_tree_file();
+        self.advance_tree_reveal(cx);
         let tints = self.file_tree_tints();
         let root_open = !self.file_tree.root_collapsed;
         let mut rows = Vec::new();
@@ -1004,6 +1044,42 @@ mod tests {
         let (relist, stale) = split_refresh_dirs(&expanded, cached);
         assert_eq!(relist, ["", "src"]);
         assert_eq!(stale, ["docs"]);
+    }
+
+    #[test]
+    fn a_reveal_opens_folders_as_listed_and_stops_at_hidden_ones() {
+        let entry = |rel: &str, is_dir: bool, ignored: bool| FsEntry {
+            name: rel.rsplit('/').next().unwrap().into(),
+            rel_path: rel.into(),
+            is_dir,
+            ignored,
+        };
+        let mut listings = HashMap::new();
+        listings.insert(
+            String::new(),
+            vec![entry("src", true, false), entry("node_modules", true, true)],
+        );
+        let open = |path, listings: &HashMap<_, _>, shown| reveal_step(path, listings, shown);
+        assert_eq!(
+            open("src/a/b.rs", &listings, false),
+            Some(vec![String::new(), "src".into()])
+        );
+        assert_eq!(open("node_modules/pkg/index.js", &listings, false), None);
+        assert_eq!(
+            open("node_modules/pkg/index.js", &listings, true),
+            Some(vec![String::new(), "node_modules".into()])
+        );
+        listings.insert("src".into(), vec![entry("src/a", true, false)]);
+        listings.insert("src/a".into(), vec![entry("src/a/b.rs", false, false)]);
+        assert_eq!(
+            open("src/a/b.rs", &listings, false),
+            Some(vec![String::new(), "src".into(), "src/a".into()])
+        );
+        // Not listed yet: waits with what is open.
+        assert_eq!(
+            open("lib/c.rs", &listings, false),
+            Some(vec![String::new()])
+        );
     }
 
     #[test]

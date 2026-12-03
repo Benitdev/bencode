@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -14,10 +16,37 @@ use super::{
     Fetched, ProviderRateLimits, RateLimitWindow, SESSION_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES,
     clamp_used_percent, number_field, ok_limits, parse_reset_timestamp,
 };
-use crate::harness::probe::run_to_end;
+use crate::harness::antigravity::reports_usage;
+use crate::harness::probe::run_capturing;
 use crate::harness::resolver::HarnessResolver;
 
 const CLI_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// One reply holds every group, and the groups are read together (the
+/// popover, a turn's end): a read this recent answers the other group too.
+/// Short, so a read after a turn never gets the reply from before it.
+const REPLY_FRESH: Duration = Duration::from_secs(2);
+
+/// The last `agy usage` reply and the generation it was asked in. Held
+/// across the run, so a second group's read waits for the first instead of
+/// starting another `agy`.
+static LAST_REPLY: Mutex<Option<(Instant, u64, Reply)>> = Mutex::new(None);
+
+/// Moves on when what `agy` would report has changed (a turn, another
+/// account): a reply asked before it is not reused.
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The next read asks `agy` again. Never waits for a read in flight.
+pub fn forget_reply() {
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+#[derive(Clone)]
+enum Reply {
+    Usage(Value),
+    Unavailable(String),
+    Failed(String),
+}
 
 /// The limit groups, as the usage key's account id.
 pub const GEMINI_GROUP: &str = "gemini";
@@ -44,32 +73,106 @@ pub fn group_title(group: &str) -> &'static str {
 }
 
 pub fn fetch(group: &str, now: i64) -> Fetched {
-    let Some(program) = HarnessResolver::resolve_antigravity_cli() else {
-        return Fetched::Unavailable("Antigravity CLI not found".into());
+    let reply = {
+        let mut last = LAST_REPLY.lock().unwrap_or_else(|err| err.into_inner());
+        let generation = GENERATION.load(Ordering::Relaxed);
+        match last.as_ref() {
+            Some((at, asked, reply)) if *asked == generation && at.elapsed() < REPLY_FRESH => {
+                reply.clone()
+            }
+            _ => {
+                let reply = read_usage();
+                *last = Some((Instant::now(), generation, reply.clone()));
+                reply
+            }
+        }
     };
+    match reply {
+        Reply::Usage(reply) => {
+            let limits = parse_usage(&reply, group, now);
+            if limits.has_windows() {
+                Fetched::Limits(Box::new(limits))
+            } else {
+                Fetched::Unavailable(format!(
+                    "Antigravity reports no usage for {}",
+                    group_title(group)
+                ))
+            }
+        }
+        Reply::Unavailable(reason) => Fetched::Unavailable(reason),
+        Reply::Failed(error) => Fetched::Error(error),
+    }
+}
+
+/// Runs `agy usage` once.
+fn read_usage() -> Reply {
+    let Some(program) = HarnessResolver::resolve_antigravity_cli() else {
+        return Reply::Unavailable("Antigravity CLI not found".into());
+    };
+    if !reports_usage(&program) {
+        return Reply::Unavailable("Antigravity usage needs agy 1.5.22 or later".into());
+    }
     let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
     let mut command = Command::new(&program);
     command
         .args(["usage", "--output-format", "json"])
         // A usage read never updates `agy` behind the user's back.
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
-    let reply = match run_to_end(&mut command, &home, CLI_TIMEOUT) {
-        Ok(out) => serde_json::from_str::<Value>(out.trim()).ok(),
-        Err(error) => return Fetched::Error(format!("Antigravity usage: {error:#}")),
-    };
-    let Some(reply) = reply else {
-        // It prints its failures on stderr; one before 1.5.22 knows no
-        // `usage` at all.
-        return Fetched::Error(
-            "Antigravity usage could not be read (needs a signed-in agy 1.5.22 or later)".into(),
-        );
-    };
-    let limits = parse_usage(&reply, group, now);
-    if limits.has_windows() {
-        Fetched::Limits(Box::new(limits))
-    } else {
-        Fetched::Error("Antigravity usage response was unexpected".into())
+    match run_capturing(&mut command, &home, CLI_TIMEOUT) {
+        Ok((out, err)) => reply_of(&out, &err),
+        Err(error) => Reply::Failed(format!("Antigravity usage: {error:#}")),
     }
+}
+
+/// What `agy usage` printed: its JSON on stdout (past any notice ahead of
+/// it), or why there is none. A failed request is `Error: …` on stderr
+/// alone; a failed command is a JSON reply whose status says so.
+fn reply_of(out: &str, err: &str) -> Reply {
+    let json = out
+        .find('{')
+        .zip(out.rfind('}'))
+        .and_then(|(start, end)| out.get(start..=end))
+        .and_then(|json| serde_json::from_str::<Value>(json).ok());
+    let Some(reply) = json else {
+        let error = err.trim().trim_start_matches("Error:").trim();
+        return match error {
+            "" => Reply::Failed("Antigravity usage could not be read".into()),
+            error => failure(error),
+        };
+    };
+    let status = reply.get("status").and_then(Value::as_str);
+    if status.is_some_and(|status| status != "SUCCESS") {
+        let error = reply
+            .get("error")
+            .and_then(|error| error.as_str().or_else(|| error.get("message")?.as_str()))
+            .unwrap_or("the request failed");
+        return failure(error);
+    }
+    Reply::Usage(reply)
+}
+
+fn failure(error: &str) -> Reply {
+    if mentions_sign_in(error) {
+        Reply::Unavailable("Antigravity is signed out".into())
+    } else {
+        Reply::Failed(format!("Antigravity usage: {error}"))
+    }
+}
+
+fn mentions_sign_in(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    [
+        "sign in",
+        "signed in",
+        "signed out",
+        "log in",
+        "logged in",
+        "login",
+        "unauthenticated",
+        "credentials",
+    ]
+    .iter()
+    .any(|needle| error.contains(needle))
 }
 
 /// `group`'s 5-hour and weekly buckets (`gemini-5h`, `gemini-weekly`) out
@@ -151,6 +254,33 @@ mod tests {
         assert_eq!((weekly.used_percent, weekly.resets_at), (0.0, None));
 
         assert!(!parse_usage(&serde_json::json!({}), GEMINI_GROUP, 7).has_windows());
+    }
+
+    #[test]
+    fn a_reply_is_read_past_notices_and_failures_say_why() {
+        let ok = "agy 1.5.23 is available\n{\"status\":\"SUCCESS\",\"command\":{}}\n";
+        assert!(matches!(reply_of(ok, ""), Reply::Usage(_)));
+        assert!(matches!(reply_of("", ""), Reply::Failed(_)));
+        // Cut short: a `}` only ahead of the `{`.
+        assert!(matches!(reply_of("} {\"status\":", ""), Reply::Failed(_)));
+        assert!(matches!(
+            reply_of("", "Error: not signed in\n"),
+            Reply::Unavailable(_)
+        ));
+        assert!(matches!(
+            reply_of("", "Error: proxy refused\n"),
+            Reply::Failed(error) if error == "Antigravity usage: proxy refused"
+        ));
+        let signed_out = r#"{"status":"ERROR","error":"You are not logged in"}"#;
+        assert!(matches!(
+            reply_of(signed_out, ""),
+            Reply::Unavailable(reason) if reason == "Antigravity is signed out"
+        ));
+        let failed = r#"{"status":"ERROR","error":{"message":"quota service down"}}"#;
+        assert!(matches!(
+            reply_of(failed, ""),
+            Reply::Failed(error) if error == "Antigravity usage: quota service down"
+        ));
     }
 
     /// Live: runs the installed `agy usage`.

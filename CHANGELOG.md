@@ -6,10 +6,26 @@ tagging (`docs/releasing.md`).
 
 ## [Unreleased]
 
+- Settings › Worktrees › Clean up (and the Clean Up Worktrees command)
+  removes, in one confirmation, the worktrees agents made (`mc/…`
+  branches) that nothing has touched for 1, 7 or 30 days: no thread, no
+  commit, no change to the folder. Threads are kept and detached, branches
+  and commits stay. A worktree with uncommitted or untracked changes is
+  listed and never removed, even if the changes appear after the list was
+  read; one whose folder is already gone leaves Git's list, and only the
+  ones you ticked.
 - Antigravity threads show their 5-hour and weekly usage again, for the
   Gemini and the Claude and GPT groups. It is read with `agy usage`
   (`agy` 1.5.22 or later), so BenCode no longer touches `agy`'s sign-in
-  token or calls Google's API itself.
+  token or calls Google's API itself. An `agy` older than 1.5.22 says so
+  instead of being run, a signed-out `agy` reads as signed out, and one
+  `agy usage` answers both groups.
+- Every running composer in view shows its ember, in split panes too, not
+  only the focused one.
+- The Explorer reveals the file whose tab is active: it opens the folders
+  down to it, selects it and scrolls to it. It never opens an excluded
+  folder (one Git ignores) for it while excluded files are hidden, and
+  deleting a file leaves the selection on its folder.
 
 ## [0.2.12] - 2026-12-02
 

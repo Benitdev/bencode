@@ -3,7 +3,7 @@
 //! overall deadline, the child killed on drop. Blocking; run these on a
 //! background executor.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
@@ -24,6 +24,58 @@ pub fn run_to_end(command: &mut Command, cwd: &Path, timeout: Duration) -> Resul
         out.push('\n');
     }
     Ok(out)
+}
+
+/// Runs `command` in `cwd` to completion within `timeout`, with no stdin:
+/// its stdout and its stderr.
+pub fn run_capturing(
+    command: &mut Command,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<(String, String)> {
+    let mut child = command
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("could not start the CLI")?;
+    let read = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe
+                && let Err(err) = pipe.read_to_string(&mut text)
+            {
+                log::debug!("probe read: {err}");
+            }
+            text
+        })
+    };
+    let out = read(child.stdout.take().map(|p| Box::new(p) as _));
+    let err = read(child.stderr.take().map(|p| Box::new(p) as _));
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                if let Err(err) = child.kill() {
+                    log::debug!("probe kill: {err}");
+                }
+                // Reaped, so it leaves no zombie.
+                if let Err(err) = child.wait() {
+                    log::debug!("probe wait: {err}");
+                }
+                bail!("the CLI timed out");
+            }
+            Err(err) => return Err(err).context("could not wait for the CLI"),
+        }
+    }
+    let out = out.join().unwrap_or_default();
+    let err = err.join().unwrap_or_default();
+    Ok((out, err))
 }
 
 /// A child whose stdout arrives line by line.

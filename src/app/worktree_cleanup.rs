@@ -5,13 +5,14 @@
 //! An agent's worktree is one on a temporary branch, `mc/` and eight
 //! letters or digits (`temporary_branch_name`: a thread's "New worktree",
 //! an automation's run, a Bot's session, a race's entrant). One is old
-//! when no thread has worked in it for the chosen number of days (its
-//! folder's modification time when no thread ever did). Uncommitted work
-//! is never discarded: such a worktree is listed and skipped. Each removal
-//! goes through the deletion journal (`execute_detached_worktree_removal`),
-//! one after another as git locks the repository: threads are kept and
-//! detached, branches and commits stay. Folders already gone are pruned
-//! from git's list.
+//! when nothing has happened in it for the chosen number of days: no
+//! thread, no commit, no change to its folder. Uncommitted work is never
+//! discarded: such a worktree is listed and skipped, and the removal itself
+//! is git's without `--force`, which refuses changes made since the list
+//! was read. Each removal goes through the deletion journal
+//! (`execute_detached_worktree_removal`), one after another as git locks
+//! the repository: threads are kept and detached, branches and commits
+//! stay. A ticked worktree whose folder is gone leaves git's list alone.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -23,7 +24,6 @@ use crate::app::worktree_lifecycle::{
 };
 use crate::app::{BenCodeApp, is_path_in_project, now_ms};
 use crate::git::Worktree;
-use crate::git::worktrees::prune_worktrees;
 use crate::ui::settings_modal::SettingsTab;
 
 /// The "Not used for" choices, in days.
@@ -69,7 +69,7 @@ impl Skip {
 pub enum Verdict {
     /// `git worktree remove`.
     Remove,
-    /// Its folder is gone: `git worktree prune`.
+    /// Its folder is gone: only git's record of it goes.
     Prune,
     Skip(Skip),
 }
@@ -164,9 +164,20 @@ pub struct CleanupRun {
     project: String,
     main: String,
     queue: VecDeque<String>,
-    prune: bool,
     pub done: usize,
     pub total: usize,
+}
+
+/// The ticked candidates the cleanup removes (and drops from git's list
+/// when their folder is gone), oldest first.
+pub fn picks(survey: &Survey, unchecked: &HashSet<String>) -> Vec<String> {
+    survey
+        .candidates
+        .iter()
+        .filter(|c| matches!(c.verdict, Verdict::Remove | Verdict::Prune))
+        .filter(|c| !unchecked.contains(&c.path))
+        .map(|c| c.path.clone())
+        .collect()
 }
 
 impl BenCodeApp {
@@ -245,58 +256,41 @@ impl BenCodeApp {
         }
     }
 
-    /// The ticked candidates to remove, and whether any is to be pruned.
-    pub fn worktree_cleanup_picks(&self, cx: &gpui::App) -> (Vec<String>, bool) {
+    /// The dialog's Remove: starts removing the ticked worktrees.
+    pub fn confirm_worktree_cleanup(&mut self, cx: &mut Context<Self>) {
         let (Some(cleanup), Some(survey)) =
             (&self.worktree_cleanup, self.worktree_cleanup_survey(cx))
         else {
-            return (Vec::new(), false);
+            return;
         };
-        let ticked = survey
-            .candidates
-            .into_iter()
-            .filter(|c| !cleanup.unchecked.contains(&c.path));
-        let (mut remove, mut prune) = (Vec::new(), false);
-        for candidate in ticked {
-            match candidate.verdict {
-                Verdict::Remove => remove.push(candidate.path),
-                Verdict::Prune => prune = true,
-                Verdict::Skip(_) => {}
-            }
-        }
-        (remove, prune)
-    }
-
-    /// The dialog's Remove: starts removing the ticked worktrees.
-    pub fn confirm_worktree_cleanup(&mut self, cx: &mut Context<Self>) {
-        let (remove, prune) = self.worktree_cleanup_picks(cx);
+        let remove = picks(&survey, &cleanup.unchecked);
         let page = &self.worktrees_page;
         let Some(main) = page.main().map(|t| t.path.clone()) else {
             return;
         };
-        if (remove.is_empty() && !prune) || page.refreshing_after_failure {
+        if remove.is_empty() || page.refreshing_after_failure {
             return;
         }
         let project = page.project.clone();
         let Some(cleanup) = self.worktree_cleanup.as_mut().filter(|c| c.run.is_none()) else {
             return;
         };
-        log::info!(
-            "worktree cleanup of {project}: removing {}{}",
-            remove.len(),
-            if prune { ", pruning" } else { "" }
-        );
+        log::info!("worktree cleanup of {project}: removing {}", remove.len());
         cleanup.errors.clear();
         cleanup.run = Some(CleanupRun {
             project,
             main,
             total: remove.len(),
             queue: remove.into(),
-            prune,
             done: 0,
         });
         cx.notify();
         self.clean_next_worktree(cx);
+    }
+
+    /// Whether a cleanup is removing worktrees now.
+    pub fn worktree_cleanup_running(&self) -> bool {
+        self.worktree_cleanup.as_ref().is_some_and(|c| c.run.is_some())
     }
 
     fn cleanup_run(&mut self) -> Option<&mut CleanupRun> {
@@ -322,6 +316,7 @@ impl BenCodeApp {
         let Some(path) = run.queue.pop_front() else {
             return self.finish_worktree_cleanup(cx);
         };
+        let (project, main) = (run.project.clone(), run.main.clone());
         if self.worktree_busy(&path, cx) {
             self.cleanup_failed(&path, "in use".into());
             return self.clean_next_worktree(cx);
@@ -330,22 +325,27 @@ impl BenCodeApp {
         self.db_then(
             cx,
             move |db| db.session_ids_in_worktree(&listed),
-            move |this, stored, cx| this.detach_cleaned_worktree(path, stored, cx),
+            move |this, stored, cx| {
+                this.detach_cleaned_worktree(path, project, main, stored, cx)
+            },
         );
     }
 
     /// With the threads the database places in `path`: the journal entry
     /// that detaches them, then the removal.
+    /// The run's project and main checkout travel with it, never read back
+    /// from the dialog.
     fn detach_cleaned_worktree(
         &mut self,
         path: String,
+        project: String,
+        main: String,
         stored: Result<Vec<String>>,
         cx: &mut Context<Self>,
     ) {
-        let Some(run) = self.cleanup_run() else {
+        if self.cleanup_run().is_none() {
             return;
-        };
-        let (project, main) = (run.project.clone(), run.main.clone());
+        }
         let ids = match stored {
             Ok(stored) => worktree_session_ids(&path, &stored, &self.sessions),
             Err(err) => {
@@ -377,6 +377,7 @@ impl BenCodeApp {
                     project,
                     kept: ids,
                     journal,
+                    only_clean: true,
                     cleanup_label: "worktree cleanup journal (retries on restart)",
                     warn_prefix: "clean up worktree",
                 },
@@ -410,42 +411,19 @@ impl BenCodeApp {
         });
     }
 
-    /// The queue is empty: prunes if asked, then closes the dialog, or
-    /// keeps it open on what failed.
+    /// The queue is empty: closes the dialog, or keeps it open on what
+    /// failed.
     fn finish_worktree_cleanup(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self.cleanup_run() else {
+        let Some(cleanup) = self.worktree_cleanup.as_mut() else {
             return;
         };
-        if !std::mem::take(&mut run.prune) {
-            let done = self.worktree_cleanup.as_mut().and_then(|c| {
-                c.run = None;
-                c.errors.is_empty().then_some(())
-            });
-            if done.is_some() {
-                self.worktree_cleanup = None;
-            }
-            self.load_worktrees_page(cx);
-            self.refresh_workspace(cx);
-            return cx.notify();
+        cleanup.run = None;
+        if cleanup.errors.is_empty() {
+            self.worktree_cleanup = None;
         }
-        let project = run.project.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { prune_worktrees(&project) });
-        cx.spawn(async move |this, cx| {
-            let pruned = task.await;
-            let landed = this.update(cx, |this, cx| {
-                if let Err(err) = pruned {
-                    let project = this.cleanup_run().map(|r| r.project.clone());
-                    this.cleanup_failed(&project.unwrap_or_default(), format!("prune: {err:#}"));
-                }
-                this.finish_worktree_cleanup(cx);
-            });
-            if let Err(err) = landed {
-                log::debug!("worktree prune after app drop: {err:#}");
-            }
-        })
-        .detach();
+        self.load_worktrees_page(cx);
+        self.refresh_workspace(cx);
+        cx.notify();
     }
 }
 
@@ -527,6 +505,27 @@ mod tests {
             ]
         );
         assert_eq!(survey.recent, 1);
+    }
+
+    #[test]
+    fn only_ticked_removals_and_vanished_folders_are_picked() {
+        let candidate = |path: &str, verdict| Candidate {
+            path: path.into(),
+            branch: "mc/aaaaaaaa".into(),
+            last_active: None,
+            verdict,
+        };
+        let survey = Survey {
+            candidates: vec![
+                candidate("/w/gone", Verdict::Prune),
+                candidate("/w/gone-unticked", Verdict::Prune),
+                candidate("/w/old", Verdict::Remove),
+                candidate("/w/dirty", Verdict::Skip(Skip::Changes)),
+            ],
+            recent: 0,
+        };
+        let unchecked = HashSet::from(["/w/gone-unticked".to_string()]);
+        assert_eq!(picks(&survey, &unchecked), ["/w/gone", "/w/old"]);
     }
 
     #[test]

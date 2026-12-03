@@ -428,6 +428,9 @@ impl BenCodeApp {
         for old in gone {
             self.close_editor_file(&old, cx);
         }
+        // The tab that takes over is not followed: the selection stays on
+        // the deleted entry's folder, where the next key acts.
+        self.file_tree.followed_activation = Some(self.file_pane.activation());
     }
 
     /// Asks before deleting (MonoCode `removeEntry`'s confirm).

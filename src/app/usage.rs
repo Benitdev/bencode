@@ -359,6 +359,7 @@ impl BenCodeApp {
     /// Antigravity's usage again: after a turn (which spent some),
     /// and for another account after a switch.
     pub(crate) fn reload_antigravity_usage(&mut self, cx: &mut Context<Self>) {
+        rate_limits::antigravity::forget_reply();
         for group in rate_limits::antigravity::GROUPS {
             if self
                 .usage_data

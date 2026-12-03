@@ -13,7 +13,7 @@ use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled
 
 use crate::app::BenCodeApp;
 use crate::app::now_ms;
-use crate::app::worktree_cleanup::{AGE_CHOICES, Candidate, Verdict};
+use crate::app::worktree_cleanup::{AGE_CHOICES, Candidate, Verdict, picks};
 use crate::ui::app_callback::{app_callback, app_callback_with, on_value};
 use crate::ui::automations::format::ago_text;
 use crate::ui::scale::px;
@@ -98,7 +98,9 @@ impl BenCodeApp {
         let fg = cx.theme().colors.fg;
         let running = cleanup.run.is_some();
         let survey = self.worktree_cleanup_survey(cx);
-        let (remove, prune) = self.worktree_cleanup_picks(cx);
+        let remove = survey
+            .as_ref()
+            .map_or_else(Vec::new, |survey| picks(survey, &cleanup.unchecked));
 
         let age = Select::new(
             "worktree-cleanup-age",
@@ -218,7 +220,6 @@ impl BenCodeApp {
                 format!("Removing {} of {}…", run.done + 1, run.total)
             }
             Some(_) => "Cleaning up…".to_string(),
-            None if remove.is_empty() && prune => "Prune missing worktrees".to_string(),
             None => match remove.len() {
                 1 => "Remove 1 worktree".to_string(),
                 n => format!("Remove {n} worktrees"),
@@ -226,7 +227,7 @@ impl BenCodeApp {
         };
         let can_run = !running
             && !page.refreshing_after_failure
-            && (!remove.is_empty() || prune);
+            && !remove.is_empty();
         let close = app_callback(cx, |this, cx| this.close_worktree_cleanup(cx));
         let confirm = app_callback(cx, |this, cx| this.confirm_worktree_cleanup(cx));
         let dialog = Dialog::new("worktree-cleanup", "Clean up worktrees", close)

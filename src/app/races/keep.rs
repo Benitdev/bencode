@@ -352,6 +352,7 @@ impl BenCodeApp {
                                         project,
                                         kept: ids,
                                         journal,
+                                        only_clean: false,
                                         cleanup_label:
                                             "race worktree journal cleanup (retries on restart)",
                                         warn_prefix: "race cleanup: remove",

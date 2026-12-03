@@ -383,7 +383,7 @@ fn cases(thread: Option<String>) -> Vec<Case> {
         case(
             "app notified, long thread, terminal under it",
             Box::new(|app, cx| {
-                while app.close_active_pane_tab(cx) {}
+                app.drop_all_pane_tabs(cx);
                 app.set_terminal_open(true, cx);
             }),
             notify_app,
@@ -419,7 +419,7 @@ fn cases(thread: Option<String>) -> Vec<Case> {
         case(
             "agents at work: clock step (mark layer)",
             Box::new(|app, cx| {
-                while app.close_active_pane_tab(cx) {}
+                app.drop_all_pane_tabs(cx);
                 app.set_terminal_open(false, cx);
                 stage_runs(app, cx);
             }),
@@ -757,7 +757,7 @@ async fn run(this: WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Resul
     // The views back to a plain window: the long thread, nothing beside it.
     let other = this.update(cx, |app, cx| {
         app.set_terminal_open(false, cx);
-        while app.close_active_pane_tab(cx) {}
+        app.drop_all_pane_tabs(cx);
         let long = long.as_deref();
         app.sessions
             .iter()

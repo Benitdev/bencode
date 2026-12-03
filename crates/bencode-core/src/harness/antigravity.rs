@@ -33,6 +33,8 @@ const SUCCESS_STATUS: &str = "SUCCESS";
 /// `agy acp` came in 1.5.0; 1.5.1 stopped its turns hanging and its
 /// updates arriving after the prompt returned.
 const ACP_SINCE: [u64; 3] = [1, 5, 1];
+/// `agy usage --output-format json` came in 1.5.22.
+const USAGE_SINCE: [u64; 3] = [1, 5, 22];
 const SIGN_IN_HELP: &str = "Antigravity is not signed in. Run `agy` once in a terminal to sign in.";
 
 pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
@@ -210,37 +212,42 @@ fn prompt_error(err: String) -> String {
     }
 }
 
-/// The `agy` whose answer is kept: its path, when it was written and its
+/// The `agy` whose version is kept: its path, when it was written and its
 /// size, so an update asks again.
 type Stamp = (PathBuf, Option<SystemTime>, u64);
 
-static SPEAKS_ACP: Mutex<Option<(Stamp, bool)>> = Mutex::new(None);
+static VERSION: Mutex<Option<(Stamp, Option<Vec<u64>>)>> = Mutex::new(None);
 
-/// Whether `program` runs `agy acp` (1.5.1 or later). Asks its version
-/// once per binary: 60ms warm, seconds just after login or an update macOS
-/// scans first. Model discovery asks at launch; a turn asks off the UI
-/// thread (`harness::spawn_in_background`).
-pub fn speaks_acp(program: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(program) else {
-        return false;
-    };
+/// `program`'s version, asked once per binary: 60ms warm, seconds just
+/// after login or an update macOS scans first. Model discovery asks at
+/// launch; a turn and a usage read ask off the UI thread.
+fn version(program: &Path) -> Option<Vec<u64>> {
+    let meta = std::fs::metadata(program).ok()?;
     let stamp = (program.to_path_buf(), meta.modified().ok(), meta.len());
-    let mut cached = SPEAKS_ACP.lock().unwrap_or_else(|err| err.into_inner());
-    if let Some((seen, speaks)) = cached.as_ref()
+    let mut cached = VERSION.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some((seen, version)) = cached.as_ref()
         && *seen == stamp
     {
-        return *speaks;
+        return version.clone();
     }
     let version = cli_version(program);
-    let speaks = version
-        .as_deref()
-        .is_some_and(|version| version >= &ACP_SINCE[..]);
-    log::info!(
-        "Antigravity {version:?}: {}",
-        if speaks { "ACP" } else { "print mode" }
-    );
-    *cached = Some((stamp, speaks));
-    speaks
+    log::info!("Antigravity {version:?}");
+    // A failed check (an `agy` busy migrating just after login) asks again.
+    if version.is_some() {
+        *cached = Some((stamp, version.clone()));
+    }
+    version
+}
+
+/// Whether `program` runs `agy acp` (1.5.1 or later).
+pub fn speaks_acp(program: &Path) -> bool {
+    version(program).is_some_and(|version| version[..] >= ACP_SINCE[..])
+}
+
+/// Whether `program` has `agy usage` (1.5.22 or later). An older one would
+/// take `usage` for a prompt.
+pub fn reports_usage(program: &Path) -> bool {
+    version(program).is_some_and(|version| version[..] >= USAGE_SINCE[..])
 }
 
 // ---------------------------------------------------------------------------
