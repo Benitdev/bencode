@@ -433,24 +433,22 @@ impl BenCodeApp {
             .flex()
             .justify_center()
             .child(
-                div()
-                    .relative()
-                    .child(
-                        IconButton::new(
-                            SharedString::from(format!("jump-latest-{session_id}")),
-                            IconName::ChevronDown,
-                        )
-                        .size(ControlSize::Sm)
-                        .variant(ButtonVariant::Secondary)
-                        .tooltip("Jump to latest")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(view) = this.transcripts.get(&sid) {
-                                // Tail mode scrolls to the end and keeps following.
-                                view.list.set_follow_mode(FollowMode::Tail);
-                                cx.notify();
-                            }
-                        })),
-                    ),
+                div().relative().child(
+                    IconButton::new(
+                        SharedString::from(format!("jump-latest-{session_id}")),
+                        IconName::ChevronDown,
+                    )
+                    .size(ControlSize::Sm)
+                    .variant(ButtonVariant::Secondary)
+                    .tooltip("Jump to latest")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(view) = this.transcripts.get(&sid) {
+                            // Tail mode scrolls to the end and keeps following.
+                            view.list.set_follow_mode(FollowMode::Tail);
+                            cx.notify();
+                        }
+                    })),
+                ),
             )
     }
 

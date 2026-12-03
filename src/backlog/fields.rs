@@ -305,10 +305,7 @@ fn patch(
     if form.is_empty() {
         return Err("Nothing to change".into());
     }
-    let form: Vec<(&str, &str)> = form
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let data = call(config, Some("PATCH"), &format!("/issues/{key}"), &[], &form)?;
     let row: IssueRow =
         serde_json::from_value(data).map_err(|_| "Backlog sent an unreadable issue".to_string())?;
@@ -341,10 +338,7 @@ mod tests {
             Change::Categories(Vec::new()).form(),
             [pair("categoryId[]", "")]
         );
-        assert_eq!(
-            Change::Versions(vec![4]).form(),
-            [pair("versionId[]", "4")]
-        );
+        assert_eq!(Change::Versions(vec![4]).form(), [pair("versionId[]", "4")]);
         assert_eq!(
             Change::DueDate(Some("2026-10-21".into())).form(),
             [pair("dueDate", "2026-10-21")]

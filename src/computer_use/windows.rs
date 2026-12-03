@@ -67,10 +67,9 @@ pub fn frontmost(skip_self: bool) -> Result<Window> {
     let self_pid = std::process::id() as i32;
     let windows = read(false)?;
     if skip_self {
-        windows
-            .into_iter()
-            .find(|w| w.pid != self_pid)
-            .context("No external on-screen window was found. Open an app or call computer_windows.")
+        windows.into_iter().find(|w| w.pid != self_pid).context(
+            "No external on-screen window was found. Open an app or call computer_windows.",
+        )
     } else {
         let front = windows
             .into_iter()
@@ -217,7 +216,10 @@ fn sole_window_for_pid(pid: i32, id: u32) -> bool {
     })
 }
 
-fn resolve_window(matches: &[(bool, bool)], sole_app_window: impl FnOnce() -> bool) -> Option<usize> {
+fn resolve_window(
+    matches: &[(bool, bool)],
+    sole_app_window: impl FnOnce() -> bool,
+) -> Option<usize> {
     match_window(matches.iter().copied())
         .or_else(|| (matches.len() == 1 && sole_app_window()).then_some(0))
 }
@@ -546,9 +548,7 @@ mod tests {
         let viet = "ệ".repeat(150);
         assert!(viet.len() > 200);
         assert!(UiAction::parse(json!({"action": "outline", "query": viet})).is_ok());
-        assert!(
-            UiAction::parse(json!({"action": "outline", "query": "ệ".repeat(201)})).is_err()
-        );
+        assert!(UiAction::parse(json!({"action": "outline", "query": "ệ".repeat(201)})).is_err());
     }
 
     #[test]

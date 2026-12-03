@@ -342,53 +342,53 @@ pub(crate) fn hang(
         window,
         cx,
     )
-        .track_focus(&focus)
-        .when(!spaced, |root| {
-            root.capture_action(move |_: &Up, window, cx| {
-                cx.stop_propagation();
-                keys(&up_menu, &up_state, "up", &up_close, window, cx);
-            })
-            .capture_action(move |_: &Down, window, cx| {
-                cx.stop_propagation();
-                keys(&down_menu, &down_state, "down", &down_close, window, cx);
-            })
-            .capture_action(|_: &Enter, _, cx| cx.stop_propagation())
+    .track_focus(&focus)
+    .when(!spaced, |root| {
+        root.capture_action(move |_: &Up, window, cx| {
+            cx.stop_propagation();
+            keys(&up_menu, &up_state, "up", &up_close, window, cx);
         })
-        .on_key_down(move |event, window, cx| {
-            let stroke = &event.keystroke;
-            let key = stroke.key.as_str();
-            if matches!(key, "enter" | "space") {
-                if confirm(key) && !stroke.modifiers.modified() {
-                    cx.stop_propagation();
-                }
-                return;
-            }
-            if keys(&key_menu, &keyed, key, &key_close, window, cx) {
+        .capture_action(move |_: &Down, window, cx| {
+            cx.stop_propagation();
+            keys(&down_menu, &down_state, "down", &down_close, window, cx);
+        })
+        .capture_action(|_: &Enter, _, cx| cx.stop_propagation())
+    })
+    .on_key_down(move |event, window, cx| {
+        let stroke = &event.keystroke;
+        let key = stroke.key.as_str();
+        if matches!(key, "enter" | "space") {
+            if confirm(key) && !stroke.modifiers.modified() {
                 cx.stop_propagation();
             }
-        })
-        .on_key_up(move |event, window, cx| {
-            let stroke = &event.keystroke;
-            let key = stroke.key.as_str();
-            if confirm(key)
-                && !stroke.modifiers.modified()
-                && keys(&lift_menu, &lifted, key, &lift_close, window, cx)
-            {
-                cx.stop_propagation();
-            }
-        })
-        .on_mouse_down_out(move |event, window, cx| {
-            let open = out.read(cx);
-            let on_host = open.host.contains(&event.position);
-            if !on_host
-                && !open
-                    .levels
-                    .iter()
-                    .any(|level| level.panel.contains(&event.position))
-            {
-                out_close(window, cx);
-            }
-        });
+            return;
+        }
+        if keys(&key_menu, &keyed, key, &key_close, window, cx) {
+            cx.stop_propagation();
+        }
+    })
+    .on_key_up(move |event, window, cx| {
+        let stroke = &event.keystroke;
+        let key = stroke.key.as_str();
+        if confirm(key)
+            && !stroke.modifiers.modified()
+            && keys(&lift_menu, &lifted, key, &lift_close, window, cx)
+        {
+            cx.stop_propagation();
+        }
+    })
+    .on_mouse_down_out(move |event, window, cx| {
+        let open = out.read(cx);
+        let on_host = open.host.contains(&event.position);
+        if !on_host
+            && !open
+                .levels
+                .iter()
+                .any(|level| level.panel.contains(&event.position))
+        {
+            out_close(window, cx);
+        }
+    });
     let placed = match spot {
         Spot::Under => float(
             (id.clone(), "panel"),
@@ -444,13 +444,13 @@ pub(crate) fn hang(
                             cx,
                         )
                         .mt_neg_1()
-                            .with_animation(
-                                (id.clone(), format!("sub-{level}")),
-                                enter.clone(),
-                                move |panel, t| {
-                                    panel.opacity(t).left(motion::NUDGE * (t - 1.0) * slide)
-                                },
-                            ),
+                        .with_animation(
+                            (id.clone(), format!("sub-{level}")),
+                            enter.clone(),
+                            move |panel, t| {
+                                panel.opacity(t).left(motion::NUDGE * (t - 1.0) * slide)
+                            },
+                        ),
                     ),
             )
             .with_priority(2)

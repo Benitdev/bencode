@@ -63,13 +63,21 @@ impl AppDb {
     /// MonoCode `session_ids`: threads still working in the worktree at
     /// `path`, archived ones included.
     pub fn session_ids_in_worktree(&self, path: &str) -> Result<Vec<String>> {
-        Ok(self.sessions_in_worktree(path)?.into_iter().map(|(id, _)| id).collect())
+        Ok(self
+            .sessions_in_worktree(path)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
     }
 
     /// When a thread last worked in the worktree at `path` (ms), archived
     /// ones included; `None` when none has.
     pub fn worktree_last_activity(&self, path: &str) -> Result<Option<i64>> {
-        Ok(self.sessions_in_worktree(path)?.into_iter().map(|(_, at)| at).max())
+        Ok(self
+            .sessions_in_worktree(path)?
+            .into_iter()
+            .map(|(_, at)| at)
+            .max())
     }
 
     /// The threads in the worktree at `path`, with their `updated_at`.
@@ -306,7 +314,10 @@ mod tests {
         let mut other = row("other", "/p", None);
         other.updated_at = 99;
         let db = db_with(&[linked, nested, other]);
-        assert_eq!(db.worktree_last_activity("/p-worktrees/a").unwrap(), Some(30));
+        assert_eq!(
+            db.worktree_last_activity("/p-worktrees/a").unwrap(),
+            Some(30)
+        );
         assert_eq!(db.worktree_last_activity("/p-worktrees/b").unwrap(), None);
     }
 

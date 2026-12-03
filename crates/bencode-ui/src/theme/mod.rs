@@ -24,11 +24,11 @@ use web_time::Instant;
 use crate::motion;
 pub use palette::{HUE_NAMES, Mix, Palette, Syntax};
 pub use platform::Platform;
+pub(crate) use tokens::px_to_rems;
 pub use tokens::{
     AvatarSize, ControlSize, Density, Elevation, Fill, IconSize, Ink, InteractiveSurface, Radius,
     TextSize, Tone,
 };
-pub(crate) use tokens::px_to_rems;
 
 const FRAME: Duration = Duration::from_millis(8);
 

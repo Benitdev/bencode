@@ -103,7 +103,9 @@ impl Spring {
         if self.pulse_peak <= 0.0 {
             return 0.0;
         }
-        let t = now.saturating_duration_since(self.pulse_start).as_secs_f32()
+        let t = now
+            .saturating_duration_since(self.pulse_start)
+            .as_secs_f32()
             / PULSE_DURATION.as_secs_f32();
         if t >= 1.0 {
             0.0
@@ -202,7 +204,10 @@ pub(super) fn rail(
             // Soft kinetic bloom trailing immediately behind the thumb.
             let wake_w = (h * (1.35 + energy * 1.15)).min(fill_w);
             let wake_left = (b.left() + fill_w - wake_w).max(b.left());
-            let wake = Bounds::new(point(wake_left, b.top()), size(b.left() + fill_w - wake_left, h));
+            let wake = Bounds::new(
+                point(wake_left, b.top()),
+                size(b.left() + fill_w - wake_left, h),
+            );
             window.paint_quad(
                 fill(
                     wake,
@@ -217,7 +222,10 @@ pub(super) fn rail(
             let sheen_w = sheen_right - sheen_left;
             if sheen_w > h * 0.35 {
                 let sheen_h = (h * 0.09).max(gpui::px(1.2));
-                let sheen = Bounds::new(point(sheen_left, b.top() + h * 0.13), size(sheen_w, sheen_h));
+                let sheen = Bounds::new(
+                    point(sheen_left, b.top() + h * 0.13),
+                    size(sheen_w, sheen_h),
+                );
                 window.paint_quad(
                     fill(
                         sheen,
@@ -284,7 +292,14 @@ pub(super) fn rail(
                     let sx = b.left() + radius + travel * stop_f;
                     let alpha = if stop_f < at { 0.68 } else { 0.78 } * clearance;
                     let size = h * (0.105 + 0.015 * clearance);
-                    bead(sx, b.top() + radius, size, size, light.opacity(alpha), window);
+                    bead(
+                        sx,
+                        b.top() + radius,
+                        size,
+                        size,
+                        light.opacity(alpha),
+                        window,
+                    );
                 }
             }
 
@@ -330,7 +345,10 @@ mod tests {
             spring.advance(now);
             peak = peak.max(spring.pos);
         }
-        assert!(peak > 1.005 && peak < 1.04, "unexpected overshoot peak {peak}");
+        assert!(
+            peak > 1.005 && peak < 1.04,
+            "unexpected overshoot peak {peak}"
+        );
         assert!((spring.pos - 1.0).abs() < 1e-4);
         assert!(spring.vel.abs() < 1e-4);
         assert!(!spring.is_moving(now));
@@ -344,7 +362,10 @@ mod tests {
         let mid = start + Duration::from_millis(48);
         spring.advance(mid);
         let vel_before = spring.vel;
-        assert!(vel_before > 1.0, "expected forward momentum, got {vel_before}");
+        assert!(
+            vel_before > 1.0,
+            "expected forward momentum, got {vel_before}"
+        );
 
         spring.retarget(0.8, mid);
         assert!(

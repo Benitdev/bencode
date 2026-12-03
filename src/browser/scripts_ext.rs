@@ -411,7 +411,9 @@ pub fn inspect_element(
         "pointerEvents",
     ];
     let props_json = match styles {
-        Some(list) if !list.is_empty() => serde_json::to_string(list).unwrap_or_else(|_| "[]".into()),
+        Some(list) if !list.is_empty() => {
+            serde_json::to_string(list).unwrap_or_else(|_| "[]".into())
+        }
         _ => serde_json::to_string(default_styles).unwrap_or_else(|_| "[]".into()),
     };
     format!(
@@ -639,19 +641,40 @@ mod tests {
                 "click",
                 scripts::click(Some(1), None, true, false, &["Shift".into()]),
             ),
-            ("type_text", scripts::type_text(None, Some("input"), "hi", true, true)),
-            ("press_key", scripts::press_key("Control+Enter", Some(2), None)),
+            (
+                "type_text",
+                scripts::type_text(None, Some("input"), "hi", true, true),
+            ),
+            (
+                "press_key",
+                scripts::press_key("Control+Enter", Some(2), None),
+            ),
             ("evaluate_inline", scripts::evaluate("1 + 2", 1, true)),
-            ("evaluate_eval", scripts::evaluate("const x = 1; x", 2, false)),
+            (
+                "evaluate_eval",
+                scripts::evaluate("const x = 1; x", 2, false),
+            ),
             ("eval_result", scripts::eval_result(1)),
-            ("console", scripts::console(false, Some("errors"), Some("api"), Some(50))),
+            (
+                "console",
+                scripts::console(false, Some("errors"), Some("api"), Some(50)),
+            ),
             ("hover", hover(Some(3), None)),
-            ("select_option", select_option(Some(4), None, &["en".into()])),
+            (
+                "select_option",
+                select_option(Some(4), None, &["en".into()]),
+            ),
             (
                 "fill_form",
-                fill_form(&json!([{ "ref": 1, "value": "a" }, { "selector": "#ok", "checked": true }]), true),
+                fill_form(
+                    &json!([{ "ref": 1, "value": "a" }, { "selector": "#ok", "checked": true }]),
+                    true,
+                ),
             ),
-            ("scroll", scroll(None, None, Some("down"), Some(300.0), false)),
+            (
+                "scroll",
+                scroll(None, None, Some("down"), Some(300.0), false),
+            ),
             ("drag", drag(Some(1), None, Some(2), None)),
             ("element_rect", element_rect(Some(1), None)),
             (
@@ -663,17 +686,21 @@ mod tests {
                     inspect_element(Some(1), None, None),
                     storage("local", "list", None, None, Some("app_"), false),
                     dialog("accept", Some("ok")),
-                    wait_check(Some("Done"), Some("Loading"), Some("main"), None, Some("/home"), true),
+                    wait_check(
+                        Some("Done"),
+                        Some("Loading"),
+                        Some("main"),
+                        None,
+                        Some("/home"),
+                        true
+                    ),
                 ),
             ),
         ];
 
         for (name, js) in samples {
             // `new Function(src)` syntax-checks the script in WebKit's own JS engine without running DOM code.
-            let check = format!(
-                "new Function({});",
-                serde_json::to_string(&js).unwrap()
-            );
+            let check = format!("new Function({});", serde_json::to_string(&js).unwrap());
             let output = std::process::Command::new(jsc)
                 .args(["-e", &check])
                 .output()

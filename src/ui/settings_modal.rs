@@ -135,9 +135,7 @@ impl SettingsTab {
             Self::Bots => "The resident agent beside your tabs, and which projects have one.",
             Self::Archive => "Projects you have archived from the navigator.",
             Self::Worktrees => "Manage additional worktrees for each project.",
-            Self::Integrations => {
-                "Connected services and local desktop access for agents."
-            }
+            Self::Integrations => "Connected services and local desktop access for agents.",
         }
     }
 
@@ -257,43 +255,42 @@ impl BenCodeApp {
                     .pb_10()
                     .child(self.render_settings_page(cx)),
             );
-        let card = div()
-            .id("settings-dialog")
-            .relative()
-            .flex()
-            .w(px(DIALOG_WIDTH))
-            .max_w(relative(0.94))
-            .h(px(DIALOG_HEIGHT))
-            .max_h(relative(0.88))
-            .overflow_hidden()
-            .rounded(px(16.0))
-            .border_1()
-            .border_color(fg.fill(Fill::Line))
-            .shadow_2xl()
-            .text_color(fg)
-            .child(crate::ui::frost::dialog_frost(15.0, colors.bg, cx))
-            .child(self.render_settings_nav(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(self.render_settings_header(cx))
-                    .child(
-                        div().flex_1().min_h_0().child(
+        let card =
+            div()
+                .id("settings-dialog")
+                .relative()
+                .flex()
+                .w(px(DIALOG_WIDTH))
+                .max_w(relative(0.94))
+                .h(px(DIALOG_HEIGHT))
+                .max_h(relative(0.88))
+                .overflow_hidden()
+                .rounded(px(16.0))
+                .border_1()
+                .border_color(fg.fill(Fill::Line))
+                .shadow_2xl()
+                .text_color(fg)
+                .child(crate::ui::frost::dialog_frost(15.0, colors.bg, cx))
+                .child(self.render_settings_nav(cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(self.render_settings_header(cx))
+                        .child(div().flex_1().min_h_0().child(
                             crate::ui::scrollbar::Scrolled::new("settings-page-scrollbar", page),
-                        ),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(6.0))
-                    .right(px(8.0))
-                    .child(close_button),
-            );
+                        )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(6.0))
+                        .right(px(8.0))
+                        .child(close_button),
+                );
         Some(
             Backdrop::new("settings-scrim")
                 .on_dismiss(close)
@@ -1043,7 +1040,10 @@ mod tests {
             .flat_map(|(_, tabs)| tabs.iter().copied())
             .collect();
         for (tab, ..) in SECTIONS {
-            assert!(grouped.contains(&tab), "{tab:?} missing from SETTINGS_GROUPS");
+            assert!(
+                grouped.contains(&tab),
+                "{tab:?} missing from SETTINGS_GROUPS"
+            );
         }
         assert_eq!(grouped.len(), SECTIONS.len());
     }

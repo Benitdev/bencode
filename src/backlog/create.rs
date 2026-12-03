@@ -73,10 +73,7 @@ pub fn issue_types(project_id: &str) -> Result<Vec<Named>, String> {
 pub fn create(issue: &NewIssue) -> Result<(WorkItem, IssueFields), String> {
     let config = require_config()?;
     let form = issue.form()?;
-    let form: Vec<(&str, &str)> = form
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
+    let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let data = call(&config, None, "/issues", &[], &form)?;
     let row: IssueRow =
         serde_json::from_value(data).map_err(|_| "Backlog sent an unreadable issue".to_string())?;

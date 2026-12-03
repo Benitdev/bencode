@@ -254,8 +254,7 @@ impl BenCodeApp {
     pub fn render_session_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let fg = cx.theme().colors.fg;
         if matches!(self.current_cwd.trim(), "" | "~") {
-            return quiet_line("No project folder", fg.ink(Ink::Secondary))
-                .into_any_element();
+            return quiet_line("No project folder", fg.ink(Ink::Secondary)).into_any_element();
         }
         let states = self.session_live_states();
         let listed = self.listed_sessions();

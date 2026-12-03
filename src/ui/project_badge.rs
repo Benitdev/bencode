@@ -536,7 +536,10 @@ mod tests {
             BadgeMark::from_pick(Some("flame.big.antenna")),
             BadgeMark::Monogram
         );
-        assert_eq!(BadgeMark::from_pick(Some("badge:unknown")), BadgeMark::Monogram);
+        assert_eq!(
+            BadgeMark::from_pick(Some("badge:unknown")),
+            BadgeMark::Monogram
+        );
         assert_eq!(BadgeMark::from_pick(None), BadgeMark::Monogram);
     }
 

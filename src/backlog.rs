@@ -287,10 +287,7 @@ fn call_owned(
     query: &[(String, String)],
     form: &[(String, String)],
 ) -> Result<Value, String> {
-    let form_refs: Vec<(&str, &str)> = form
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
+    let form_refs: Vec<(&str, &str)> = form.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     call_raw(config, method, path, query, &form_refs)
 }
 
@@ -932,10 +929,7 @@ pub(super) fn thread_with_options(
     let config = require_config()?;
     let key = require_issue_key(key)?;
     let count = count.clamp(1, PAGE);
-    let mut query = vec![
-        ("count", count.to_string()),
-        ("order", order.to_string()),
-    ];
+    let mut query = vec![("count", count.to_string()), ("order", order.to_string())];
     if let Some(min) = min_id {
         query.push(("minId", min.to_string()));
     }

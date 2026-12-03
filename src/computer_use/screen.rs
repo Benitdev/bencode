@@ -85,9 +85,7 @@ impl Frame {
             }
             FrameTarget::Window(id) => {
                 let window = super::windows::find(id).map_err(|_| {
-                    anyhow::anyhow!(
-                        "The window is no longer available. Take a new screenshot."
-                    )
+                    anyhow::anyhow!("The window is no longer available. Take a new screenshot.")
                 })?;
                 if !window.on_screen || !super::windows::close_bounds(window.bounds, self.bounds) {
                     bail!(

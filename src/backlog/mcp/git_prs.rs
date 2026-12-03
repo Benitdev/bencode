@@ -298,7 +298,10 @@ pub(super) fn get_pull_request(args: &Value) -> Result<String, String> {
             if body.trim().is_empty() {
                 continue;
             }
-            out.push_str(&format!("\n\n### {who} · {when} · #{cid}\n\n{}", body.trim()));
+            out.push_str(&format!(
+                "\n\n### {who} · {when} · #{cid}\n\n{}",
+                body.trim()
+            ));
         }
     }
 
@@ -325,7 +328,10 @@ pub(super) fn create_pull_request(args: &Value) -> Result<String, String> {
         ("branch".to_string(), branch),
     ];
     if let Some(issue) = args.get("issue").filter(|v| !v.is_null()) {
-        form.push(("issueId".into(), resolve_issue_id(&config, issue)?.to_string()));
+        form.push((
+            "issueId".into(),
+            resolve_issue_id(&config, issue)?.to_string(),
+        ));
     }
     let needs_users = args.get("assignee").is_some() || args.get("notifiedUsers").is_some();
     if needs_users {
@@ -467,6 +473,9 @@ mod tests {
             "project": "PROJ", "repo": "app", "number": 3, "status": "merged"
         }))
         .unwrap_err();
-        assert!(err.contains("cannot change a pull request's status"), "{err}");
+        assert!(
+            err.contains("cannot change a pull request's status"),
+            "{err}"
+        );
     }
 }

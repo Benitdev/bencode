@@ -54,9 +54,7 @@ impl Render for DraggedRailProject {
             DraggedMark::Project(badge) => {
                 crate::ui::project_badge::project_badge_still(badge, 16.0, self.color, cx)
             }
-            DraggedMark::Bot(figure) => {
-                crate::ui::figure::figure_still(figure, 12.0, self.color)
-            }
+            DraggedMark::Bot(figure) => crate::ui::figure::figure_still(figure, 12.0, self.color),
         };
         div()
             .flex()

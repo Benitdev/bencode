@@ -82,21 +82,60 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
 
     let mut search_props = serde_json::Map::new();
     for (k, v) in [
-        ("project", json!({ "type": "string", "description": "A project key or id; every active project when left out." })),
-        ("keyword", json!({ "type": "string", "description": "Words in the subject, description or comments." })),
+        (
+            "project",
+            json!({ "type": "string", "description": "A project key or id; every active project when left out." }),
+        ),
+        (
+            "keyword",
+            json!({ "type": "string", "description": "Words in the subject, description or comments." }),
+        ),
         ("assignedToMe", json!({ "type": "boolean" })),
-        ("assignee", json!({ "type": ["string", "integer", "array"], "description": "\"me\", member name/id, or array of them." })),
-        ("createdBy", json!({ "type": ["string", "integer", "array"], "description": "Creator: \"me\", member name/id, or array of them." })),
+        (
+            "assignee",
+            json!({ "type": ["string", "integer", "array"], "description": "\"me\", member name/id, or array of them." }),
+        ),
+        (
+            "createdBy",
+            json!({ "type": ["string", "integer", "array"], "description": "Creator: \"me\", member name/id, or array of them." }),
+        ),
         ("includeClosed", json!({ "type": "boolean" })),
-        ("statuses", json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by status names or ids (overrides default open-only filter)." })),
-        ("issueTypes", json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by issue type names or ids (requires project for names)." })),
-        ("categories", json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by category names or ids (requires project for names)." })),
-        ("milestones", json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by milestone names or ids (requires project for names)." })),
-        ("versions", json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by version names or ids (requires project for names)." })),
-        ("priorities", json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by priority names or ids." })),
-        ("resolutions", json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by resolution names or ids." })),
-        ("parentIssue", json!({ "type": ["string", "integer"], "description": "Find child issues of this parent issue key, URL or numeric id." })),
-        ("parentChild", json!({ "type": "string", "enum": ["all", "not_child", "child", "standalone", "parent"], "description": "Filter by parent/child hierarchy." })),
+        (
+            "statuses",
+            json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by status names or ids (overrides default open-only filter)." }),
+        ),
+        (
+            "issueTypes",
+            json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by issue type names or ids (requires project for names)." }),
+        ),
+        (
+            "categories",
+            json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by category names or ids (requires project for names)." }),
+        ),
+        (
+            "milestones",
+            json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by milestone names or ids (requires project for names)." }),
+        ),
+        (
+            "versions",
+            json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by version names or ids (requires project for names)." }),
+        ),
+        (
+            "priorities",
+            json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by priority names or ids." }),
+        ),
+        (
+            "resolutions",
+            json!({ "type": "array", "items": { "type": ["string", "integer"] }, "description": "Filter by resolution names or ids." }),
+        ),
+        (
+            "parentIssue",
+            json!({ "type": ["string", "integer"], "description": "Find child issues of this parent issue key, URL or numeric id." }),
+        ),
+        (
+            "parentChild",
+            json!({ "type": "string", "enum": ["all", "not_child", "child", "standalone", "parent"], "description": "Filter by parent/child hierarchy." }),
+        ),
         ("dueDateSince", filter_day("Due date on or after")),
         ("dueDateUntil", filter_day("Due date on or before")),
         ("startDateSince", filter_day("Start date on or after")),
@@ -105,30 +144,48 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
         ("createdUntil", filter_day("Created on or before")),
         ("updatedSince", filter_day("Updated on or after")),
         ("updatedUntil", filter_day("Updated on or before")),
-        ("sort", json!({ "type": "string", "enum": ["updated", "created", "dueDate", "startDate", "priority", "status", "assignee", "issueType", "summary", "estimatedHours", "actualHours", "category", "milestone", "version"] })),
-        ("order", json!({ "type": "string", "enum": ["asc", "desc"] })),
-        ("offset", json!({ "type": "integer", "description": "Pagination offset (default 0)." })),
-        ("limit", json!({ "type": "integer", "description": "At most this many (default 20, at most 100)." })),
-        ("countOnly", json!({ "type": "boolean", "description": "Return only the total count of matching issues." })),
-        ("customFields", json!({
-            "type": "array",
-            "description": "Custom field filters: { id, type: 'text'|'numeric'|'date'|'list', value?, min?, max? }.",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": { "type": "integer" },
-                    "type": { "type": "string", "enum": ["text", "numeric", "date", "list"] },
-                    "value": {
-                        "type": ["string", "number", "array"],
-                        "items": { "type": ["string", "integer"] },
-                        "description": "text: the words; list: an item id or ids.",
+        (
+            "sort",
+            json!({ "type": "string", "enum": ["updated", "created", "dueDate", "startDate", "priority", "status", "assignee", "issueType", "summary", "estimatedHours", "actualHours", "category", "milestone", "version"] }),
+        ),
+        (
+            "order",
+            json!({ "type": "string", "enum": ["asc", "desc"] }),
+        ),
+        (
+            "offset",
+            json!({ "type": "integer", "description": "Pagination offset (default 0)." }),
+        ),
+        (
+            "limit",
+            json!({ "type": "integer", "description": "At most this many (default 20, at most 100)." }),
+        ),
+        (
+            "countOnly",
+            json!({ "type": "boolean", "description": "Return only the total count of matching issues." }),
+        ),
+        (
+            "customFields",
+            json!({
+                "type": "array",
+                "description": "Custom field filters: { id, type: 'text'|'numeric'|'date'|'list', value?, min?, max? }.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": { "type": "integer" },
+                        "type": { "type": "string", "enum": ["text", "numeric", "date", "list"] },
+                        "value": {
+                            "type": ["string", "number", "array"],
+                            "items": { "type": ["string", "integer"] },
+                            "description": "text: the words; list: an item id or ids.",
+                        },
+                        "min": { "type": ["string", "number"], "description": "numeric: a number; date: YYYY-MM-DD." },
+                        "max": { "type": ["string", "number"], "description": "numeric: a number; date: YYYY-MM-DD." },
                     },
-                    "min": { "type": ["string", "number"], "description": "numeric: a number; date: YYYY-MM-DD." },
-                    "max": { "type": ["string", "number"], "description": "numeric: a number; date: YYYY-MM-DD." },
+                    "required": ["id", "type"],
                 },
-                "required": ["id", "type"],
-            },
-        })),
+            }),
+        ),
     ] {
         search_props.insert(k.to_string(), v);
     }

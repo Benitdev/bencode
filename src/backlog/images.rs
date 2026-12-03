@@ -252,7 +252,9 @@ pub(super) fn download_attachment(
         let status = http::download(&url, &[], &path, DOWNLOAD_TIMEOUT)
             .map_err(|err| format!("Could not fetch attachment from Backlog: {err}"))?;
         if !(200..300).contains(&status) {
-            return Err(format!("Backlog answered HTTP {status} for attachment #{attachment_id}"));
+            return Err(format!(
+                "Backlog answered HTTP {status} for attachment #{attachment_id}"
+            ));
         }
     }
     let meta = std::fs::metadata(&path).map_err(|err| err.to_string())?;
@@ -338,9 +340,15 @@ mod tests {
             sniff_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
             Some("image/png")
         );
-        assert_eq!(sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(
+            sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]),
+            Some("image/jpeg")
+        );
         assert_eq!(sniff_image_mime(b"GIF89a..."), Some("image/gif"));
-        assert_eq!(sniff_image_mime(b"RIFF\x00\x00\x00\x00WEBP"), Some("image/webp"));
+        assert_eq!(
+            sniff_image_mime(b"RIFF\x00\x00\x00\x00WEBP"),
+            Some("image/webp")
+        );
         assert_eq!(sniff_image_mime(b"%PDF-1.7"), None);
     }
 }

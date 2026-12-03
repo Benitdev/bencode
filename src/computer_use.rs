@@ -530,7 +530,10 @@ impl Desktop {
             }
             Action::Wait(duration) => {
                 sleep_checked(duration, grant)?;
-                Ok(ToolReply::text(format!("Waited {}ms.", duration.as_millis())))
+                Ok(ToolReply::text(format!(
+                    "Waited {}ms.",
+                    duration.as_millis()
+                )))
             }
             Action::Batch(steps) => self.execute_batch(turn, grant, steps),
             other => {
@@ -553,9 +556,7 @@ impl Desktop {
                         format,
                         ..
                     } => frames.capture(turn, display, max_size, format)?,
-                    Action::Windows(request) => {
-                        windows::list(request.include_hidden, request.pid)?
-                    }
+                    Action::Windows(request) => windows::list(request.include_hidden, request.pid)?,
                     Action::Window(request) => request.perform(grant)?,
                     Action::Ui(request) => request.perform(grant)?,
                     Action::Mouse(mouse) => {
@@ -580,12 +581,7 @@ impl Desktop {
         }
     }
 
-    fn execute_batch(
-        &self,
-        turn: u64,
-        grant: &Grant,
-        steps: Vec<BatchStep>,
-    ) -> Result<ToolReply> {
+    fn execute_batch(&self, turn: u64, grant: &Grant, steps: Vec<BatchStep>) -> Result<ToolReply> {
         let total = steps.len();
         let mut results = Vec::with_capacity(total);
         let mut last_image: Option<(String, Option<String>)> = None;
@@ -595,8 +591,9 @@ impl Desktop {
                 Err(err) => {
                     // Never leave a modifier or mouse button stuck down when a batch aborts mid-sequence.
                     grant.release_input();
-                    return Err(err)
-                        .with_context(|| format!("Step {}/{total} ({}) failed", idx + 1, step.tool));
+                    return Err(err).with_context(|| {
+                        format!("Step {}/{total} ({}) failed", idx + 1, step.tool)
+                    });
                 }
             };
             if let Some(image) = reply.image {

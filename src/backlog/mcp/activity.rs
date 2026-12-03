@@ -73,10 +73,7 @@ pub(super) fn format_notification(n: &Value) -> String {
     let id = n.get("id").and_then(Value::as_i64).unwrap_or(0);
     let unread = n.get("resourceAlreadyRead").and_then(Value::as_bool) != Some(true);
     let mark = if unread { "●" } else { "○" };
-    let sender = n
-        .get("sender")
-        .map(|u| text(u, "name"))
-        .unwrap_or_default();
+    let sender = n.get("sender").map(|u| text(u, "name")).unwrap_or_default();
     let reason = notification_reason(n.get("reason").and_then(Value::as_i64).unwrap_or(0));
     let when = short_day(&text(n, "created"));
 
@@ -223,7 +220,11 @@ pub(super) fn list_watchings(args: &Value) -> Result<String, String> {
     if rows.is_empty() {
         return Ok(format!("No watched items (total: {total})."));
     }
-    let mut out = format!("# Watched issues ({} shown / {} total)\n", rows.len(), total);
+    let mut out = format!(
+        "# Watched issues ({} shown / {} total)\n",
+        rows.len(),
+        total
+    );
     for w in rows {
         let wid = w.get("id").and_then(Value::as_i64).unwrap_or(0);
         let unread = w.get("resourceAlreadyRead").and_then(Value::as_bool) != Some(true);
@@ -250,8 +251,8 @@ pub(super) fn list_watchings(args: &Value) -> Result<String, String> {
 }
 
 pub(super) fn manage_watching(args: &Value) -> Result<String, String> {
-    let action = string_arg(args, "action")
-        .ok_or("Specify action: add, update, delete or mark_read")?;
+    let action =
+        string_arg(args, "action").ok_or("Specify action: add, update, delete or mark_read")?;
     let config = require_config()?;
 
     match action.to_ascii_lowercase().as_str() {
@@ -302,7 +303,13 @@ pub(super) fn manage_watching(args: &Value) -> Result<String, String> {
         }
         "delete" => {
             let wid = i64_arg(args, "watchId").ok_or("Give the numeric watchId")?;
-            let _ = call(&config, Some("DELETE"), &format!("/watchings/{wid}"), &[], &[])?;
+            let _ = call(
+                &config,
+                Some("DELETE"),
+                &format!("/watchings/{wid}"),
+                &[],
+                &[],
+            )?;
             Ok(format!("Removed watch #{wid}."))
         }
         "mark_read" => {

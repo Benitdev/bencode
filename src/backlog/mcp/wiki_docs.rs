@@ -37,8 +37,12 @@ pub(super) fn list_wikis(args: &Value) -> Result<String, String> {
             )
         });
         (
-            pages.join().unwrap_or_else(|_| Err("Wiki list failed".into())),
-            count.join().unwrap_or_else(|_| Err("Wiki count failed".into())),
+            pages
+                .join()
+                .unwrap_or_else(|_| Err("Wiki list failed".into())),
+            count
+                .join()
+                .unwrap_or_else(|_| Err("Wiki count failed".into())),
         )
     });
     let pages_data = pages_res?;
@@ -82,7 +86,8 @@ pub(super) fn list_wikis(args: &Value) -> Result<String, String> {
 }
 
 pub(super) fn get_wiki(args: &Value) -> Result<String, String> {
-    let wiki_id = i64_arg(args, "wikiId").ok_or("Give the numeric wikiId (from backlog_list_wikis)")?;
+    let wiki_id =
+        i64_arg(args, "wikiId").ok_or("Give the numeric wikiId (from backlog_list_wikis)")?;
     let config = require_config()?;
     let data = call(&config, None, &format!("/wikis/{wiki_id}"), &[], &[])?;
     let name = text(&data, "name");
@@ -214,7 +219,10 @@ pub(super) fn get_document_tree(args: &Value) -> Result<String, String> {
 pub(super) fn format_document_tree(data: &Value, include_trash: bool) -> String {
     let mut out = String::new();
     let render_branch = |out: &mut String, title: &str, tree: Option<&Value>| {
-        let Some(children) = tree.and_then(|t| t.get("children")).and_then(Value::as_array) else {
+        let Some(children) = tree
+            .and_then(|t| t.get("children"))
+            .and_then(Value::as_array)
+        else {
             return;
         };
         if !out.is_empty() {
@@ -244,7 +252,11 @@ fn write_tree_node(out: &mut String, node: &Value, depth: usize) {
     let indent = "  ".repeat(depth);
     let id = text(node, "id");
     let title = text(node, "name");
-    let title = if title.is_empty() { "(untitled)" } else { &title };
+    let title = if title.is_empty() {
+        "(untitled)"
+    } else {
+        &title
+    };
     let emoji = text(node, "emoji");
     if emoji.is_empty() {
         out.push_str(&format!("\n{indent}- {title} (`{id}`)"));
@@ -308,7 +320,11 @@ pub(super) fn list_documents(args: &Value) -> Result<String, String> {
     for doc in rows {
         let id = text(doc, "id");
         let title = text(doc, "title");
-        let title = if title.is_empty() { "(untitled)" } else { &title };
+        let title = if title.is_empty() {
+            "(untitled)"
+        } else {
+            &title
+        };
         let emoji = text(doc, "emoji");
         let prefix = if emoji.is_empty() {
             String::new()
@@ -341,7 +357,11 @@ pub(super) fn get_document(args: &Value) -> Result<String, String> {
 
     let data = call(&config, None, &format!("/documents/{doc_id}"), &[], &[])?;
     let title = text(&data, "title");
-    let title = if title.is_empty() { "(untitled)" } else { &title };
+    let title = if title.is_empty() {
+        "(untitled)"
+    } else {
+        &title
+    };
     let emoji = text(&data, "emoji");
     let heading = if emoji.is_empty() {
         format!("# {title}")
@@ -370,7 +390,9 @@ pub(super) fn get_document(args: &Value) -> Result<String, String> {
     if !tags.is_empty() {
         out.push_str(&format!("\nTags: {}", tags.join(", ")));
     }
-    out.push_str(&format!("\nCreated: {created} by {author} · Updated: {updated}"));
+    out.push_str(&format!(
+        "\nCreated: {created} by {author} · Updated: {updated}"
+    ));
     if let Some(atts) = data.get("attachments").and_then(Value::as_array)
         && !atts.is_empty()
     {
@@ -424,7 +446,10 @@ pub(super) fn get_document(args: &Value) -> Result<String, String> {
                     p
                 }
             };
-            out.push_str(&format!("\n\n### {c_author} · {c_when}\n\n{}", c_body.trim()));
+            out.push_str(&format!(
+                "\n\n### {c_author} · {c_when}\n\n{}",
+                c_body.trim()
+            ));
             if let Some(replies) = c.get("replies").and_then(Value::as_array) {
                 for r in replies {
                     let r_author = r
@@ -477,7 +502,11 @@ pub(super) fn create_document(args: &Value) -> Result<String, String> {
     let title = text(&data, "title");
     Ok(format!(
         "Created document `{id}` ({}) in {}.",
-        if title.is_empty() { "(untitled)" } else { &title },
+        if title.is_empty() {
+            "(untitled)"
+        } else {
+            &title
+        },
         project.key
     ))
 }

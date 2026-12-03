@@ -65,7 +65,11 @@ impl Container {
         };
         unsafe {
             let content: Id = msg_send![gpui_view, superview];
-            let host = if content.is_null() { gpui_view } else { content };
+            let host = if content.is_null() {
+                gpui_view
+            } else {
+                content
+            };
             let view: Id = msg_send![class!(NSView), alloc];
             let view: Id = msg_send![view, initWithFrame: frame];
             if view.is_null() {

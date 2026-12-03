@@ -720,13 +720,12 @@ impl BenCodeApp {
                                 "Save as note",
                                 cx,
                                 move |this, cx| {
-                                    if let Some(note_text) = this
-                                        .sessions
-                                        .iter()
-                                        .find(|s| s.id == note_session)
-                                        .map(|s| {
-                                            turns::turn_copy_text(&s.blocks, note_range.clone())
-                                        })
+                                    if let Some(note_text) =
+                                        this.sessions.iter().find(|s| s.id == note_session).map(
+                                            |s| {
+                                                turns::turn_copy_text(&s.blocks, note_range.clone())
+                                            },
+                                        )
                                     {
                                         this.save_turn_to_note(&note_text, cx);
                                     }

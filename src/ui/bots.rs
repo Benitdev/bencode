@@ -47,10 +47,12 @@ impl BenCodeApp {
         };
         // MonoCode `monoShownSessionView`: the session it started, as a
         // pane of its own over the Overview, whose card is its frame.
-        let shown = self
-            .bot_shown_session()
-            .map(str::to_string)
-            .map(|id| (id.clone(), self.render_session_pane(&id, PaneFrame::Embedded, cx)));
+        let shown = self.bot_shown_session().map(str::to_string).map(|id| {
+            (
+                id.clone(),
+                self.render_session_pane(&id, PaneFrame::Embedded, cx),
+            )
+        });
         let resizing = self.bots.overview.resizing.is_some();
         Some(
             div()

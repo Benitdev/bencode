@@ -13,8 +13,8 @@ use super::{
 };
 use crate::backlog::fields::{Change, IssueFields, Named as FieldChoice, parse_named};
 use crate::backlog::{
-    self, CLOSED_STATUS, Config, NewIssue, PAGE, call, call_owned, catalog, images,
-    issue_types, options, parse_issues, require_config, require_issue_key, text,
+    self, CLOSED_STATUS, Config, NewIssue, PAGE, call, call_owned, catalog, images, issue_types,
+    options, parse_issues, require_config, require_issue_key, text,
 };
 use crate::mcp::server::Reply;
 use crate::work_items::{Details, Thread, WorkItem};
@@ -129,12 +129,7 @@ pub(super) fn search_issues(args: &Value) -> Result<String, String> {
 
     // Project-scoped name resolution (issueTypes, categories, milestones, versions)
     if let Some(wanted) = args.get("issueTypes").filter(|v| !v.is_null()) {
-        let ids = resolve_scoped_ids(
-            wanted,
-            "issue type",
-            scoped_project.as_ref(),
-            issue_types,
-        )?;
+        let ids = resolve_scoped_ids(wanted, "issue type", scoped_project.as_ref(), issue_types)?;
         for id in ids {
             query.push(("issueTypeId[]".into(), id.to_string()));
         }
@@ -326,8 +321,7 @@ pub(super) fn append_custom_field_filters(
     filters: &[Value],
 ) -> Result<(), String> {
     for filter in filters {
-        let id = i64_arg(filter, "id")
-            .ok_or("Each customFields filter needs a numeric id")?;
+        let id = i64_arg(filter, "id").ok_or("Each customFields filter needs a numeric id")?;
         let kind = string_arg(filter, "type")
             .ok_or("Each customFields filter needs type: text, numeric, date or list")?;
         let base = format!("customField_{id}");
@@ -412,7 +406,12 @@ pub(super) fn get_issue(args: &Value) -> Result<String, String> {
         }
         _ => None,
     };
-    Ok(issue_text(&item, &details, thread.as_ref(), related.as_deref()))
+    Ok(issue_text(
+        &item,
+        &details,
+        thread.as_ref(),
+        related.as_deref(),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -420,8 +419,8 @@ pub(super) fn get_issue(args: &Value) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 pub(super) fn create_issue(args: &Value) -> Result<String, String> {
-    let project_key = string_arg(args, "project")
-        .ok_or("Name the project: its key (like PROJ) or numeric id")?;
+    let project_key =
+        string_arg(args, "project").ok_or("Name the project: its key (like PROJ) or numeric id")?;
     let summary = string_arg(args, "summary").ok_or("Give the issue a summary")?;
     if let Some(field) = ["status", "resolution"]
         .into_iter()
@@ -761,7 +760,10 @@ fn parse_custom_field_change(entry: &Value, defs: &[Value]) -> Result<Change, St
     } else {
         return Err("Each customFields entry needs an id or name".into());
     };
-    let id = match (i64_arg(entry, "id"), def.and_then(|d| d.get("id")?.as_i64())) {
+    let id = match (
+        i64_arg(entry, "id"),
+        def.and_then(|d| d.get("id")?.as_i64()),
+    ) {
         (_, Some(id)) => id,
         (Some(id), None) => id,
         (None, None) => {
@@ -785,10 +787,7 @@ fn parse_custom_field_change(entry: &Value, defs: &[Value]) -> Result<Change, St
     };
     let values = match entry.get("value") {
         None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .map(resolve_val)
-            .collect::<Result<Vec<_>, _>>()?,
+        Some(Value::Array(arr)) => arr.iter().map(resolve_val).collect::<Result<Vec<_>, _>>()?,
         Some(other) => vec![resolve_val(other)?],
     };
     let other_value = entry
@@ -837,9 +836,15 @@ pub(super) fn field_lines(item: &WorkItem, fields: &IssueFields) -> String {
     };
     let hours = |h: Option<f64>| h.map(|h| h.to_string());
     let mut rows: Vec<(String, Option<String>)> = vec![
-        ("ID".into(), (fields.issue_id > 0).then(|| fields.issue_id.to_string())),
+        (
+            "ID".into(),
+            (fields.issue_id > 0).then(|| fields.issue_id.to_string()),
+        ),
         ("Status".into(), Some(item.state.clone())),
-        ("Type".into(), item.issue_type.as_ref().map(|t| t.name.clone())),
+        (
+            "Type".into(),
+            item.issue_type.as_ref().map(|t| t.name.clone()),
+        ),
         ("Assignee".into(), named(&fields.assignee)),
         ("Priority".into(), named(&fields.priority)),
         ("Categories".into(), join_named(&fields.categories)),

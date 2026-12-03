@@ -796,7 +796,11 @@ pub fn compose_visor(figure: Figure, frame: Frame) -> Vec<VisorOp> {
         Mood::Done => {
             // Joyful glowing `^ ^` visor arcs.
             for cx in [lx, rx] {
-                let pts = vec![(cx - 0.06, ey + 0.025), (cx, ey - 0.04), (cx + 0.06, ey + 0.025)];
+                let pts = vec![
+                    (cx - 0.06, ey + 0.025),
+                    (cx, ey - 0.04),
+                    (cx + 0.06, ey + 0.025),
+                ];
                 ops.push(VisorOp::Stroke {
                     points: pts.clone(),
                     width: 0.085,
@@ -1084,12 +1088,7 @@ pub fn compose_visor(figure: Figure, frame: Frame) -> Vec<VisorOp> {
                 let x = 0.78;
                 let y = 0.02 + bob;
                 ops.push(VisorOp::Stroke {
-                    points: vec![
-                        (x, y),
-                        (x + 0.14, y),
-                        (x, y + 0.13),
-                        (x + 0.14, y + 0.13),
-                    ],
+                    points: vec![(x, y), (x + 0.14, y), (x, y + 0.13), (x + 0.14, y + 0.13)],
                     width: 0.042,
                     tone: Tone::Sleep,
                 });
@@ -1157,7 +1156,11 @@ pub fn tone_color(tone: Tone, body: Hsla) -> Hsla {
         Tone::Beacon(1) => hex(0xFF9E57),
         Tone::Beacon(2) => hex(0xFFB85C),
         Tone::Beacon(_) => hex(0xFFE08A),
-        Tone::Collar => tint((body.s * 1.05).min(1.0), (body.l + 0.18).clamp(0.60, 0.76), 1.0),
+        Tone::Collar => tint(
+            (body.s * 1.05).min(1.0),
+            (body.l + 0.18).clamp(0.60, 0.76),
+            1.0,
+        ),
         Tone::Alert => hex(0xFF7A1A),
         Tone::Spark => hex(0xFFD84D),
         Tone::Smoke => Hsla {
@@ -1262,14 +1265,16 @@ pub fn paint_visor(
 
         match op {
             VisorOp::RoundRect { x, y, w, h, r, .. } => {
-                let (rx, ry, rw, rh, rr) = (ox + x * span, oy + y * span, w * span, h * span, r * span);
+                let (rx, ry, rw, rh, rr) =
+                    (ox + x * span, oy + y * span, w * span, h * span, r * span);
                 let x0 = (rx - 1.5).floor().max(0.0) as usize;
                 let y0 = (ry - 1.5).floor().max(0.0) as usize;
                 let x1 = ((rx + rw + 1.5).ceil() as usize).min(side);
                 let y1 = ((ry + rh + 1.5).ceil() as usize).min(side);
                 for py in y0..y1 {
                     for px in x0..x1 {
-                        let d = sdf_round_rect(px as f32 + 0.5, py as f32 + 0.5, rx, ry, rw, rh, rr);
+                        let d =
+                            sdf_round_rect(px as f32 + 0.5, py as f32 + 0.5, rx, ry, rw, rh, rr);
                         let cov = (0.5 - d).clamp(0.0, 1.0);
                         if cov > 0.0 {
                             let at = (py * side + px) * 4;
@@ -1299,8 +1304,10 @@ pub fn paint_visor(
             }
             VisorOp::Stroke { points, width, .. } if points.len() >= 2 => {
                 let half_w = (width * span * 0.5).max(0.5);
-                let scaled: Vec<(f32, f32)> =
-                    points.iter().map(|&(x, y)| (ox + x * span, oy + y * span)).collect();
+                let scaled: Vec<(f32, f32)> = points
+                    .iter()
+                    .map(|&(x, y)| (ox + x * span, oy + y * span))
+                    .collect();
                 let (mut min_x, mut min_y, mut max_x, mut max_y) =
                     (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
                 for &(x, y) in &scaled {
@@ -1334,8 +1341,10 @@ pub fn paint_visor(
                 }
             }
             VisorOp::Polygon { points, .. } if points.len() >= 3 => {
-                let scaled: Vec<(f32, f32)> =
-                    points.iter().map(|&(x, y)| (ox + x * span, oy + y * span)).collect();
+                let scaled: Vec<(f32, f32)> = points
+                    .iter()
+                    .map(|&(x, y)| (ox + x * span, oy + y * span))
+                    .collect();
                 let (mut min_x, mut min_y, mut max_x, mut max_y) =
                     (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
                 for &(x, y) in &scaled {
@@ -1475,10 +1484,7 @@ mod tests {
             true,
         );
         assert!(lively.up && lively.talk && lively.look == 1);
-        assert_ne!(
-            compose_visor(figure, calm),
-            compose_visor(figure, lively)
-        );
+        assert_ne!(compose_visor(figure, calm), compose_visor(figure, lively));
     }
 
     #[test]

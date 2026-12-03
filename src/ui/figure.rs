@@ -149,11 +149,8 @@ fn paint_ops(ops: &[VisorOp], bounds: Bounds<Pixels>, color: Hsla, window: &mut 
             } => {
                 let c = figure::tone_color(*tone, color);
                 window.paint_quad(
-                    fill(
-                        Bounds::from_corners(pt(*x, *y), pt(*x + *w, *y + *h)),
-                        c,
-                    )
-                    .corner_radii(span * *r),
+                    fill(Bounds::from_corners(pt(*x, *y), pt(*x + *w, *y + *h)), c)
+                        .corner_radii(span * *r),
                 );
             }
             VisorOp::Circle { cx, cy, r, tone } => {

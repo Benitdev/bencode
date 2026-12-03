@@ -17,9 +17,9 @@ use super::browser::{
     ZOOM_DEFAULT, cropped_to_rect, load_failure, outline_text, scaled_png, script_reply,
 };
 use super::file_pane::PaneTab;
-use crate::mcp::bridge::{ToolCall, ToolReply, ToolRequest};
 use crate::browser::page::NO_RESULT;
 use crate::browser::{agent_may_open, normalize_url, scripts, scripts_ext};
+use crate::mcp::bridge::{ToolCall, ToolReply, ToolRequest};
 
 /// Max width an agent may request for `browser_screenshot`.
 const MAX_SCREENSHOT_WIDTH: u32 = 2560;
@@ -253,7 +253,9 @@ impl BenCodeApp {
                 cx.spawn(async move |_, cx| {
                     let result = eval(&this, id, js, cx).await;
                     if result.is_ok() {
-                        cx.background_executor().timer(Duration::from_millis(150)).await;
+                        cx.background_executor()
+                            .timer(Duration::from_millis(150))
+                            .await;
                     }
                     call.answer(script_reply(result, |value| {
                         let el = value
@@ -310,9 +312,7 @@ impl BenCodeApp {
                     values.push(single);
                 }
                 if values.is_empty() {
-                    return call.answer(ToolReply::error(
-                        "browser_select needs value or values.",
-                    ));
+                    return call.answer(ToolReply::error("browser_select needs value or values."));
                 }
                 let js = scripts_ext::select_option(reference, selector.as_deref(), &values);
                 cx.spawn(async move |_, cx| {
@@ -337,9 +337,8 @@ impl BenCodeApp {
             }
             "browser_fill_form" => {
                 let Some(fields) = args.get("fields").filter(|v| v.is_array()) else {
-                    return call.answer(ToolReply::error(
-                        "browser_fill_form needs a fields array.",
-                    ));
+                    return call
+                        .answer(ToolReply::error("browser_fill_form needs a fields array."));
                 };
                 let js = scripts_ext::fill_form(fields, flag("submit"));
                 cx.spawn(async move |_, cx| {
@@ -416,12 +415,8 @@ impl BenCodeApp {
                 let from_sel = text("fromSelector");
                 let to_ref = args.get("toRef").and_then(Value::as_u64);
                 let to_sel = text("toSelector");
-                let js = scripts_ext::drag(
-                    from_ref,
-                    from_sel.as_deref(),
-                    to_ref,
-                    to_sel.as_deref(),
-                );
+                let js =
+                    scripts_ext::drag(from_ref, from_sel.as_deref(), to_ref, to_sel.as_deref());
                 cx.spawn(async move |_, cx| {
                     let result = eval(&this, id, js, cx).await;
                     if result.is_ok() {
@@ -452,10 +447,8 @@ impl BenCodeApp {
             "browser_inspect" => {
                 let reference = args.get("ref").and_then(Value::as_u64);
                 let selector = text("selector");
-                let styles: Option<Vec<String>> = args
-                    .get("styles")
-                    .and_then(Value::as_array)
-                    .map(|arr| {
+                let styles: Option<Vec<String>> =
+                    args.get("styles").and_then(Value::as_array).map(|arr| {
                         arr.iter()
                             .filter_map(Value::as_str)
                             .map(str::to_string)
@@ -473,7 +466,10 @@ impl BenCodeApp {
                 let clear = flag("clear");
                 let level = text("level");
                 let search = text("search");
-                let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize);
+                let limit = args
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize);
                 let js = scripts::console(clear, level.as_deref(), search.as_deref(), limit);
                 cx.spawn(async move |_, cx| {
                     let result = eval(&this, id, js, cx).await;
@@ -584,11 +580,7 @@ impl BenCodeApp {
                         }
                     }
                 }
-                let zoom = self
-                    .browser
-                    .tabs
-                    .get(&id)
-                    .map_or(ZOOM_DEFAULT, |t| t.zoom);
+                let zoom = self.browser.tabs.get(&id).map_or(ZOOM_DEFAULT, |t| t.zoom);
                 let bounds = self
                     .browser_page(id)
                     .and_then(|p| p.bounds())
@@ -623,10 +615,7 @@ impl BenCodeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let action = args
-            .get("action")
-            .and_then(Value::as_str)
-            .unwrap_or("list");
+        let action = args.get("action").and_then(Value::as_str).unwrap_or("list");
         match action {
             "list" => {
                 if self.browser.tabs.is_empty() {

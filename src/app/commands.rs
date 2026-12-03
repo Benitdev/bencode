@@ -599,9 +599,7 @@ impl BenCodeApp {
         .on_action(
             cx.listener(|this, _: &CheckForUpdates, window, cx| this.check_for_updates(window, cx)),
         )
-        .on_action(cx.listener(|this, _: &CleanUpWorktrees, _, cx| {
-            this.open_worktree_cleanup(cx)
-        }))
+        .on_action(cx.listener(|this, _: &CleanUpWorktrees, _, cx| this.open_worktree_cleanup(cx)))
         .on_action(cx.listener(|this, _: &Search, _, cx| this.toggle_search(cx)))
         // A browser page with the keyboard is what these zoom, as in a
         // browser; otherwise the interface.

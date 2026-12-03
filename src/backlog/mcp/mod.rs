@@ -333,11 +333,7 @@ pub(super) fn pick(choices: &[FieldChoice], wanted: &Value, field: &str) -> Resu
 }
 
 /// Resolves a user choice: `"me"`, member name (any case), or user id.
-pub(super) fn pick_user(
-    users: &[FieldChoice],
-    me: i64,
-    wanted: &Value,
-) -> Result<i64, String> {
+pub(super) fn pick_user(users: &[FieldChoice], me: i64, wanted: &Value) -> Result<i64, String> {
     match wanted {
         Value::String(s) if s.trim().eq_ignore_ascii_case("me") => Ok(me),
         other => pick(users, other, "member"),
@@ -390,7 +386,10 @@ pub(super) fn pick_many_users(
     wanted: &Value,
 ) -> Result<Vec<i64>, String> {
     match wanted {
-        Value::Array(items) => items.iter().map(|item| pick_user(users, me, item)).collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| pick_user(users, me, item))
+            .collect(),
         Value::Null => Ok(Vec::new()),
         single => Ok(vec![pick_user(users, me, single)?]),
     }
@@ -466,7 +465,9 @@ pub(super) fn resolve_issue_id(config: &Config, wanted: &Value) -> Result<i64, S
                 .and_then(Value::as_i64)
                 .ok_or_else(|| format!("Backlog returned no id for issue {key}"))
         }
-        _ => Err(format!("Expected an issue key, URL or numeric id, got {wanted}")),
+        _ => Err(format!(
+            "Expected an issue key, URL or numeric id, got {wanted}"
+        )),
     }
 }
 
@@ -507,10 +508,7 @@ pub(super) fn project_custom_fields(
 }
 
 /// Project members (`GET /projects/:id/users`).
-pub(super) fn project_users(
-    config: &Config,
-    project_id: &str,
-) -> Result<Vec<FieldChoice>, String> {
+pub(super) fn project_users(config: &Config, project_id: &str) -> Result<Vec<FieldChoice>, String> {
     let data = call(
         config,
         None,
@@ -564,7 +562,11 @@ pub(super) fn format_bytes(bytes: u64) -> String {
 
 /// Slices `text` by Unicode scalar offset `start` and max length `limit`.
 /// Returns `(slice, total_chars, next_start)`.
-pub(super) fn slice_chars(text: &str, start: usize, limit: usize) -> (String, usize, Option<usize>) {
+pub(super) fn slice_chars(
+    text: &str,
+    start: usize,
+    limit: usize,
+) -> (String, usize, Option<usize>) {
     let total = text.chars().count();
     if start >= total {
         return (String::new(), total, None);
@@ -719,7 +721,11 @@ mod tests {
                 Change::StartDate(None),
             ]
         );
-        assert!(issues::build_changes(&json!({}), &ctx, None).unwrap().is_empty());
+        assert!(
+            issues::build_changes(&json!({}), &ctx, None)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -828,11 +834,15 @@ mod tests {
         let full = Backlog {
             enabled: EnabledToolsets::all(),
         };
-        let reply = server::handle(&full, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-            .unwrap();
+        let reply =
+            server::handle(&full, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
         let mut found = Vec::new();
         for tool in reply["result"]["tools"].as_array().unwrap() {
-            untyped(&tool["inputSchema"], tool["name"].as_str().unwrap(), &mut found);
+            untyped(
+                &tool["inputSchema"],
+                tool["name"].as_str().unwrap(),
+                &mut found,
+            );
         }
         assert!(found.is_empty(), "untyped properties: {found:?}");
     }
@@ -842,10 +852,14 @@ mod tests {
         let full = Backlog {
             enabled: EnabledToolsets::all(),
         };
-        let reply = server::handle(&full, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
-            .unwrap();
+        let reply =
+            server::handle(&full, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert!(tools.len() >= 30, "expected >= 30 tools, got {}", tools.len());
+        assert!(
+            tools.len() >= 30,
+            "expected >= 30 tools, got {}",
+            tools.len()
+        );
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
         assert!(
             tools
@@ -920,7 +934,10 @@ mod tests {
             }
         });
         let rendered = wiki_docs::format_document_tree(&data, false);
-        assert!(rendered.contains("- 📐 Architecture (`doc-1`)"), "{rendered}");
+        assert!(
+            rendered.contains("- 📐 Architecture (`doc-1`)"),
+            "{rendered}"
+        );
         assert!(rendered.contains("  - API Spec (`doc-2`)"), "{rendered}");
     }
 
@@ -971,7 +988,10 @@ mod tests {
             "- ● #42 [2026-11-20] Aki (commented): WEB-7 Fix cache — \"Looks good!\""
         );
 
-        assert_eq!(super::super::require_segment("my-repo", "repo").unwrap(), "my-repo");
+        assert_eq!(
+            super::super::require_segment("my-repo", "repo").unwrap(),
+            "my-repo"
+        );
         assert!(super::super::require_segment("../etc", "repo").is_err());
         assert!(super::super::require_segment("a/b", "repo").is_err());
     }

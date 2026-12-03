@@ -22,8 +22,8 @@ use crate::backlog::{
 pub(super) fn get_space(args: &Value) -> Result<String, String> {
     let config = require_config()?;
     let include_users = bool_arg(args, "includeUsers").unwrap_or(false);
-    let include_activities = bool_arg(args, "activities").unwrap_or(false)
-        || args.get("user").is_some();
+    let include_activities =
+        bool_arg(args, "activities").unwrap_or(false) || args.get("user").is_some();
 
     let (space_res, myself_res, users_res) = std::thread::scope(|scope| {
         let space = scope.spawn(|| call(&config, None, "/space", &[], &[]));
@@ -36,8 +36,12 @@ pub(super) fn get_space(args: &Value) -> Result<String, String> {
             }
         });
         (
-            space.join().unwrap_or_else(|_| Err("Space request failed".into())),
-            myself.join().unwrap_or_else(|_| Err("User request failed".into())),
+            space
+                .join()
+                .unwrap_or_else(|_| Err("Space request failed".into())),
+            myself
+                .join()
+                .unwrap_or_else(|_| Err("User request failed".into())),
             users.join().unwrap_or(None),
         )
     });
@@ -54,7 +58,10 @@ pub(super) fn get_space(args: &Value) -> Result<String, String> {
         text(&space, "timezone"),
         text(&space, "lang"),
         text(&myself, "name"),
-        myself.get("id").and_then(Value::as_i64).unwrap_or(config.user_id),
+        myself
+            .get("id")
+            .and_then(Value::as_i64)
+            .unwrap_or(config.user_id),
         role_name(myself.get("roleType").and_then(Value::as_i64).unwrap_or(0)),
         text(&myself, "mailAddress"),
     );
@@ -64,9 +71,7 @@ pub(super) fn get_space(args: &Value) -> Result<String, String> {
         None => None,
     };
 
-    if include_users
-        && let Some(users) = users_data.as_ref().and_then(Value::as_array)
-    {
+    if include_users && let Some(users) = users_data.as_ref().and_then(Value::as_array) {
         out.push_str(&format!("\n\n## Users ({})\n", users.len()));
         for u in users {
             let id = u.get("id").and_then(Value::as_i64).unwrap_or(0);
@@ -227,7 +232,10 @@ pub(super) fn list_projects(args: &Value) -> Result<String, String> {
         .iter()
         .filter_map(|row| {
             let id = row.get("id")?.as_i64()?.to_string();
-            let archived = row.get("archived").and_then(Value::as_bool).unwrap_or(false);
+            let archived = row
+                .get("archived")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             Some((id, archived))
         })
         .collect();
@@ -239,7 +247,10 @@ pub(super) fn list_projects(args: &Value) -> Result<String, String> {
             } else {
                 ""
             };
-            format!("- {} (id: {}) — {}{tag}", project.key, project.id, project.name)
+            format!(
+                "- {} (id: {}) — {}{tag}",
+                project.key, project.id, project.name
+            )
         })
         .collect::<Vec<_>>()
         .join("\n"))
@@ -253,32 +264,42 @@ pub(super) fn get_project(args: &Value) -> Result<String, String> {
     let pid = project.id.as_str();
 
     let get = |path: String| call(&config, None, &path, &[], &[]);
-    let (proj, statuses, types, users, categories, versions, custom_fields, priorities, resolutions) =
-        std::thread::scope(|scope| {
-            let proj = scope.spawn(|| get(format!("/projects/{pid}")));
-            let statuses = scope.spawn(|| get(format!("/projects/{pid}/statuses")));
-            let types = scope.spawn(|| get(format!("/projects/{pid}/issueTypes")));
-            let users = scope.spawn(|| get(format!("/projects/{pid}/users")));
-            let categories = scope.spawn(|| get(format!("/projects/{pid}/categories")));
-            let versions = scope.spawn(|| get(format!("/projects/{pid}/versions")));
-            let custom_fields = scope.spawn(|| get(format!("/projects/{pid}/customFields")));
-            let priorities = scope.spawn(|| get("/priorities".into()));
-            let resolutions = scope.spawn(|| get("/resolutions".into()));
-            let join = |h: std::thread::ScopedJoinHandle<'_, Result<Value, String>>| {
-                h.join().unwrap_or_else(|_| Err("Backlog request failed".into()))
-            };
-            (
-                join(proj),
-                join(statuses),
-                join(types),
-                join(users),
-                join(categories),
-                join(versions),
-                join(custom_fields),
-                join(priorities),
-                join(resolutions),
-            )
-        });
+    let (
+        proj,
+        statuses,
+        types,
+        users,
+        categories,
+        versions,
+        custom_fields,
+        priorities,
+        resolutions,
+    ) = std::thread::scope(|scope| {
+        let proj = scope.spawn(|| get(format!("/projects/{pid}")));
+        let statuses = scope.spawn(|| get(format!("/projects/{pid}/statuses")));
+        let types = scope.spawn(|| get(format!("/projects/{pid}/issueTypes")));
+        let users = scope.spawn(|| get(format!("/projects/{pid}/users")));
+        let categories = scope.spawn(|| get(format!("/projects/{pid}/categories")));
+        let versions = scope.spawn(|| get(format!("/projects/{pid}/versions")));
+        let custom_fields = scope.spawn(|| get(format!("/projects/{pid}/customFields")));
+        let priorities = scope.spawn(|| get("/priorities".into()));
+        let resolutions = scope.spawn(|| get("/resolutions".into()));
+        let join = |h: std::thread::ScopedJoinHandle<'_, Result<Value, String>>| {
+            h.join()
+                .unwrap_or_else(|_| Err("Backlog request failed".into()))
+        };
+        (
+            join(proj),
+            join(statuses),
+            join(types),
+            join(users),
+            join(categories),
+            join(versions),
+            join(custom_fields),
+            join(priorities),
+            join(resolutions),
+        )
+    });
 
     let proj = proj?;
     let mut out = format!(
@@ -327,8 +348,7 @@ pub(super) fn get_project(args: &Value) -> Result<String, String> {
         let items: Vec<String> = rows
             .iter()
             .filter(|row| {
-                include_archived
-                    || row.get("archived").and_then(Value::as_bool) != Some(true)
+                include_archived || row.get("archived").and_then(Value::as_bool) != Some(true)
             })
             .filter_map(|row| {
                 let id = row.get("id")?.as_i64()?;
@@ -456,8 +476,7 @@ pub(super) fn create_category(args: &Value) -> Result<String, String> {
 
 pub(super) fn manage_milestone(args: &Value) -> Result<String, String> {
     let raw = string_arg(args, "project").ok_or("Name the project: its key or id")?;
-    let action = string_arg(args, "action")
-        .ok_or("Specify action: create, update or delete")?;
+    let action = string_arg(args, "action").ok_or("Specify action: create, update or delete")?;
     let config = require_config()?;
     let project = resolve_project(&raw)?;
 
@@ -534,7 +553,10 @@ pub(super) fn manage_milestone(args: &Value) -> Result<String, String> {
                 ));
             }
             if let Some(val) = args.get("startDate") {
-                form.push(("startDate".into(), date(val, "startDate")?.unwrap_or_default()));
+                form.push((
+                    "startDate".into(),
+                    date(val, "startDate")?.unwrap_or_default(),
+                ));
             }
             if let Some(val) = args.get("releaseDueDate") {
                 form.push((
@@ -558,7 +580,9 @@ pub(super) fn manage_milestone(args: &Value) -> Result<String, String> {
                 project.key
             ))
         }
-        other => Err(format!("Unknown action {other}; use create, update or delete")),
+        other => Err(format!(
+            "Unknown action {other}; use create, update or delete"
+        )),
     }
 }
 

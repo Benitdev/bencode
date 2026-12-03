@@ -80,8 +80,7 @@ fn tools() -> Value {
 
     let mut type_args = element_args();
     type_args["text"] = json!({ "type": "string", "description": "The text to put in the field (replaces its value unless append is true)." });
-    type_args["append"] =
-        json!({ "type": "boolean", "description": "Append to existing text instead of replacing it." });
+    type_args["append"] = json!({ "type": "boolean", "description": "Append to existing text instead of replacing it." });
     type_args["submit"] =
         json!({ "type": "boolean", "description": "Press Enter after typing (submits a form)." });
 
@@ -89,7 +88,8 @@ fn tools() -> Value {
     press_args["key"] = json!({ "type": "string", "description": "Key name or modifier combo: Enter, Escape, Tab, Shift+Tab, Space, ArrowDown, Control+Enter, Meta+k, …" });
 
     let mut select_args = element_args();
-    select_args["value"] = json!({ "type": "string", "description": "Option value or visible label to select." });
+    select_args["value"] =
+        json!({ "type": "string", "description": "Option value or visible label to select." });
     select_args["values"] = json!({
         "type": "array",
         "items": { "type": "string" },
@@ -357,7 +357,11 @@ mod tests {
     fn tools_are_listed_with_schemas() {
         let reply = ask(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#).unwrap();
         let tools = reply["result"]["tools"].as_array().unwrap();
-        assert!(tools.len() >= 20, "expected >= 20 tools, got {}", tools.len());
+        assert!(
+            tools.len() >= 20,
+            "expected >= 20 tools, got {}",
+            tools.len()
+        );
         assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
         assert!(
             tools

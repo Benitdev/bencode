@@ -456,12 +456,9 @@ impl BenCodeApp {
                 .size_4()
                 .rounded(px(4.0))
                 .into_any_element(),
-            None => project_badge_icon(
-                self.project_badge(path),
-                self.project_color(path),
-                busy,
-                cx,
-            ),
+            None => {
+                project_badge_icon(self.project_badge(path), self.project_color(path), busy, cx)
+            }
         }
     }
 

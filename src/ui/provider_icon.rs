@@ -128,7 +128,9 @@ impl HarnessIcon {
 impl RenderOnce for HarnessIcon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         if let Some((name, data)) = color_harness_svg(&self.harness) {
-            let edge = (f32::from(self.size) * window.scale_factor()).round().max(1.0) as i32;
+            let edge = (f32::from(self.size) * window.scale_factor())
+                .round()
+                .max(1.0) as i32;
             if let Some(image) = color_mark(name, data, edge, cx) {
                 return img(ImageSource::Render(image))
                     .size(self.size)

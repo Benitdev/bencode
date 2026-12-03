@@ -231,7 +231,11 @@ impl BenCodeApp {
     }
 
     pub fn close_worktree_cleanup(&mut self, cx: &mut Context<Self>) {
-        if self.worktree_cleanup.as_ref().is_some_and(|c| c.run.is_some()) {
+        if self
+            .worktree_cleanup
+            .as_ref()
+            .is_some_and(|c| c.run.is_some())
+        {
             return;
         }
         self.worktree_cleanup = None;
@@ -290,7 +294,9 @@ impl BenCodeApp {
 
     /// Whether a cleanup is removing worktrees now.
     pub fn worktree_cleanup_running(&self) -> bool {
-        self.worktree_cleanup.as_ref().is_some_and(|c| c.run.is_some())
+        self.worktree_cleanup
+            .as_ref()
+            .is_some_and(|c| c.run.is_some())
     }
 
     fn cleanup_run(&mut self) -> Option<&mut CleanupRun> {
@@ -325,9 +331,7 @@ impl BenCodeApp {
         self.db_then(
             cx,
             move |db| db.session_ids_in_worktree(&listed),
-            move |this, stored, cx| {
-                this.detach_cleaned_worktree(path, project, main, stored, cx)
-            },
+            move |this, stored, cx| this.detach_cleaned_worktree(path, project, main, stored, cx),
         );
     }
 

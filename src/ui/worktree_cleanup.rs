@@ -9,7 +9,9 @@ use bencode_ui::forms::{Checkbox, Choice, Select};
 use bencode_ui::motion::Spinner;
 use bencode_ui::overlays::Dialog;
 use bencode_ui::theme::ActiveTheme;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*};
+use gpui::{
+    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
+};
 
 use crate::app::BenCodeApp;
 use crate::app::now_ms;
@@ -225,9 +227,7 @@ impl BenCodeApp {
                 n => format!("Remove {n} worktrees"),
             },
         };
-        let can_run = !running
-            && !page.refreshing_after_failure
-            && !remove.is_empty();
+        let can_run = !running && !page.refreshing_after_failure && !remove.is_empty();
         let close = app_callback(cx, |this, cx| this.close_worktree_cleanup(cx));
         let confirm = app_callback(cx, |this, cx| this.confirm_worktree_cleanup(cx));
         let dialog = Dialog::new("worktree-cleanup", "Clean up worktrees", close)
