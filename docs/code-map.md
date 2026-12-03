@@ -154,6 +154,7 @@ bencode/
 | `window_root.rs` | Window root: the composer runner's layer, then the app's shell (uncached) |
 | `region.rs` | The window's parts as cached views, one per chat pane too (`Region`, `Regions`, `render_region`, `redraw_regions`, `redraw_thread`, `follow`); see `docs/regions.md` |
 | `marks.rs` | Busy marks drawn over the regions (`mark`, `MarkLayer`), so the clock redraws marks, not regions |
+| `refresh.rs` | Refresh controls (`refresh_control`): an icon or text button that turns while its load runs, and briefly after a press even when the load lands at once |
 | `rail/` | The navigator: Search and the views' icons, the Bots (`bots.rs`: faces in the section's header until unfolded into rows), projects, groups, menus, notifications, reorder, the project's threads, the Agents section (`live_agents.rs`: turns in flight, Allow / Deny in place, the title bar's badge while the navigator is hidden), and Settings with the usage chip at its foot; `compact.rs` is the icon rail it collapses to |
 | `sidebar*.rs` | The navigator's threads (MonoCode's Sessions sidebar): the Threads header with its count and the working copy switcher, the one-line cards, folders, menus, popovers |
 | `inspector.rs` | The inspector at the workspace's right: Changes or the Explorer, its width and toggles |

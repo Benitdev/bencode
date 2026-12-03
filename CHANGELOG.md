@@ -9,6 +9,10 @@ tagging (`docs/releasing.md`).
 - A Codex turn stopped by its usage limit shows the usage-limit notice, as
   Claude and Antigravity turns do, counting down to the time Codex gives
   ("try again at 1:51 PM"); its error shows once instead of twice.
+- Refresh buttons (Inbox, checks, usage, accounts, skills, worktrees,
+  file history, the browser's Reload, …) turn while they load and answer
+  every press, even a load that lands at once. Buttons that wait show one
+  loader in place of their label, and keep their brightness meanwhile.
 
 ## [0.2.13] - 2026-12-03
 

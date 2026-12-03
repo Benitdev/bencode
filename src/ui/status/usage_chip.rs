@@ -30,7 +30,6 @@ use crate::ui::buttons::with_tooltip;
 use crate::ui::scale::px;
 use crate::ui::sidebar_popovers::popover_frame;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
-use bencode_ui::motion::Spinner;
 
 /// MonoCode's notice on the chip of a thread whose account is gone.
 const REMOVED_ACCOUNT: &str = "This conversation uses a removed account";
@@ -472,11 +471,11 @@ impl BenCodeApp {
                         .mt(px(2.0))
                         .text_size(Text::Xs.px())
                         .text_color(fg.ink(Ink::Muted))
-                        .child(
-                            Spinner::new("usage-popover-spin")
-                                .icon(IconName::LoaderCircle)
-                                .size(IconSize::Xs),
-                        )
+                        .child(crate::ui::spinner::popover_loading_icon(
+                            IconSize::Xs,
+                            fg.ink(Ink::Muted),
+                            cx,
+                        ))
                         .child("Updating"),
                 )
             });

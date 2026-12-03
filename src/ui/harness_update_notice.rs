@@ -123,8 +123,8 @@ impl BenCodeApp {
                     .into_any_element(),
                 _ => {
                     let updating = *row == RowState::Updating;
+                    // The label hides behind the spinner while it updates.
                     let label = match row {
-                        RowState::Updating => "Updating…",
                         RowState::Failed(_) => "Retry",
                         _ => "Update",
                     };

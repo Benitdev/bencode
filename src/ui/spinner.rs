@@ -270,6 +270,16 @@ pub fn loading_icon(size: IconSize, color: Hsla, cx: &App) -> AnyElement {
     spinning_icon(IconName::LoaderCircle, size, color, cx)
 }
 
+/// `loading_icon` turning on its own, for a button inside a popover that
+/// opens over a region: the mark layer paints under such a popover.
+pub fn popover_loading_icon(size: IconSize, color: Hsla, _: &App) -> AnyElement {
+    Spinner::new("popover-loading")
+        .icon(IconName::LoaderCircle)
+        .size(size)
+        .color(color)
+        .into_any_element()
+}
+
 /// The component library's ring stepped by the app's clock.
 pub fn ring(size: IconSize, cx: &App) -> AnyElement {
     crate::ui::marks::mark(

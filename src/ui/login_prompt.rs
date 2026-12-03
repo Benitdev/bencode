@@ -98,19 +98,17 @@ impl BenCodeApp {
                                     .child(self.login_code_input.clone()),
                             )
                             .child(
-                                Button::new(
-                                    "login-submit-code",
-                                    if login.code_sent {
-                                        "Checking…"
-                                    } else {
-                                        "Submit"
-                                    },
-                                )
-                                .variant(ButtonVariant::Primary)
-                                .size(ControlSize::Sm)
-                                .loading(login.code_sent)
-                                .disabled(login.code_sent || !named)
-                                .on_click(cx.listener(|this, _, _, cx| this.submit_login_code(cx))),
+                                Button::new("login-submit-code", "Submit")
+                                    .variant(ButtonVariant::Primary)
+                                    .size(ControlSize::Sm)
+                                    .loading_with(
+                                        login.code_sent,
+                                        crate::ui::spinner::popover_loading_icon,
+                                    )
+                                    .disabled(!named && !login.code_sent)
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.submit_login_code(cx)),
+                                    ),
                             ),
                     )
                 })

@@ -307,7 +307,9 @@ impl RenderOnce for Button {
                 if self.disabled {
                     return el
                         .aria_description(i18n::text(cx, "state.unavailable", &[]))
-                        .opacity(0.45)
+                        // A loading indicator may be a busy mark, which no
+                        // parent's opacity reaches: the button stays as bright.
+                        .when(!self.loading, |el| el.opacity(0.45))
                         .cursor_not_allowed();
                 }
                 let el = match &self.focus {

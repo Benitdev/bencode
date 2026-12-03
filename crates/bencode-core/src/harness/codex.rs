@@ -620,6 +620,9 @@ fn usage_limit_reset(message: &str, now: &jiff::Zoned) -> Option<Option<i64>> {
     Some(at.and_then(|at| reset_time(at, now)))
 }
 
+/// How long past a reset said as a time of day it still means today's.
+const RESET_SLACK: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
 fn reset_time(at: &str, now: &jiff::Zoned) -> Option<i64> {
     use jiff::civil::{DateTime, Time};
     let zoned = if let Ok(time) = Time::strptime("%I:%M %p", at) {
@@ -628,8 +631,9 @@ fn reset_time(at: &str, now: &jiff::Zoned) -> Option<i64> {
             .to_datetime(time)
             .to_zoned(now.time_zone().clone())
             .ok()?;
-        // Said as a time of day: the next one.
-        if today <= *now {
+        // Said as a time of day: the next one. Codex drops the seconds, so
+        // a minute or two past it is still today's.
+        if today.checked_add(RESET_SLACK).ok()? < *now {
             today.tomorrow().ok()?
         } else {
             today
@@ -963,6 +967,8 @@ mod tests {
         assert_eq!(at(later).as_deref(), Some("2026-12-03T06:51:00Z"));
         let past = "You've hit your usage limit. Try again at 9:05 AM.";
         assert_eq!(at(past).as_deref(), Some("2026-12-04T02:05:00Z"));
+        let just_now = "You've hit your usage limit. Try again at 1:27 PM.";
+        assert_eq!(at(just_now).as_deref(), Some("2026-12-03T06:27:00Z"));
         let dated = "You've hit your usage limit. Try again at Dec 5th, 2026 1:51 PM.";
         assert_eq!(at(dated).as_deref(), Some("2026-12-05T06:51:00Z"));
         assert_eq!(

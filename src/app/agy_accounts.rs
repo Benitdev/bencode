@@ -142,7 +142,9 @@ impl BenCodeApp {
             self.agy_accounts.error = None;
             cx.notify();
         } else {
+            // Settings' Refresh turns while it reads.
             self.agy_accounts.reading += 1;
+            cx.notify();
         }
         let task = cx.background_executor().spawn(async move {
             let done = job();
