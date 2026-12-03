@@ -5,7 +5,7 @@
 //! `app/automation_overview.rs`.
 
 mod editor;
-mod format;
+pub(crate) mod format;
 mod history;
 mod list;
 mod overview;

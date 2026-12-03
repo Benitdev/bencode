@@ -109,6 +109,14 @@ impl BenCodeApp {
                     .on_click(cx.listener(|this, _, _, cx| this.load_worktrees_page(cx))),
             )
             .child(
+                Button::new("worktrees-clean-up", "Clean up…")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ControlSize::Sm)
+                    .icon(IconName::Trash2)
+                    .disabled(page.main().is_none())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_worktree_cleanup(cx))),
+            )
+            .child(
                 Button::new("worktrees-create", "Create worktree")
                     .variant(ButtonVariant::Outline)
                     .size(ControlSize::Sm)

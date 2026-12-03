@@ -63,20 +63,35 @@ impl AppDb {
     /// MonoCode `session_ids`: threads still working in the worktree at
     /// `path`, archived ones included.
     pub fn session_ids_in_worktree(&self, path: &str) -> Result<Vec<String>> {
+        Ok(self.sessions_in_worktree(path)?.into_iter().map(|(id, _)| id).collect())
+    }
+
+    /// When a thread last worked in the worktree at `path` (ms), archived
+    /// ones included; `None` when none has.
+    pub fn worktree_last_activity(&self, path: &str) -> Result<Option<i64>> {
+        Ok(self.sessions_in_worktree(path)?.into_iter().map(|(_, at)| at).max())
+    }
+
+    /// The threads in the worktree at `path`, with their `updated_at`.
+    fn sessions_in_worktree(&self, path: &str) -> Result<Vec<(String, i64)>> {
         let mut query = self.conn.prepare(
-            "SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd) FROM sessions WHERE worktree_removed = 0",
+            "SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd), updated_at FROM sessions WHERE worktree_removed = 0",
         )?;
         let rows = query.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
         })?;
-        let mut ids = Vec::new();
+        let mut found = Vec::new();
         for row in rows {
-            let (id, cwd) = row?;
+            let (id, cwd, updated_at) = row?;
             if contains_working_dir(path, &cwd) {
-                ids.push(id);
+                found.push((id, updated_at));
             }
         }
-        Ok(ids)
+        Ok(found)
     }
 
     /// MonoCode `prepare_removal`: detaches `ids` from the worktree at
@@ -280,6 +295,19 @@ mod tests {
         let mut ids = db.session_ids_in_worktree("/p-worktrees/a").unwrap();
         ids.sort();
         assert_eq!(ids, ["linked", "nested"]);
+    }
+
+    #[test]
+    fn last_activity_is_the_latest_thread_in_the_worktree() {
+        let mut linked = row("linked", "/p", Some("/p-worktrees/a"));
+        linked.updated_at = 10;
+        let mut nested = row("nested", "/p-worktrees/a/src", None);
+        nested.updated_at = 30;
+        let mut other = row("other", "/p", None);
+        other.updated_at = 99;
+        let db = db_with(&[linked, nested, other]);
+        assert_eq!(db.worktree_last_activity("/p-worktrees/a").unwrap(), Some(30));
+        assert_eq!(db.worktree_last_activity("/p-worktrees/b").unwrap(), None);
     }
 
     #[test]

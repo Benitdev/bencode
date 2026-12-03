@@ -82,6 +82,7 @@ pub mod settings_modal;
 pub mod settings_parts;
 mod settings_shortcuts;
 pub mod settings_worktrees;
+pub mod worktree_cleanup;
 pub mod sidebar;
 pub mod sidebar_card_extras;
 pub mod sidebar_cards;

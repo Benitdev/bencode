@@ -295,6 +295,8 @@ fn unbound() -> Vec<Entry> {
             cmd::CommitAndPushSessionChanges,
         ),
         entry("Push Session Commits", I::Upload, cmd::PushSessionCommits),
+        entry("Clean Up Worktrees", I::Trash2, cmd::CleanUpWorktrees)
+            .note("Removes the open project's agent worktrees nobody has used lately."),
         // The selected open pull request's review form ("Inbox: …").
         entry("Review Pull Request", I::Eye, cmd::InboxReview).within("InboxList"),
         entry("Check for Updates", I::Download, cmd::CheckForUpdates),

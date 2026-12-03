@@ -84,6 +84,7 @@ pub mod usage;
 pub mod work_item_link;
 mod workspace_nav;
 pub mod workspace_sync;
+pub mod worktree_cleanup;
 pub mod worktree_lifecycle;
 
 use std::collections::HashMap;
@@ -507,6 +508,8 @@ pub struct BenCodeApp {
     pub worktree_deletion: Option<worktree_lifecycle::WorktreeDeletion>,
     /// Settings › Worktrees: the open "Create worktree" dialog.
     pub worktree_creation: Option<worktree_lifecycle::WorktreeCreation>,
+    /// Settings › Worktrees: the open "Clean up worktrees" dialog.
+    pub worktree_cleanup: Option<worktree_cleanup::WorktreeCleanup>,
     /// The "New branch name" field of `worktree_creation`.
     pub worktree_branch_input: Entity<TextInput>,
     pub rename_input: Entity<TextInput>,
@@ -1615,6 +1618,7 @@ impl BenCodeApp {
             worktrees_page: Default::default(),
             worktree_deletion: None,
             worktree_creation: None,
+            worktree_cleanup: None,
             worktree_branch_input,
             rename_input,
             focus_handle: cx.focus_handle(),
@@ -1909,6 +1913,7 @@ impl Render for BenCodeApp {
             any_elements(self.render_session_dialog(cx)),
             any_elements(self.render_remove_project_dialog(cx)),
             any_elements(self.render_worktree_deletion(cx)),
+            any_elements(self.render_worktree_cleanup(cx)),
             any_elements(self.render_account_removal(cx)),
             any_elements(self.render_claude_reset_confirm(cx)),
             any_elements(self.render_agy_account_removal(cx)),

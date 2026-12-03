@@ -402,8 +402,17 @@ const SCENES: &[(&str, SetUp)] = &[
         app.close_surface(cx);
         app.open_settings(cx);
     }),
+    // Settings › Worktrees' Clean up over staged worktrees: two old ones
+    // ticked, one skipped for its changes, one whose folder is gone.
+    ("worktree-cleanup", |app, _, cx| {
+        stage_worktrees(app);
+        app.settings_tab = crate::ui::settings_modal::SettingsTab::Worktrees;
+        app.worktree_cleanup = Some(Default::default());
+        cx.notify();
+    }),
     #[cfg(target_os = "macos")]
     ("computer-use-settings", |app, _, cx| {
+        app.worktree_cleanup = None;
         app.computer_use_enabled = true;
         app.open_settings_tab(crate::ui::settings_modal::SettingsTab::Integrations, cx);
     }),
@@ -1961,4 +1970,57 @@ impl BenCodeApp {
         })
         .detach();
     }
+}
+
+/// Settings › Worktrees' page, as if loaded: a project with agent
+/// worktrees of several ages and states, one of the user's own branch.
+fn stage_worktrees(app: &mut BenCodeApp) {
+    use crate::git::Worktree;
+    const DAY: i64 = 86_400_000;
+    let now = crate::app::now_ms();
+    let tree = |name: &str, branch: &str| Worktree {
+        path: format!("/Users/demo/code/shop-worktrees/{name}"),
+        branch: Some(branch.into()),
+        head: "4f1c2a9b0d3e5f60".into(),
+        dirty: Some(false),
+        ..Default::default()
+    };
+    let trees = vec![
+        Worktree {
+            path: "/Users/demo/code/shop".into(),
+            is_main: true,
+            ..tree("", "main")
+        },
+        tree("mc-k3v9x1qa", "mc/k3v9x1qa"),
+        tree("mc-p0d7m2ze", "mc/p0d7m2ze"),
+        Worktree {
+            dirty: Some(true),
+            ..tree("mc-t5w8b4nc", "mc/t5w8b4nc")
+        },
+        Worktree {
+            missing: true,
+            dirty: None,
+            ..tree("mc-a2h6r9ly", "mc/a2h6r9ly")
+        },
+        tree("mc-z8q1c7vu", "mc/z8q1c7vu"),
+        tree("checkout-redesign", "checkout-redesign"),
+    ];
+    let page = &mut app.worktrees_page;
+    page.project = "/Users/demo/code/shop".into();
+    page.stored_activity = [
+        ("mc-k3v9x1qa", 23),
+        ("mc-p0d7m2ze", 9),
+        ("mc-t5w8b4nc", 12),
+        ("mc-z8q1c7vu", 1),
+        ("checkout-redesign", 40),
+    ]
+    .into_iter()
+    .map(|(name, days)| {
+        (
+            format!("/Users/demo/code/shop-worktrees/{name}"),
+            now - days * DAY,
+        )
+    })
+    .collect();
+    page.trees = Some(trees);
 }

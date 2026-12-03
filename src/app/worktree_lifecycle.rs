@@ -32,6 +32,9 @@ pub struct WorktreesPage {
     pub trees: Option<Vec<Worktree>>,
     /// Threads stored in each worktree, by worktree path.
     pub stored_sessions: HashMap<String, Vec<String>>,
+    /// When each worktree was last worked in (ms): its latest stored
+    /// thread, else its folder's modification time. Read by the cleanup.
+    pub stored_activity: HashMap<String, i64>,
     pub branches: Vec<Branch>,
     pub load_error: Option<String>,
     /// The last failed deletion, shown above the list.
@@ -50,7 +53,7 @@ impl WorktreesPage {
         self.trees.iter().flatten().filter(|t| !t.is_main)
     }
 
-    fn stored(&self, path: &str) -> &[String] {
+    pub(crate) fn stored(&self, path: &str) -> &[String] {
         self.stored_sessions.get(path).map_or(&[], Vec::as_slice)
     }
 }
@@ -161,23 +164,44 @@ pub(crate) fn restore_session(session: &mut SessionRow, before: &SessionRow) {
     session.context_window = before.context_window;
 }
 
-type PageLoad = (
-    Result<(Vec<Worktree>, HashMap<String, Vec<String>>)>,
-    Vec<Branch>,
-);
+struct Stored {
+    sessions: HashMap<String, Vec<String>>,
+    activity: HashMap<String, i64>,
+}
+
+type PageLoad = (Result<(Vec<Worktree>, Stored)>, Vec<Branch>);
+
+/// A local folder's modification time (ms); `None` on a machine.
+fn folder_modified(path: &str) -> Option<i64> {
+    if crate::remote::is_remote(path) {
+        return None;
+    }
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    let since = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_millis()).ok()
+}
 
 /// The page's data, off the UI thread: the working copies, the threads
-/// stored in each (through a read-only connection) and the branches.
+/// stored in each and when they last worked there (through a read-only
+/// connection) and the branches.
 fn load_page(project: &str, db_file: Option<std::path::PathBuf>) -> PageLoad {
     let trees = list_worktrees(project).and_then(|trees| {
-        let mut stored = HashMap::new();
-        if let Some(file) = db_file {
-            let reader = AppDb::open_reader(&file)?;
-            for tree in trees.iter().filter(|t| !t.is_main) {
-                stored.insert(
+        let mut stored = Stored {
+            sessions: HashMap::new(),
+            activity: HashMap::new(),
+        };
+        let reader = db_file.map(|file| AppDb::open_reader(&file)).transpose()?;
+        for tree in trees.iter().filter(|t| !t.is_main) {
+            let mut last = None;
+            if let Some(reader) = &reader {
+                stored.sessions.insert(
                     tree.path.clone(),
                     reader.session_ids_in_worktree(&tree.path)?,
                 );
+                last = reader.worktree_last_activity(&tree.path)?;
+            }
+            if let Some(at) = last.or_else(|| folder_modified(&tree.path)) {
+                stored.activity.insert(tree.path.clone(), at);
             }
         }
         Ok((trees, stored))
@@ -214,12 +238,14 @@ impl BenCodeApp {
         if !same_project_path(&page.project, project) {
             page.trees = None;
             page.stored_sessions.clear();
+            page.stored_activity.clear();
             page.branches.clear();
             page.load_error = None;
         }
         page.project = project.to_string();
         page.error = None;
         self.worktree_deletion = None;
+        self.worktree_cleanup = None;
         self.load_worktrees_page(cx);
     }
 
@@ -249,7 +275,8 @@ impl BenCodeApp {
                 match trees {
                     Ok((trees, stored)) => {
                         page.trees = Some(trees);
-                        page.stored_sessions = stored;
+                        page.stored_sessions = stored.sessions;
+                        page.stored_activity = stored.activity;
                         page.branches = branches;
                         page.load_error = None;
                     }
@@ -743,7 +770,7 @@ impl BenCodeApp {
 
     /// Git removed the folder (MonoCode `onDeleted`): the page and the
     /// open project move to the main checkout if they were inside it.
-    fn worktree_deleted(&mut self, path: &str, main: &str, cx: &mut Context<Self>) {
+    pub(crate) fn worktree_deleted(&mut self, path: &str, main: &str, cx: &mut Context<Self>) {
         if is_path_in_project(&self.worktrees_page.project, path) {
             self.worktrees_page.project = main.to_string();
         }
