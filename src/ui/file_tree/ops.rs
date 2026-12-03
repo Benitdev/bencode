@@ -131,7 +131,7 @@ impl BenCodeApp {
     }
 
     /// Opens `dirs` (and lists any not cached yet).
-    fn expand_tree_dirs(&mut self, dirs: &[String], cx: &mut Context<Self>) {
+    pub(super) fn expand_tree_dirs(&mut self, dirs: &[String], cx: &mut Context<Self>) {
         let mut missing = Vec::new();
         for dir in dirs {
             if dir.is_empty() {
@@ -165,6 +165,7 @@ impl BenCodeApp {
     /// MonoCode "Collapse All": only the root stays open; any edit ends.
     pub fn collapse_all_folders(&mut self, cx: &mut Context<Self>) {
         self.file_tree.edit = None;
+        self.file_tree.pending_reveal = None;
         self.file_tree.expanded_paths.clear();
         self.file_tree.root_collapsed = false;
         cx.notify();
@@ -206,7 +207,7 @@ impl BenCodeApp {
         let current = Path::new(path)
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        self.file_tree.selected_path = Some(path.to_string());
+        self.file_tree.select(path.to_string());
         self.begin_tree_edit(
             TreeEdit::Rename {
                 path: path.to_string(),
@@ -312,7 +313,7 @@ impl BenCodeApp {
             move |this, created, cx| {
                 this.refresh_touched(touched.clone(), &[], cx);
                 this.expand_tree_dirs(&touched, cx);
-                this.file_tree.selected_path = Some(created.clone());
+                this.file_tree.select(created.clone());
                 if !as_folder {
                     this.open_tree_file(created, cx);
                 }
@@ -457,7 +458,7 @@ impl BenCodeApp {
                     .as_deref()
                     .is_none_or(|s| is_within(s, &path))
                 {
-                    tree.selected_path = Some(parent);
+                    tree.select(parent);
                 }
                 if tree
                     .clip
@@ -525,7 +526,7 @@ impl BenCodeApp {
                     this.refresh_touched(vec![dest.clone()], &[], cx);
                 }
                 this.expand_tree_dirs(std::slice::from_ref(&dest), cx);
-                this.file_tree.selected_path = Some(created);
+                this.file_tree.select(created);
             },
             cx,
         );
@@ -543,7 +544,7 @@ impl BenCodeApp {
             move |root| fs::copy_into(root, &root.join(&from), &work_dest),
             move |this, created, cx| {
                 this.refresh_touched(vec![dest], &[], cx);
-                this.file_tree.selected_path = Some(created);
+                this.file_tree.select(created);
             },
             cx,
         );
@@ -570,7 +571,7 @@ impl BenCodeApp {
             move |this, created, cx| {
                 this.refresh_touched(vec![dest.clone()], &[], cx);
                 this.expand_tree_dirs(&[dest], cx);
-                this.file_tree.selected_path = Some(created);
+                this.file_tree.select(created);
             },
             cx,
         );

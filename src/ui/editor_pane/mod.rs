@@ -79,7 +79,7 @@ pub struct EditorState {
     pub files: OpenFiles<EditorHandle>,
     /// The path the user asked for last; a slower read never steals focus from it.
     pub(crate) requested: Option<String>,
-    loading: HashSet<String>,
+    loading: HashMap<String, PathBuf>,
     pub notice: Option<EditorNotice>,
     /// A dirty file waiting on "Discard changes?".
     pub pending_close: Option<String>,
@@ -133,6 +133,14 @@ fn reveal_range(text: &str, line: u32, column: u32, len: usize) -> std::ops::Ran
 impl EditorState {
     pub fn is_loading(&self) -> bool {
         !self.loading.is_empty()
+    }
+
+    /// The path on disk stays tied to its tab even if the workspace changes.
+    pub(crate) fn absolute_path(&self, path: &str) -> Option<&Path> {
+        self.files
+            .get(path)
+            .map(|file| file.handle.abs_path.as_path())
+            .or_else(|| self.loading.get(path).map(PathBuf::as_path))
     }
 }
 
@@ -295,8 +303,10 @@ impl BenCodeApp {
         }
         // A tab of another project's file with the same relative path is
         // not this one: open it by its own absolute path, never reuse it.
-        let elsewhere =
-            (self.editor.files.get(path)).is_some_and(|f| f.handle.abs_path != abs_path);
+        let elsewhere = self
+            .editor
+            .absolute_path(path)
+            .is_some_and(|open| open != abs_path);
         let path = if elsewhere {
             abs_path.to_string_lossy().into_owned()
         } else {
@@ -306,10 +316,11 @@ impl BenCodeApp {
             .open(PaneTab::File { path: path.clone() }, true);
         self.file_pane_focused = true;
         self.editor.requested = Some(path.clone());
-        if self.editor.files.activate(&path) || !self.editor.loading.insert(path.clone()) {
+        if self.editor.files.activate(&path) || self.editor.loading.contains_key(&path) {
             cx.notify();
             return;
         }
+        self.editor.loading.insert(path.clone(), abs_path.clone());
         let read_path = abs_path.clone();
         let task = cx
             .background_executor()

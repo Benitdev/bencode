@@ -202,6 +202,7 @@ pub struct PaneEntry {
 pub struct FilePane {
     entries: Vec<PaneEntry>,
     active: Option<String>,
+    activation: u64,
 }
 
 impl FilePane {
@@ -215,6 +216,16 @@ impl FilePane {
 
     pub fn active_key(&self) -> Option<&str> {
         self.active.as_deref()
+    }
+
+    /// Advances whenever a tab is shown, including reopening the same file.
+    pub fn activation(&self) -> u64 {
+        self.activation
+    }
+
+    fn set_active(&mut self, key: Option<String>) {
+        self.active = key;
+        self.activation += 1;
     }
 
     /// An Inbox item has a tab: the pane draws from the Inbox's state (its
@@ -260,7 +271,7 @@ impl FilePane {
                 None => self.entries.push(entry),
             }
         }
-        self.active = Some(key.clone());
+        self.set_active(Some(key.clone()));
         key
     }
 
@@ -275,7 +286,7 @@ impl FilePane {
     pub fn activate(&mut self, key: &str) -> bool {
         let found = self.position(key).is_some();
         if found {
-            self.active = Some(key.to_string());
+            self.set_active(Some(key.to_string()));
         }
         found
     }
@@ -293,7 +304,7 @@ impl FilePane {
         let entry = self.entries.remove(ix);
         if self.active.as_deref() == Some(key) {
             let next = ix.min(self.entries.len().saturating_sub(1));
-            self.active = self.entries.get(next).map(|e| e.tab.key());
+            self.set_active(self.entries.get(next).map(|e| e.tab.key()));
         }
         Some(entry.tab)
     }
@@ -326,7 +337,7 @@ impl FilePane {
             .as_deref()
             .is_some_and(|k| self.position(k).is_some());
         if !alive {
-            self.active = self.entries.last().map(|e| e.tab.key());
+            self.set_active(self.entries.last().map(|e| e.tab.key()));
         }
     }
 }
@@ -402,6 +413,22 @@ mod tests {
         assert_eq!(pane.active_key(), Some("file:a"));
         pane.close("file:a");
         assert!(pane.is_empty() && pane.active_key().is_none());
+    }
+
+    #[test]
+    fn tracks_tab_activations_including_reopening_the_current_file() {
+        let mut pane = FilePane::default();
+        let a = pane.open(file("a"), true);
+        let first = pane.activation();
+        pane.open(file("a"), true);
+        assert_ne!(pane.activation(), first);
+        let b = pane.open(file("b"), true);
+        pane.activate(&a);
+        let active = pane.activation();
+        pane.close(&b);
+        assert_eq!(pane.activation(), active);
+        pane.close(&a);
+        assert_ne!(pane.activation(), active);
     }
 
     #[test]

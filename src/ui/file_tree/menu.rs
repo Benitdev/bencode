@@ -30,7 +30,7 @@ impl BenCodeApp {
         cx: &mut Context<Self>,
     ) {
         self.file_tree.edit = None;
-        self.file_tree.selected_path = Some(target.path.clone());
+        self.file_tree.select(target.path.clone());
         self.file_tree.menu = Some(TreeMenu {
             active: None,
             target,

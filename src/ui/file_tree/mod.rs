@@ -12,7 +12,7 @@ mod search;
 mod tints;
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
@@ -27,6 +27,7 @@ use gpui::{
 use bencode_core::tree::name;
 
 use crate::app::BenCodeApp;
+use crate::app::file_pane::PaneTab;
 use crate::ui::icons::ExtraIcon;
 use crate::ui::scale::px;
 use crate::ui::virtual_rows;
@@ -122,7 +123,10 @@ pub struct FileTreeState {
     pub root: String,
     pub expanded_paths: HashSet<String>,
     /// `Some("")` is the root itself.
-    pub selected_path: Option<String>,
+    selected_path: Option<String>,
+    followed_activation: Option<u64>,
+    /// Waits for the active file's row to appear in the lazy listings.
+    pending_reveal: Option<String>,
     pub root_collapsed: bool,
     pub dir_cache: HashMap<String, Vec<FsEntry>>,
     pub dir_errors: HashMap<String, String>,
@@ -171,6 +175,11 @@ pub(crate) fn split_refresh_dirs(
 }
 
 impl FileTreeState {
+    fn select(&mut self, path: String) {
+        self.pending_reveal = None;
+        self.selected_path = Some(path);
+    }
+
     /// Whether opening `dir` must list it: never listed, or listed before
     /// a refresh that skipped it.
     pub(crate) fn needs_listing(&self, dir: &str) -> bool {
@@ -200,6 +209,8 @@ impl FileTreeState {
         self.root = root.to_string();
         self.expanded_paths = saved.expanded;
         self.selected_path = saved.selected;
+        self.followed_activation = None;
+        self.pending_reveal = None;
         self.root_collapsed = saved.root_collapsed;
         self.dir_cache = saved.dir_cache;
         // A restored listing may be old.
@@ -248,6 +259,20 @@ impl FileTreeState {
     }
 }
 
+/// Matches the file's path to the Explorer's root, including `remote://`
+/// paths. Match by components so sibling projects never share a selection.
+fn tree_relative_path(root: &str, file: &Path) -> Option<String> {
+    let rel = file.strip_prefix(root).ok()?;
+    if rel.as_os_str().is_empty() || rel.components().any(|c| c == Component::ParentDir) {
+        return None;
+    }
+    rel.components()
+        .collect::<PathBuf>()
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
 /// One line of the flattened tree.
 enum Row<'a> {
     Entry { entry: &'a FsEntry, depth: usize },
@@ -279,6 +304,30 @@ impl BenCodeApp {
             self.refresh_file_tree(cx);
         }
         cwd
+    }
+
+    /// Follows a tab once, leaving subsequent folder clicks and folding alone.
+    fn follow_active_tree_file(&mut self, cx: &mut Context<Self>) {
+        let activation = self.file_pane.activation();
+        if self.file_tree.followed_activation == Some(activation) {
+            return;
+        }
+        self.file_tree.followed_activation = Some(activation);
+        let file = match self.file_pane.active() {
+            Some(PaneTab::File { path }) => self.editor.absolute_path(path),
+            Some(PaneTab::Image { path }) => Some(Path::new(path)),
+            _ => None,
+        };
+        self.file_tree.pending_reveal =
+            file.and_then(|file| tree_relative_path(&self.file_tree.root, file));
+        if let Some(path) = &self.file_tree.pending_reveal {
+            let dirs: Vec<_> = Path::new(path)
+                .ancestors()
+                .skip(1)
+                .map(|dir| dir.to_string_lossy().into_owned())
+                .collect();
+            self.expand_tree_dirs(&dirs, cx);
+        }
     }
 
     /// MonoCode `TreeChildren` order: an error, a new folder's field, "…"
@@ -356,12 +405,21 @@ impl BenCodeApp {
                 .child("No project folder")
                 .into_any_element();
         }
+        self.follow_active_tree_file(cx);
         let tints = self.file_tree_tints();
         let root_open = !self.file_tree.root_collapsed;
         let mut rows = Vec::new();
         if root_open {
             self.collect_rows("", 0, &mut rows);
         }
+        let reveal = self.file_tree.pending_reveal.as_deref().and_then(|path| {
+            rows.iter().position(|row| {
+                matches!(row, Row::Entry { entry, .. } if !entry.is_dir && entry.rel_path == path)
+            })
+        });
+        let selected = reveal
+            .and(self.file_tree.pending_reveal.as_deref())
+            .or(self.file_tree.selected_path.as_deref());
         // Only the rows in view are built; spacers stand in for the rest.
         // The error line above the rows has no known height, so everything
         // is built while it shows.
@@ -369,12 +427,25 @@ impl BenCodeApp {
             virtual_rows::Window::all(rows.len())
         } else {
             let heights: Vec<Option<f32>> = rows.iter().map(Row::height).collect();
-            virtual_rows::for_scroll(&heights, &self.file_tree.scroll, 0.0)
+            let scroll = &self.file_tree.scroll;
+            let visible = virtual_rows::for_scroll(&heights, scroll, 0.0);
+            if let Some(ix) = reveal.filter(|ix| !visible.range.contains(ix)) {
+                virtual_rows::reveal(&heights, ix, scroll, 0.0);
+                virtual_rows::for_scroll(&heights, scroll, 0.0)
+            } else {
+                visible
+            }
         };
         let rendered: Vec<AnyElement> = rows[visible.range.clone()]
             .iter()
             .map(|row| match row {
-                Row::Entry { entry, depth } => self.render_tree_entry(entry, *depth, &tints, cx),
+                Row::Entry { entry, depth } => self.render_tree_entry(
+                    entry,
+                    *depth,
+                    selected == Some(entry.rel_path.as_str()),
+                    &tints,
+                    cx,
+                ),
                 Row::Name { depth, is_dir } => self.render_name_row(*depth, *is_dir, cx),
                 Row::Note { text, depth } => div()
                     .pl(px(28.0 + *depth as f32 * INDENT))
@@ -386,6 +457,17 @@ impl BenCodeApp {
                     .into_any_element(),
             })
             .collect();
+        if let Some(ix) = reveal {
+            self.file_tree.selected_path = self.file_tree.pending_reveal.take();
+            if visible.range.contains(&ix) {
+                // GPUI uses the current layout, including the error line and spacer.
+                let lead = usize::from(self.file_tree.op_error.is_some())
+                    + usize::from(visible.above > 0.0);
+                self.file_tree
+                    .scroll
+                    .scroll_to_item(lead + ix - visible.range.start);
+            }
+        }
         div()
             .id("file-tree")
             .key_context("FileTree")
@@ -565,7 +647,7 @@ impl BenCodeApp {
             .tooltip(Tooltip::text(cwd.to_string()))
             .on_click(cx.listener(|this, _, window, cx| {
                 window.focus(&this.file_tree_focus, cx);
-                this.file_tree.selected_path = Some(String::new());
+                this.file_tree.select(String::new());
                 this.file_tree.root_collapsed = !this.file_tree.root_collapsed;
                 cx.notify();
             }))
@@ -646,6 +728,7 @@ impl BenCodeApp {
         &self,
         entry: &FsEntry,
         depth: usize,
+        selected: bool,
         tints: &GitTints,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -654,7 +737,6 @@ impl BenCodeApp {
         let tree = &self.file_tree;
         let rel = entry.rel_path.clone();
         let is_dir = entry.is_dir;
-        let selected = tree.selected_path.as_deref() == Some(rel.as_str());
         let open = is_dir && tree.expanded_paths.contains(&rel);
         let cut = tree.clip.as_ref().is_some_and(|c| c.cut && c.path == rel);
         let drop = tree.drop_target.as_deref() == Some(rel.as_str());
@@ -696,7 +778,7 @@ impl BenCodeApp {
             .tooltip(Tooltip::text(rel.clone()))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.file_tree_focus, cx);
-                this.file_tree.selected_path = Some(click_rel.clone());
+                this.file_tree.select(click_rel.clone());
                 if is_dir {
                     this.toggle_folder_expanded(&click_rel, cx);
                 } else if event.click_count() < 2 {
@@ -922,6 +1004,37 @@ mod tests {
         let (relist, stale) = split_refresh_dirs(&expanded, cached);
         assert_eq!(relist, ["", "src"]);
         assert_eq!(stale, ["docs"]);
+    }
+
+    #[test]
+    fn follows_files_only_under_the_current_explorer_root() {
+        assert_eq!(
+            tree_relative_path("/repo/", Path::new("/repo/src/./nested//main.rs")).as_deref(),
+            Some("src/nested/main.rs")
+        );
+        assert_eq!(
+            tree_relative_path("/repo", Path::new("/repo-other/main.rs")),
+            None
+        );
+        assert_eq!(
+            tree_relative_path("/repo", Path::new("/repo/../main.rs")),
+            None
+        );
+        assert_eq!(
+            tree_relative_path(
+                "remote://host/repo",
+                Path::new("remote://host/repo/src/main.rs")
+            )
+            .as_deref(),
+            Some("src/main.rs")
+        );
+        assert_eq!(
+            tree_relative_path(
+                "remote://host/repo",
+                Path::new("remote://other/repo/src/main.rs")
+            ),
+            None
+        );
     }
 
     #[test]
