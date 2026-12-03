@@ -611,6 +611,24 @@ const SCENES: &[(&str, SetUp)] = &[
         app.show_inspector(InspectorMode::Changes, cx);
         stage_usage_limit(app, cx);
     }),
+    ("split-running", |app, _, cx| {
+        app.close_surface(cx);
+        app.set_inspector_open(false, cx);
+        app.set_terminal_open(false, cx);
+        while app.close_active_pane_tab(cx) {}
+        app.create_new_session(cx);
+        app.split_active_pane(SplitDir::Right, cx);
+        if let Some(tab) = app.tabs.active() {
+            let now = crate::app::now_ms();
+            for (index, id) in tab.leaf_ids().into_iter().enumerate() {
+                if let Some(session) = app.sessions.iter_mut().find(|session| session.id == id) {
+                    crate::app::agent::start_turn(session, "Review this workspace", now, &[]);
+                    app.runs.insert(id, staged_run(index as u64, None));
+                }
+            }
+        }
+        cx.notify();
+    }),
 ];
 
 /// The focused thread's tail as a model change leaves it, in memory only:

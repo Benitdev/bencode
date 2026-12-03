@@ -1,21 +1,20 @@
-//! Forge ember orbit layer (`RunnerLayer`): while the focused thread's turn
-//! runs, a glowing ember orbits smoothly clockwise around all four rounded
-//! edges of the composer box in the project's colour, leaving a curved
-//! luminous tail along the border and shedding tiny outward sparks before
-//! dissolving cleanly when the turn finishes.
+//! Forge ember orbit layer (`RunnerLayer`): while a visible thread runs,
+//! an ember circles its composer's border in the project's colour. Each
+//! thread's ember dissolves when its turn finishes.
 //!
 //! `RunnerLayer` is a sibling view beside the app in `WindowRoot`, so its
 //! per-frame redraws never invalidate the app or any cached region.
 
-use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use bencode_ui::theme::ActiveTheme;
 use gpui::{
-    AnyElement, App, Bounds, Context, Edges, Hsla, IntoElement, ParentElement, Pixels, Point,
-    Render, Styled, WeakEntity, Window, anchored, canvas, deferred, fill, point, quad,
+    App, Bounds, Context, Edges, EntityId, Hsla, IntoElement, Pixels, Point, Render, Styled,
+    WeakEntity, Window, canvas, deferred, fill, point, quad,
 };
 
 use crate::app::BenCodeApp;
@@ -30,9 +29,6 @@ use super::runner::{
 
 /// Frames longer than this (a stall, an inactive window) clamp to this.
 const MAX_STEP_MS: f32 = 48.0;
-/// Canvas padding around all four edges of the composer so bloom and outward
-/// sparks never clip.
-const PAD: f32 = 18.0;
 /// Spacing between GPU-batched tail dots along the perimeter in px.
 const TAIL_STEP_PX: f32 = 2.6;
 /// Upper bound on tail dot count to keep per-frame quad count bounded.
@@ -40,17 +36,16 @@ const MAX_TAIL_DOTS: usize = 64;
 /// Sparks emitted in the turn-complete dissolve burst.
 const EXIT_SPARKS: usize = 8;
 
-/// Where the comet orbits, measured as the composer is laid out. Each frame
-/// takes what the previous layout measured, so a composer that is no longer
-/// drawn leaves nothing behind.
+/// The boxes measured by the visible regions. Cached regions keep their
+/// measurements until they redraw or leave the layout.
 #[derive(Clone, Default)]
-pub struct RunnerGeometry {
-    /// The composer box.
-    pub track: Rc<Cell<Option<Rect>>>,
-    /// Set while a run waits for a composer to circle: the layer reads the
-    /// box before the app lays out, so the box's next measure asks for one
-    /// more frame instead of the layer polling for it.
-    waiting: Rc<Cell<bool>>,
+pub struct RunnerGeometry(Rc<RefCell<HashMap<String, Track>>>);
+
+#[derive(Clone, Copy)]
+struct Track {
+    owner: EntityId,
+    bounds: Rect,
+    color: Hsla,
 }
 
 fn rect(bounds: Bounds<Pixels>) -> Rect {
@@ -62,29 +57,36 @@ fn rect(bounds: Bounds<Pixels>) -> Rect {
     }
 }
 
-/// A zero-cost element writing the composer box into `geometry` as it is
-/// laid out, waking the layer once if a run was waiting for it.
-pub fn measure(geometry: &RunnerGeometry) -> impl IntoElement {
-    let track = geometry.track.clone();
-    let waiting = geometry.waiting.clone();
-    canvas(
-        move |bounds, window, _| {
-            track.set(Some(rect(bounds)));
-            if waiting.take() {
-                // `refresh` is ignored while drawing: ask for it next frame.
-                window.on_next_frame(|window, _| window.refresh());
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_full()
+impl RunnerGeometry {
+    pub(crate) fn clear_region(&self, owner: EntityId) {
+        self.0.borrow_mut().retain(|_, track| track.owner != owner);
+    }
+
+    pub(super) fn measure(&self, session_id: String, color: Hsla) -> impl IntoElement + use<> {
+        let tracks = self.0.clone();
+        canvas(
+            move |bounds, window, _| {
+                let bounds = rect(bounds);
+                if bounds.width() > 2.0 && bounds.height() > 2.0 {
+                    tracks.borrow_mut().insert(
+                        session_id,
+                        Track {
+                            owner: window.current_view(),
+                            bounds,
+                            color,
+                        },
+                    );
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
 }
 
 /// One run, from a turn's start until the exit sparks have faded.
 struct Comet {
-    session_id: String,
-    color: Hsla,
     last: Instant,
     /// Clockwise arc-length around the composer's inset border perimeter.
     dist: f32,
@@ -96,11 +98,9 @@ struct Comet {
 }
 
 impl Comet {
-    fn new(session_id: String, color: Hsla, now: Instant) -> Self {
+    fn new(now: Instant) -> Self {
         let seed = RandomState::new().hash_one(now) | 1;
         let mut comet = Self {
-            session_id,
-            color,
             last: now,
             dist: 0.0,
             perimeter: 0.0,
@@ -194,35 +194,6 @@ fn since(at: Instant, now: Instant) -> f32 {
     now.saturating_duration_since(at).as_secs_f32() * 1000.0
 }
 
-impl RunnerGeometry {
-    /// Forgets the last measurements; called as the app lays out again, so
-    /// a composer it no longer draws leaves nothing behind.
-    pub fn clear(&self) {
-        self.track.set(None);
-    }
-
-    /// The composer box as the app last laid it out.
-    fn current(&self) -> Option<Rect> {
-        self.track
-            .get()
-            .filter(|track| track.width() > 2.0 && track.height() > 2.0)
-    }
-}
-
-/// Snapshot of everything to paint for one frame of the 4-edge Forge ember.
-struct PaintSnapshot {
-    color: Hsla,
-    dark: bool,
-    reduced_motion: bool,
-    bw: f32,
-    bh: f32,
-    br: f32,
-    dist: f32,
-    head_intensity: f32,
-    tail_len: f32,
-    sparks: Vec<Spark>,
-}
-
 fn paint_dot(center: Point<Pixels>, radius: f32, color: Hsla, window: &mut Window) {
     if radius <= 0.05 || color.a <= 0.005 {
         return;
@@ -240,31 +211,33 @@ fn paint_dot(center: Point<Pixels>, radius: f32, color: Hsla, window: &mut Windo
     );
 }
 
-fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window) {
-    // Border centreline sits at `(PAD + 0.5, PAD + 0.5)` inside the canvas.
+fn paint_comet(track: Track, comet: Option<&Comet>, dark: bool, now: Instant, window: &mut Window) {
+    let (bw, bh, br) = border_box(track.bounds);
+    let color = track.color;
+    // The border centreline is half a pixel inside the measured composer.
     let to_pt = |bx: f32, by: f32| -> Point<Pixels> {
         point(
-            bounds.origin.x + px(PAD + 0.5 + bx),
-            bounds.origin.y + px(PAD + 0.5 + by),
+            px(track.bounds.left + 0.5 + bx),
+            px(track.bounds.top + 0.5 + by),
         )
     };
 
-    let (bloom_color, bright_color, core_color) = if snap.dark {
+    let (bloom_color, bright_color, core_color) = if dark {
         (
             Hsla {
-                h: snap.color.h,
-                s: (snap.color.s * 1.08).min(1.0),
-                l: snap.color.l.clamp(0.54, 0.68),
+                h: color.h,
+                s: (color.s * 1.08).min(1.0),
+                l: color.l.clamp(0.54, 0.68),
                 a: 1.0,
             },
             Hsla {
-                h: snap.color.h,
-                s: (snap.color.s * 1.05).min(1.0),
-                l: snap.color.l.clamp(0.68, 0.82),
+                h: color.h,
+                s: (color.s * 1.05).min(1.0),
+                l: color.l.clamp(0.68, 0.82),
                 a: 1.0,
             },
             Hsla {
-                h: snap.color.h,
+                h: color.h,
                 s: 0.25,
                 l: 0.97,
                 a: 1.0,
@@ -273,19 +246,19 @@ fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window
     } else {
         (
             Hsla {
-                h: snap.color.h,
-                s: (snap.color.s * 0.95).min(1.0),
-                l: snap.color.l.clamp(0.42, 0.56),
+                h: color.h,
+                s: (color.s * 0.95).min(1.0),
+                l: color.l.clamp(0.42, 0.56),
                 a: 1.0,
             },
             Hsla {
-                h: snap.color.h,
-                s: (snap.color.s * 1.0).min(1.0),
-                l: snap.color.l.clamp(0.46, 0.60),
+                h: color.h,
+                s: (color.s * 1.0).min(1.0),
+                l: color.l.clamp(0.46, 0.60),
                 a: 1.0,
             },
             Hsla {
-                h: snap.color.h,
+                h: color.h,
                 s: 0.35,
                 l: 0.92,
                 a: 1.0,
@@ -295,54 +268,78 @@ fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window
 
     // Reduced motion: calm luminous accent glow hugging all four rounded edges
     // (single bordered quad, zero path tessellation).
-    if snap.reduced_motion {
-        let box_bounds = Bounds::from_corners(to_pt(0.0, 0.0), to_pt(snap.bw, snap.bh));
+    let Some(comet) = comet else {
+        let box_bounds = Bounds::from_corners(to_pt(0.0, 0.0), to_pt(bw, bh));
         window.paint_quad(quad(
             box_bounds,
-            px(snap.br),
+            px(br),
             Hsla::transparent_black(),
             Edges::all(px(1.5)),
             bright_color.opacity(0.55),
             gpui::BorderStyle::Solid,
         ));
         return;
-    }
+    };
+
+    let head_intensity = comet
+        .exit_at
+        .map_or(1.0, |at| exit_head_intensity(since(at, now)));
+    let tail_len = tail_length(comet.perimeter) * head_intensity;
 
     // 1. Curved luminous comet tail hugging all four edges and rounded corners,
     // painted strictly as GPU-batched rounded quads (no per-frame CPU path tessellation).
-    if snap.tail_len > 1.0 && snap.head_intensity > 0.01 {
-        let k = snap.head_intensity;
-        let steps = ((snap.tail_len / TAIL_STEP_PX).ceil() as usize).clamp(8, MAX_TAIL_DOTS);
+    if tail_len > 1.0 && head_intensity > 0.01 {
+        let steps = ((tail_len / TAIL_STEP_PX).ceil() as usize).clamp(8, MAX_TAIL_DOTS);
         for i in 0..steps {
             // i = 0 is the faint tail tip, i = steps - 1 sits just behind the head.
             let frac = (i + 1) as f32 / steps as f32;
-            let d = snap.dist - (1.0 - frac) * snap.tail_len;
-            let p = sample_perimeter(d, snap.bw, snap.bh, snap.br);
+            let d = comet.dist - (1.0 - frac) * tail_len;
+            let p = sample_perimeter(d, bw, bh, br);
             let pt = to_pt(p.x, p.y);
-            let fade = frac * frac * k;
+            let fade = frac * frac * head_intensity;
 
             // Soft outer bloom on every second sample (radii overlap cleanly).
             if i % 2 == 0 {
-                paint_dot(pt, 1.4 + frac * 3.0, bloom_color.opacity(fade * 0.14), window);
+                paint_dot(
+                    pt,
+                    1.4 + frac * 3.0,
+                    bloom_color.opacity(fade * 0.14),
+                    window,
+                );
             }
             // Crisp glowing filament directly on the composer border.
-            paint_dot(pt, 0.55 + frac * 1.15, bright_color.opacity(fade * 0.82), window);
+            paint_dot(
+                pt,
+                0.55 + frac * 1.15,
+                bright_color.opacity(fade * 0.82),
+                window,
+            );
         }
     }
 
     // 2. Radiant ember head (soft bloom + bright jewel + white-hot core).
-    if snap.head_intensity > 0.01 {
-        let head = sample_perimeter(snap.dist, snap.bw, snap.bh, snap.br);
+    if head_intensity > 0.01 {
+        let head = sample_perimeter(comet.dist, bw, bh, br);
         let head_pt = to_pt(head.x, head.y);
-        let k = snap.head_intensity;
-        paint_dot(head_pt, 9.0 * (0.7 + 0.3 * k), bloom_color.opacity(0.16 * k), window);
-        paint_dot(head_pt, 5.0 * (0.75 + 0.25 * k), bright_color.opacity(0.42 * k), window);
+        let k = head_intensity;
+        paint_dot(
+            head_pt,
+            9.0 * (0.7 + 0.3 * k),
+            bloom_color.opacity(0.16 * k),
+            window,
+        );
+        paint_dot(
+            head_pt,
+            5.0 * (0.75 + 0.25 * k),
+            bright_color.opacity(0.42 * k),
+            window,
+        );
         paint_dot(head_pt, 2.6, bright_color.opacity(0.96 * k), window);
         paint_dot(head_pt, 1.3, core_color.opacity(k), window);
     }
 
     // 3. Outward floating ember sparks.
-    for spark in &snap.sparks {
+    for spark in &comet.sparks {
         let a = spark.alpha();
         if a <= 0.01 {
             continue;
@@ -354,142 +351,91 @@ fn paint_comet(bounds: Bounds<Pixels>, snap: &PaintSnapshot, window: &mut Window
     }
 }
 
-/// The comet's own view, beside the (cached) app in the window root. Its
-/// per-frame redraws re-render only this layer; the app's last frame is
-/// reused until the app itself changes.
+/// Steps and paints the visible comets after their regions have laid out.
+fn paint_runners(
+    app: &BenCodeApp,
+    comets: &mut HashMap<String, Comet>,
+    window: &mut Window,
+    cx: &App,
+) {
+    let tracks = app.runner_geometry.0.borrow();
+    let now = Instant::now();
+    let dark = cx.theme().is_dark();
+    let still = spinner::still(cx);
+    if still {
+        comets.clear();
+    } else {
+        comets.retain(|id, _| tracks.contains_key(id));
+    }
+
+    let mut animating = false;
+    for (id, &track) in tracks.iter() {
+        let busy = app.is_agent_running_in(id);
+        if still {
+            if busy {
+                paint_comet(track, None, dark, now, window);
+            }
+            continue;
+        }
+        if busy && !comets.contains_key(id) {
+            comets.insert(id.clone(), Comet::new(now));
+        }
+        if let Some(comet) = comets.get_mut(id) {
+            if comet.step(now, busy, track.bounds) {
+                paint_comet(track, Some(comet), dark, now, window);
+                animating = true;
+            } else {
+                comets.remove(id);
+            }
+        }
+    }
+    if animating && window.is_window_active() {
+        window.request_animation_frame();
+    }
+}
+
+/// The shared animation view beside the app shell. One frame request
+/// advances every visible comet while the cached regions reuse their paint.
 pub struct RunnerLayer {
     app: WeakEntity<BenCodeApp>,
-    comet: Option<Comet>,
-    frame: Option<Rect>,
+    comets: Rc<RefCell<HashMap<String, Comet>>>,
 }
 
 impl RunnerLayer {
     pub fn new(app: WeakEntity<BenCodeApp>) -> Self {
         Self {
             app,
-            comet: None,
-            frame: None,
+            comets: Default::default(),
         }
-    }
-
-    /// Steps the ember comet once per frame.
-    fn step(&mut self, window: &mut Window, cx: &App) {
-        let Some(app) = self.app.upgrade() else {
-            self.comet = None;
-            return;
-        };
-        let app = app.read(cx);
-        self.frame = app.runner_geometry.current();
-        if app.composer_mascot_off {
-            self.comet = None;
-            return;
-        }
-        let session = app.selected_session();
-        let busy_info = session
-            .filter(|s| app.is_agent_running_in(&s.id))
-            .map(|s| (s.id.clone(), app.project_color(&s.cwd)));
-        let now = Instant::now();
-
-        // A run belongs to one thread; switching threads starts fresh.
-        if self
-            .comet
-            .as_ref()
-            .is_some_and(|c| Some(&c.session_id) != app.selected_session_id.as_ref())
-        {
-            self.comet = None;
-        }
-        if let Some((_, color)) = &busy_info
-            && let Some(comet) = self.comet.as_mut()
-        {
-            comet.color = *color;
-        }
-        if self.comet.is_none() {
-            let Some((id, color)) = busy_info.clone() else {
-                return;
-            };
-            self.comet = Some(Comet::new(id, color, now));
-        }
-        let busy = busy_info.is_some();
-        // Hidden composer (a Surface or a Bot in view) or Reduce Motion: no
-        // frames are drawn for the comet. A finished run has nothing left
-        // to fade out along; a running one waits for the box's measure.
-        let still = spinner::still(cx);
-        let Some(track) = self.frame.filter(|_| !still) else {
-            if !busy {
-                self.comet = None;
-            }
-            app.runner_geometry
-                .waiting
-                .set(busy && self.frame.is_none());
-            return;
-        };
-        let alive = self
-            .comet
-            .as_mut()
-            .is_some_and(|comet| comet.step(now, busy, track));
-        if !alive {
-            self.comet = None;
-            return;
-        }
-        if window.is_window_active() {
-            window.request_animation_frame();
-        }
-    }
-
-    fn render_comet(&self, cx: &App) -> Option<AnyElement> {
-        let comet = self.comet.as_ref()?;
-        let track = self.frame?;
-        let now = Instant::now();
-        let reduced_motion = spinner::still(cx);
-        let (bw, bh, br) = border_box(track);
-        let perimeter = perimeter_length(bw, bh, br);
-        let head_intensity = match comet.exit_at {
-            Some(at) => exit_head_intensity(since(at, now)),
-            None => 1.0,
-        };
-        let tail_len = tail_length(perimeter) * head_intensity;
-        let snap = PaintSnapshot {
-            color: comet.color,
-            dark: cx.theme().is_dark(),
-            reduced_motion,
-            bw,
-            bh,
-            br,
-            dist: comet.dist,
-            head_intensity,
-            tail_len,
-            sparks: comet.sparks.clone(),
-        };
-        let origin_x = track.left - PAD;
-        let origin_y = track.top - PAD;
-        let width = track.width() + PAD * 2.0;
-        let height = track.height() + PAD * 2.0;
-
-        Some(
-            deferred(
-                anchored()
-                    .position(point(px(origin_x), px(origin_y)))
-                    .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, (), window, _| {
-                                paint_comet(bounds, &snap, window);
-                            },
-                        )
-                        .w(px(width))
-                        .h(px(height)),
-                    ),
-            )
-            .with_priority(1)
-            .into_any_element(),
-        )
     }
 }
 
 impl Render for RunnerLayer {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.step(window, cx);
-        self.render_comet(cx)
-            .unwrap_or_else(|| gpui::Empty.into_any_element())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let draw = self.app.upgrade().is_some_and(|app| {
+            let app = app.read(cx);
+            !app.composer_mascot_off && (app.is_agent_running() || !self.comets.borrow().is_empty())
+        });
+        if !draw {
+            self.comets.borrow_mut().clear();
+            return gpui::Empty.into_any_element();
+        }
+
+        let app = self.app.clone();
+        let comets = self.comets.clone();
+        deferred(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    if let Some(app) = app.upgrade() {
+                        paint_runners(app.read(cx), &mut comets.borrow_mut(), window, cx);
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+        .with_priority(1)
+        .into_any_element()
     }
 }

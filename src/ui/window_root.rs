@@ -48,9 +48,8 @@ impl Render for WindowRoot {
             });
         }
         // The selection's layer goes first, so that its listeners run
-        // after every element's; the runner layer reads the composer
-        // geometry the app measured last frame before the app lays out
-        // again.
+        // after every element's. The runner defers painting until the
+        // visible composers have measured their boxes.
         div()
             .size_full()
             .relative()

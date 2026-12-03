@@ -577,9 +577,10 @@ impl BenCodeApp {
             .child(
                 div()
                     .relative()
-                    .when(focused, |el| {
-                        el.child(runner_view::measure(&self.runner_geometry))
-                    })
+                    .children(session.filter(|_| !self.composer_mascot_off).map(|s| {
+                        self.runner_geometry
+                            .measure(s.id.clone(), self.project_color(&s.cwd))
+                    }))
                     // A press anywhere on the box that no button took
                     // (buttons prevent default) puts the caret in the prompt;
                     // an open popover keeps its own focus.

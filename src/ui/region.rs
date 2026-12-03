@@ -23,6 +23,7 @@ use gpui::{
 };
 
 use crate::app::BenCodeApp;
+use crate::ui::composer::runner_view::RunnerGeometry;
 use crate::ui::pane_tree::PaneFrame;
 use crate::ui::status::UsageChipVariant;
 
@@ -83,12 +84,18 @@ type Follow = Rc<dyn Fn(&mut Context<RegionView>) -> Subscription>;
 
 impl Render for RegionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Its marks are recorded again as it lays them out.
-        crate::ui::marks::clear_region(cx.entity_id());
+        // Its marks and composer boxes are recorded again as it lays them out.
+        let owner = cx.entity_id();
+        crate::ui::marks::clear_region(owner);
         let kind = self.kind.clone();
-        let drawn = self.app.update(cx, |app, cx| match &kind {
-            RegionKind::Fixed(region) => app.render_region(*region, window, cx),
-            RegionKind::Pane(session_id) => app.render_pane_region(session_id, cx),
+        let drawn = self.app.update(cx, |app, cx| {
+            if matches!(kind, RegionKind::Pane(_) | RegionKind::Fixed(Region::Bot)) {
+                app.runner_geometry.clear_region(owner);
+            }
+            match &kind {
+                RegionKind::Fixed(region) => app.render_region(*region, window, cx),
+                RegionKind::Pane(session_id) => app.render_pane_region(session_id, cx),
+            }
         });
         let content = match drawn {
             Ok(element) => element,
@@ -226,10 +233,13 @@ impl Regions {
 
     /// Forgets the marks of the regions not drawn this frame, and the
     /// panes no longer shown.
-    fn settle_undrawn(&mut self, drawn: &[Region]) {
+    fn settle_undrawn(&mut self, drawn: &[Region], runner: &RunnerGeometry) {
         for (region, view) in &self.views {
             if !drawn.contains(region) {
                 crate::ui::marks::clear_region(view.entity_id());
+                if *region == Region::Bot {
+                    runner.clear_region(view.entity_id());
+                }
             }
         }
         let shown = &self.panes_drawn;
@@ -237,6 +247,7 @@ impl Regions {
             let keep = shown.contains(session_id);
             if !keep {
                 crate::ui::marks::forget_region(view.entity_id());
+                runner.clear_region(view.entity_id());
             }
             keep
         });
@@ -327,10 +338,6 @@ impl BenCodeApp {
 
     /// Draws the chat pane of `session_id` as its region.
     fn render_pane_region(&mut self, session_id: &str, cx: &mut Context<Self>) -> AnyElement {
-        // The runner runs on the focused composer and its pane's chevron.
-        if self.selected_session_id.as_deref() == Some(session_id) {
-            self.runner_geometry.clear();
-        }
         let in_split = self
             .active_layout()
             .is_some_and(|layout| crate::ui::layout::leaf_count(layout) > 1);
@@ -342,11 +349,8 @@ impl BenCodeApp {
         self.render_session_pane(session_id, frame, cx)
     }
 
-    /// Draws one region. What a region measures or places as it is drawn
-    /// (the runner's geometry, a page's box) is reset
-    /// here, by the region that sets it, so a region reused as painted
-    /// keeps what it set; the shell resets it while the region is not
-    /// drawn at all (`settle_undrawn_regions`).
+    /// Draws one region. A page's box is reset by the region that sets it
+    /// or by the shell when that region is hidden (`settle_undrawn_regions`).
     pub(crate) fn render_region(
         &mut self,
         region: Region,
@@ -380,11 +384,6 @@ impl BenCodeApp {
                 .render_surface(window, cx)
                 .unwrap_or_else(|| div().into_any_element()),
             Region::Bot => {
-                // Its chat, or the session it shows, may be the focused
-                // composer the runner runs on.
-                if self.bot_holds_selected() {
-                    self.runner_geometry.clear();
-                }
                 self.artifacts.page_drawn.set(false);
                 let bot = self
                     .render_bot_view(cx)
@@ -395,26 +394,10 @@ impl BenCodeApp {
         }
     }
 
-    /// Whether the selected thread is drawn in the Bot's region: its
-    /// chat, or the session it shows over the Overview.
-    fn bot_holds_selected(&self) -> bool {
-        let selected = self.selected_session_id.as_deref();
-        selected.is_some()
-            && (selected == self.bot_view_session() || selected == self.bot_shown_session())
-    }
-
     /// Resets what the regions not drawn this frame measured or placed:
     /// the shell calls this with the regions it laid out.
     pub(crate) fn settle_undrawn_regions(&mut self, drawn: &[Region]) {
-        self.regions.settle_undrawn(drawn);
-        let focused_drawn = self
-            .selected_session_id
-            .as_ref()
-            .is_some_and(|id| self.regions.panes_drawn.contains(id))
-            || (drawn.contains(&Region::Bot) && self.bot_holds_selected());
-        if !focused_drawn {
-            self.runner_geometry.clear();
-        }
+        self.regions.settle_undrawn(drawn, &self.runner_geometry);
         self.file_pane_drawn = drawn.contains(&Region::FilePane);
         if !self.file_pane_drawn {
             self.browser.drawn.set(None);
