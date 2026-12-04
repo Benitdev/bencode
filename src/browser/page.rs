@@ -168,6 +168,9 @@ impl Page {
 
     /// Where the view is, as WebKit has it.
     pub fn url(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        return super::snapshot::url(&self.view);
+        #[cfg(not(target_os = "macos"))]
         self.view.url().ok()
     }
 

@@ -1,12 +1,13 @@
 //! What wry does not pass on from a WKWebView. A PNG of what it shows
 //! (`takeSnapshotWithConfiguration:`): the page draws in WebKit's own
-//! process, so the view cannot be drawn into a bitmap from here. And
-//! whether it is loading, whether it has the keyboard, and a reload that
-//! skips the cache.
+//! process, so the view cannot be drawn into a bitmap from here. And its
+//! address without panicking on `nil`, whether it is loading, whether it
+//! has the keyboard, and a reload that skips the cache.
 
 #![allow(unexpected_cfgs)]
 
 use std::cell::RefCell;
+use std::ffi::{CStr, c_char};
 
 use anyhow::{Result, anyhow};
 use block::ConcreteBlock;
@@ -23,6 +24,33 @@ const PNG: usize = 4;
 pub struct Limit {
     pub view_width: f64,
     pub max_pixels: u32,
+}
+
+/// `WKWebView.URL.absoluteString`, or `None` when WebKit has no committed
+/// address yet (e.g. an initial load that failed or has not committed).
+/// wry's `WebView::url` unwraps `WKWebView.URL` and panics on `nil`.
+pub fn url(view: &wry::WebView) -> Option<String> {
+    let webview = view.webview();
+    let webview: Id = &*webview as *const _ as Id;
+    unsafe { ns_url_string(msg_send![webview, URL]) }
+}
+
+unsafe fn ns_url_string(ns_url: Id) -> Option<String> {
+    if ns_url.is_null() {
+        return None;
+    }
+    unsafe {
+        let absolute: Id = msg_send![ns_url, absoluteString];
+        if absolute.is_null() {
+            return None;
+        }
+        let utf8: *const c_char = msg_send![absolute, UTF8String];
+        if utf8.is_null() {
+            return None;
+        }
+        let text = CStr::from_ptr(utf8).to_string_lossy();
+        (!text.is_empty()).then(|| text.into_owned())
+    }
 }
 
 /// `WKWebView.isLoading`: a load asked for, under way, or neither.
@@ -148,5 +176,27 @@ unsafe fn png_bytes(image: Id) -> Result<Vec<u8>> {
             return Err(anyhow!("the snapshot is empty"));
         }
         Ok(std::slice::from_raw_parts(bytes, length).to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ns_url_string_handles_nil_and_valid_urls() {
+        objc::rc::autoreleasepool(|| unsafe {
+            assert_eq!(ns_url_string(std::ptr::null_mut()), None);
+
+            let raw: Id = msg_send![
+                class!(NSString),
+                stringWithUTF8String: c"http://localhost:3000/app?q=1#top".as_ptr()
+            ];
+            let ns_url: Id = msg_send![class!(NSURL), URLWithString: raw];
+            assert_eq!(
+                ns_url_string(ns_url).as_deref(),
+                Some("http://localhost:3000/app?q=1#top")
+            );
+        });
     }
 }
