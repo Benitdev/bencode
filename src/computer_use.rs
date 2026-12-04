@@ -451,10 +451,17 @@ impl Action {
                     }
                     Self::Wait(std::time::Duration::from_millis(ms))
                 }
-                "wait_ui" | "waitUi" => Self::WaitUi(
-                    windows::WaitUi::parse(step_args)
-                        .with_context(|| format!("Step {} (wait_ui): invalid args", idx + 1))?,
-                ),
+                "wait_ui" | "waitUi" => {
+                    let wait_ui = windows::WaitUi::parse(step_args)
+                        .with_context(|| format!("Step {} (wait_ui): invalid args", idx + 1))?;
+                    total_wait_ms = total_wait_ms.saturating_add(wait_ui.timeout_ms());
+                    if total_wait_ms > MAX_BATCH_WAIT_MS {
+                        bail!(
+                            "Total wait time in computer_batch cannot exceed {MAX_BATCH_WAIT_MS}ms."
+                        );
+                    }
+                    Self::WaitUi(wait_ui)
+                }
                 "batch" => bail!("Step {}: nested computer_batch is not allowed.", idx + 1),
                 other => {
                     let canonical = match other {
@@ -552,6 +559,19 @@ impl Desktop {
     }
 
     fn execute(&self, turn: u64, grant: &Grant, action: Action) -> Result<ToolReply> {
+        self.execute_with_deadline(turn, grant, action, None)
+    }
+
+    fn execute_with_deadline(
+        &self,
+        turn: u64,
+        grant: &Grant,
+        action: Action,
+        batch_deadline: Option<std::time::Instant>,
+    ) -> Result<ToolReply> {
+        if batch_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            bail!("Batch timed out before completing all steps.");
+        }
         match action {
             // Opening an app and waiting touch no frame and send no input: run outside the lock.
             Action::OpenApp(bundle_id) => {
@@ -574,7 +594,7 @@ impl Desktop {
                 }))
             }
             Action::Wait(duration) => {
-                sleep_checked(duration, grant)?;
+                sleep_checked(duration, batch_deadline, grant)?;
                 Ok(ToolReply::text(format!(
                     "Waited {}ms.",
                     duration.as_millis()
@@ -587,6 +607,9 @@ impl Desktop {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Computer Use worker failed."))?;
                 grant.check()?;
+                if batch_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                    bail!("Batch timed out before completing all steps.");
+                }
                 let reply = match other {
                     Action::Displays => screen::displays()?,
                     Action::Screenshot {
@@ -610,7 +633,9 @@ impl Desktop {
                     Action::Windows(request) => windows::list(request.include_hidden, request.pid)?,
                     Action::Window(request) => request.perform(turn, &mut state.ui, grant)?,
                     Action::Ui(request) => request.perform(turn, &mut state.ui, grant)?,
-                    Action::WaitUi(request) => request.perform(turn, &mut state.ui, grant)?,
+                    Action::WaitUi(request) => {
+                        request.perform(turn, &mut state.ui, grant, batch_deadline)?
+                    }
                     Action::Mouse(mouse) => {
                         grant.input(|held| mouse.perform(turn, &state.frames, held, grant))?;
                         ToolReply::text("Mouse action completed.")
@@ -637,17 +662,21 @@ impl Desktop {
         let total = steps.len();
         let mut results = Vec::with_capacity(total);
         let mut last_image: Option<(String, Option<String>)> = None;
+        // Stop well before the MCP bridge's 90s CALL_TIMEOUT so a timed-out
+        // batch never continues sending desktop input after the client gave up.
+        let batch_deadline = std::time::Instant::now() + MAX_BATCH_DURATION;
         for (idx, step) in steps.into_iter().enumerate() {
-            let reply = match self.execute(turn, grant, step.action) {
-                Ok(reply) => reply,
-                Err(err) => {
-                    // Never leave a modifier or mouse button stuck down when a batch aborts mid-sequence.
-                    grant.release_input();
-                    return Err(err).with_context(|| {
-                        format!("Step {}/{total} ({}) failed", idx + 1, step.tool)
-                    });
-                }
-            };
+            let reply =
+                match self.execute_with_deadline(turn, grant, step.action, Some(batch_deadline)) {
+                    Ok(reply) => reply,
+                    Err(err) => {
+                        // Never leave a modifier or mouse button stuck down when a batch aborts mid-sequence.
+                        grant.release_input();
+                        return Err(err).with_context(|| {
+                            format!("Step {}/{total} ({}) failed", idx + 1, step.tool)
+                        });
+                    }
+                };
             if let Some(image) = reply.image {
                 last_image = Some((image, reply.image_mime));
             }
@@ -673,12 +702,24 @@ impl Desktop {
     }
 }
 
-fn sleep_checked(duration: std::time::Duration, grant: &Grant) -> Result<()> {
-    let deadline = std::time::Instant::now() + duration;
+/// Hard wall-clock cap for a single `computer_batch` call (safely below
+/// `mcp::bridge::CALL_TIMEOUT` of 90s).
+const MAX_BATCH_DURATION: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn sleep_checked(
+    duration: std::time::Duration,
+    batch_deadline: Option<std::time::Instant>,
+    grant: &Grant,
+) -> Result<()> {
+    let target = std::time::Instant::now() + duration;
+    let deadline = batch_deadline.map_or(target, |cap| target.min(cap));
     loop {
         grant.check()?;
         let now = std::time::Instant::now();
         if now >= deadline {
+            if batch_deadline.is_some_and(|cap| now >= cap && cap < target) {
+                bail!("Batch timed out during wait.");
+            }
             return Ok(());
         }
         std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(50)));
@@ -974,6 +1015,31 @@ mod tests {
                 })
             )
             .is_err()
+        );
+        // wait_ui timeouts count toward the same 15s total batch wait budget.
+        assert!(
+            Action::parse(
+                "computer_batch",
+                json!({
+                    "steps": [
+                        {"tool": "wait_ui", "args": {"query": "Save", "timeoutMs": 10000}},
+                        {"tool": "wait_ui", "args": {"query": "Done", "timeoutMs": 6000}}
+                    ]
+                })
+            )
+            .is_err()
+        );
+        assert!(
+            Action::parse(
+                "computer_batch",
+                json!({
+                    "steps": [
+                        {"tool": "wait", "args": {"ms": 5000}},
+                        {"tool": "wait_ui", "args": {"query": "Save", "timeoutMs": 10000}}
+                    ]
+                })
+            )
+            .is_ok()
         );
     }
 

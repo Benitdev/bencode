@@ -99,6 +99,24 @@ impl EnabledToolsets {
     }
 }
 
+fn resolve_toolsets_spec(
+    explicit_arg: Option<&str>,
+    env_bencode: Option<&str>,
+    env_enable: Option<&str>,
+    default_arg: Option<&str>,
+) -> String {
+    let non_empty = |opt: Option<&str>| {
+        opt.map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    non_empty(explicit_arg)
+        .or_else(|| non_empty(env_bencode))
+        .or_else(|| non_empty(env_enable))
+        .or_else(|| non_empty(default_arg))
+        .unwrap_or_default()
+}
+
 /// Runs the MCP server when `main` was started as one; returns the exit
 /// code. `None`: this is the app.
 pub fn run_from_args() -> Option<i32> {
@@ -107,6 +125,7 @@ pub fn run_from_args() -> Option<i32> {
         return None;
     }
     let mut toolsets_arg: Option<String> = None;
+    let mut default_toolsets_arg: Option<String> = None;
     while let Some(arg) = args.next() {
         if let Some(rest) = arg.strip_prefix("--toolsets=") {
             toolsets_arg = Some(rest.to_string());
@@ -114,12 +133,20 @@ pub fn run_from_args() -> Option<i32> {
             toolsets_arg = args.next();
         } else if let Some(rest) = arg.strip_prefix("--enable-toolsets=") {
             toolsets_arg = Some(rest.to_string());
+        } else if let Some(rest) = arg.strip_prefix("--default-toolsets=") {
+            default_toolsets_arg = Some(rest.to_string());
+        } else if arg == "--default-toolsets" {
+            default_toolsets_arg = args.next();
         }
     }
-    let spec = toolsets_arg
-        .or_else(|| std::env::var("BENCODE_BACKLOG_TOOLSETS").ok())
-        .or_else(|| std::env::var("ENABLE_TOOLSETS").ok())
-        .unwrap_or_default();
+    let env_bencode = std::env::var("BENCODE_BACKLOG_TOOLSETS").ok();
+    let env_enable = std::env::var("ENABLE_TOOLSETS").ok();
+    let spec = resolve_toolsets_spec(
+        toolsets_arg.as_deref(),
+        env_bencode.as_deref(),
+        env_enable.as_deref(),
+        default_toolsets_arg.as_deref(),
+    );
     let server = Backlog {
         enabled: EnabledToolsets::from_spec(&spec),
     };
@@ -132,7 +159,9 @@ pub fn launch(include_git: bool) -> anyhow::Result<bencode_core::mcp::McpLaunch>
     let exe = std::env::current_exe().context("cannot find BenCode's executable")?;
     let mut args = vec![MCP_ARG.to_string()];
     if !include_git {
-        args.push(format!("--toolsets={DEFAULT_APP_TOOLSETS}"));
+        // Use `--default-toolsets` so user-configured `BENCODE_BACKLOG_TOOLSETS`
+        // or `ENABLE_TOOLSETS` still take precedence over the app's default.
+        args.push(format!("--default-toolsets={DEFAULT_APP_TOOLSETS}"));
     }
     Ok(bencode_core::mcp::McpLaunch {
         name: bencode_core::mcp::BACKLOG_SERVER.to_string(),
@@ -936,6 +965,64 @@ mod tests {
         )
         .unwrap();
         assert_eq!(denied["result"]["isError"], true);
+
+        // User env restrictions must override the app's `--default-toolsets`.
+        assert_eq!(
+            resolve_toolsets_spec(None, Some("space"), None, Some(DEFAULT_APP_TOOLSETS)),
+            "space"
+        );
+        assert_eq!(
+            resolve_toolsets_spec(None, None, Some("wiki"), Some(DEFAULT_APP_TOOLSETS)),
+            "wiki"
+        );
+        // Explicit `--toolsets` still wins over env; empty env falls back to default.
+        assert_eq!(
+            resolve_toolsets_spec(
+                Some("project"),
+                Some("space"),
+                None,
+                Some(DEFAULT_APP_TOOLSETS)
+            ),
+            "project"
+        );
+        assert_eq!(
+            resolve_toolsets_spec(None, Some("  "), None, Some(DEFAULT_APP_TOOLSETS)),
+            DEFAULT_APP_TOOLSETS
+        );
+        // `launch(false)` emits `--default-toolsets=...`, never overriding env.
+        let launched = launch(false).unwrap();
+        assert!(
+            launched
+                .args
+                .iter()
+                .any(|a| a == &format!("--default-toolsets={DEFAULT_APP_TOOLSETS}")),
+            "{:?}",
+            launched.args
+        );
+        assert!(
+            !launched.args.iter().any(|a| a.starts_with("--toolsets")),
+            "{:?}",
+            launched.args
+        );
+        // Clearable update fields advertise nullable schemas matching the handler.
+        let update_tool = tools
+            .iter()
+            .find(|t| t["name"] == "backlog_update_issue")
+            .unwrap();
+        for field in [
+            "description",
+            "assignee",
+            "resolution",
+            "parentIssue",
+            "startDate",
+            "dueDate",
+        ] {
+            assert_eq!(
+                update_tool["inputSchema"]["properties"][field]["type"],
+                json!(["string", "null"]),
+                "expected {field} to accept null in backlog_update_issue schema"
+            );
+        }
     }
 
     #[test]

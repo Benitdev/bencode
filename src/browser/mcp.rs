@@ -165,11 +165,23 @@ fn tools() -> Value {
         },
         {
             "name": "browser_fill_form",
-            "description": "Fill multiple form fields.",
+            "description": "Fill multiple form fields (each: ref/selector + value/values/checked).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "fields": { "type": "array", "items": { "type": "object" } },
+                    "fields": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "ref": { "type": "integer" },
+                                "selector": { "type": "string" },
+                                "value": {},
+                                "values": { "type": "array", "items": { "type": "string" } },
+                                "checked": { "type": "boolean" },
+                            },
+                        },
+                    },
                     "submit": { "type": "boolean" },
                 },
                 "required": ["fields"],
@@ -339,6 +351,17 @@ mod tests {
                 .iter()
                 .all(|t| t["name"].as_str().unwrap().starts_with("browser_"))
         );
+        let fill_form = tools
+            .iter()
+            .find(|t| t["name"] == "browser_fill_form")
+            .unwrap();
+        let item_props = &fill_form["inputSchema"]["properties"]["fields"]["items"]["properties"];
+        for key in ["ref", "selector", "value", "values", "checked"] {
+            assert!(
+                item_props.get(key).is_some(),
+                "browser_fill_form item schema missing {key}"
+            );
+        }
         for expected in [
             "browser_navigate",
             "browser_tabs",

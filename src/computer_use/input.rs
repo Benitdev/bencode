@@ -262,9 +262,10 @@ impl Mouse {
 
         grant.check()?;
         // Hover first when moving from elsewhere so tracking areas, menus and
-        // web views register pointer entry; skip the wait if already there.
-        let already_there = held
-            .last_pointer
+        // web views register pointer entry; check the real system cursor so
+        // physical mouse movement by the user never misdirects scrolls/clicks.
+        let already_there = pointer(&source)
+            .ok()
             .is_some_and(|p| (p.x - position.x).abs() <= 2.0 && (p.y - position.y).abs() <= 2.0);
         if held.buttons.is_empty()
             && !already_there
@@ -343,8 +344,8 @@ pub fn click_point(position: CGPoint, count: i64, held: &mut Held, grant: &Grant
     let source = event_source()?;
     let flags = held.flags(None);
     grant.check()?;
-    let already_there = held
-        .last_pointer
+    let already_there = pointer(&source)
+        .ok()
         .is_some_and(|p| (p.x - position.x).abs() <= 2.0 && (p.y - position.y).abs() <= 2.0);
     if held.buttons.is_empty() && !already_there {
         post(&mouse_event(

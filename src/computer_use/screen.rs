@@ -646,7 +646,11 @@ fn modern_capture(
                     }
                     Ok(filter as usize)
                 };
-                let _ = tx_filter.send(build());
+                let result = build();
+                if let Err(std::sync::mpsc::SendError(Ok(ptr))) = tx_filter.send(result) {
+                    // Receiver already timed out and dropped; release the retained filter.
+                    let _: () = msg_send![ptr as Id, release];
+                }
             });
         })
         .copy();

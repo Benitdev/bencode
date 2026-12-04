@@ -84,6 +84,15 @@ impl Clone for Element {
     }
 }
 
+/// One hop along an AX child path, remembering whether the index came from
+/// `AXVisibleChildren` or `AXChildren` so stale-handle fallback walks the
+/// exact same child list that `outline` indexed into.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PathStep {
+    index: isize,
+    visible_children: bool,
+}
+
 /// Per-turn short ref (`e1`, `e2`, …) and AX window cache so `control` avoids
 /// re-scanning `AXWindows` and re-walking `AXChildren` paths on every action.
 #[derive(Default)]
@@ -91,13 +100,14 @@ pub struct UiCache {
     owner: Option<u64>,
     next_ref: u64,
     refs: HashMap<String, CachedRef>,
+    ref_order: VecDeque<String>,
     windows: HashMap<u32, Element>,
 }
 
 struct CachedRef {
     window_id: u32,
     element: Element,
-    path: Vec<isize>,
+    path: Vec<PathStep>,
     fingerprint: String,
 }
 
@@ -105,6 +115,7 @@ impl UiCache {
     fn reset_if_new_turn(&mut self, turn: u64) {
         if self.owner != Some(turn) {
             self.refs.clear();
+            self.ref_order.clear();
             self.windows.clear();
             self.next_ref = 0;
             self.owner = Some(turn);
@@ -134,21 +145,30 @@ impl UiCache {
         turn: u64,
         window_id: u32,
         element: Element,
-        path: &[usize],
+        path: &[PathStep],
         fingerprint: String,
     ) -> String {
         self.reset_if_new_turn(turn);
-        if self.refs.len() >= MAX_CACHED_REFS {
-            self.refs.clear();
+        // Evict only the oldest refs (FIFO) so refs allocated earlier in the
+        // same outline (<= MAX_NODES_CAP = 250 < MAX_CACHED_REFS = 600) are
+        // never invalidated mid-outline.
+        while self.refs.len() >= MAX_CACHED_REFS {
+            if let Some(oldest) = self.ref_order.pop_front() {
+                self.refs.remove(&oldest);
+            } else {
+                self.refs.clear();
+                break;
+            }
         }
         self.next_ref += 1;
         let id = format!("e{}", self.next_ref);
+        self.ref_order.push_back(id.clone());
         self.refs.insert(
             id.clone(),
             CachedRef {
                 window_id,
                 element,
-                path: path.iter().map(|&idx| idx as isize).collect(),
+                path: path.to_vec(),
                 fingerprint,
             },
         );
@@ -371,7 +391,8 @@ impl Element {
 
     /// Reads `AXRole` + children (`AXVisibleChildren` preferred for scrollable
     /// lists/tables, falling back to `AXChildren`) in a single IPC call.
-    fn role_and_children(&self) -> (String, Option<CFArray>) {
+    /// Returns `(role, Some((children, came_from_visible_children)))`.
+    fn role_and_children(&self) -> (String, Option<(CFArray, bool)>) {
         if let Some(vals) = self.attributes(&["AXRole", "AXVisibleChildren", "AXChildren"]) {
             let role = vals[0]
                 .as_ref()
@@ -381,9 +402,12 @@ impl Element {
             let visible = vals[1].as_ref().and_then(|v| v.downcast::<CFArray>());
             let all = vals[2].as_ref().and_then(|v| v.downcast::<CFArray>());
             let children = if prefers_visible_children(&role) {
-                visible.filter(|c| !c.is_empty()).or(all)
+                visible
+                    .filter(|c| !c.is_empty())
+                    .map(|c| (c, true))
+                    .or_else(|| all.map(|c| (c, false)))
             } else {
-                all
+                all.map(|c| (c, false))
             };
             return (role, children);
         }
@@ -391,9 +415,10 @@ impl Element {
         let children = if prefers_visible_children(&role) {
             self.array("AXVisibleChildren")
                 .filter(|c| !c.is_empty())
-                .or_else(|| self.array("AXChildren"))
+                .map(|c| (c, true))
+                .or_else(|| self.array("AXChildren").map(|c| (c, false)))
         } else {
-            self.array("AXChildren")
+            self.array("AXChildren").map(|c| (c, false))
         };
         (role, children)
     }
@@ -498,6 +523,19 @@ impl Element {
         cache: &mut UiCache,
         grant: &Grant,
     ) -> Result<OutlineResult> {
+        self.outline_with_deadline(app, turn, window_id, options, None, cache, grant)
+    }
+
+    pub fn outline_with_deadline(
+        &self,
+        app: &Element,
+        turn: u64,
+        window_id: u32,
+        options: &OutlineOptions,
+        deadline_cap: Option<Instant>,
+        cache: &mut UiCache,
+        grant: &Grant,
+    ) -> Result<OutlineResult> {
         let limit = options
             .limit
             .unwrap_or(DEFAULT_MAX_NODES)
@@ -509,6 +547,10 @@ impl Element {
             .filter(|q| !q.is_empty())
             .map(str::to_lowercase);
         let focused = app.child("AXFocusedUIElement");
+        let capped_deadline = || {
+            let default_deadline = Instant::now() + MAX_WALK;
+            deadline_cap.map_or(default_deadline, |cap| default_deadline.min(cap))
+        };
 
         let mut outline = Outline {
             grant,
@@ -516,7 +558,7 @@ impl Element {
             turn,
             window_id,
             focused,
-            deadline: Instant::now() + MAX_WALK,
+            deadline: capped_deadline(),
             limit,
             query,
             interactive_only: options.interactive_only,
@@ -528,11 +570,14 @@ impl Element {
 
         // Electron/Chromium apps often return an empty AX tree until enhanced
         // accessibility is enabled on the application; retry once if empty.
-        if outline.entries.is_empty() && outline.visited <= 3 {
+        if outline.entries.is_empty()
+            && outline.visited <= 3
+            && deadline_cap.is_none_or(|cap| Instant::now() < cap)
+        {
             app.enable_enhanced_accessibility();
             outline.visited = 0;
             outline.truncated = false;
-            outline.deadline = Instant::now() + MAX_WALK;
+            outline.deadline = capped_deadline();
             outline.walk(self)?;
         }
 
@@ -578,32 +623,7 @@ impl Element {
             limit: Some(12),
         };
         let result = self.outline(app, turn, window_id, &opts, cache, grant)?;
-        if result.entries.is_empty() {
-            bail!("No interactive control matching {query:?} found in window {window_id}.");
-        }
-        // Prefer an exact case-insensitive label match if one exists uniquely.
-        let lower = query.trim().to_lowercase();
-        let exact: Vec<&OutlineEntry> = result
-            .entries
-            .iter()
-            .filter(|e| e.label.trim().to_lowercase() == lower)
-            .collect();
-        let chosen = if exact.len() == 1 {
-            exact[0]
-        } else if result.entries.len() == 1 {
-            &result.entries[0]
-        } else {
-            let preview: Vec<String> = result
-                .entries
-                .iter()
-                .take(8)
-                .map(OutlineEntry::format_line)
-                .collect();
-            bail!(
-                "Multiple controls match {query:?}; pass element ref explicitly:\n{}",
-                preview.join("\n")
-            );
-        };
+        let chosen = select_query_match(query, window_id, &result)?;
         let target = self.resolve_ref(&chosen.ref_id, turn, window_id, cache, grant)?;
         perform_control(&target, verb, text, window_id, window_bounds, grant)?;
         Ok(chosen.format_line())
@@ -641,33 +661,47 @@ impl Element {
         let (path, fingerprint) = reference
             .split_once(':')
             .context("Use an element ref from computer_ui outline (e.g. e1).")?;
-        let indices: Vec<isize> = if path.is_empty() {
+        let steps: Vec<PathStep> = if path.is_empty() {
             Vec::new()
         } else {
             path.split('.')
-                .map(str::parse)
+                .map(|part| {
+                    part.parse::<isize>().map(|index| PathStep {
+                        index,
+                        visible_children: false,
+                    })
+                })
                 .collect::<std::result::Result<_, _>>()?
         };
-        let current = self.walk_path(&indices, grant)?;
+        let current = self.walk_path(&steps, grant)?;
         if fingerprint != current.description().fingerprint() {
             bail!("The element changed. Request a fresh outline.");
         }
         Ok(current)
     }
 
-    fn walk_path(&self, path: &[isize], grant: &Grant) -> Result<Element> {
+    fn walk_path(&self, path: &[PathStep], grant: &Grant) -> Result<Element> {
         if path.len() > MAX_DEPTH {
             bail!("Invalid element reference. Request a fresh outline.");
         }
         let mut current = Self(self.0.clone());
-        for &index in path {
+        for &step in path {
             grant.check()?;
-            if index < 0 {
+            if step.index < 0 {
                 bail!("Invalid element reference.");
             }
+            let attr = if step.visible_children {
+                "AXVisibleChildren"
+            } else {
+                "AXChildren"
+            };
             current = current
-                .array("AXChildren")
-                .and_then(|children| children.get(index).and_then(|value| element_ref(*value)))
+                .array(attr)
+                .and_then(|children| {
+                    children
+                        .get(step.index)
+                        .and_then(|value| element_ref(*value))
+                })
                 .context("The element changed. Request a fresh outline.")?;
         }
         Ok(current)
@@ -718,6 +752,52 @@ impl Element {
             identifier,
         }
     }
+}
+
+fn select_query_match<'a>(
+    query: &str,
+    window_id: u32,
+    result: &'a OutlineResult,
+) -> Result<&'a OutlineEntry> {
+    if result.entries.is_empty() {
+        bail!("No interactive control matching {query:?} found in window {window_id}.");
+    }
+    if result.truncated {
+        let preview: Vec<String> = result
+            .entries
+            .iter()
+            .take(8)
+            .map(OutlineEntry::format_line)
+            .collect();
+        bail!(
+            "Outline for {query:?} was truncated before checking the whole window; \
+             pass an element ref explicitly:\n{}",
+            preview.join("\n")
+        );
+    }
+    // Prefer an exact case-insensitive label match if one exists uniquely.
+    let lower = query.trim().to_lowercase();
+    let exact: Vec<&OutlineEntry> = result
+        .entries
+        .iter()
+        .filter(|e| e.label.trim().to_lowercase() == lower)
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    if result.entries.len() == 1 {
+        return Ok(&result.entries[0]);
+    }
+    let preview: Vec<String> = result
+        .entries
+        .iter()
+        .take(8)
+        .map(OutlineEntry::format_line)
+        .collect();
+    bail!(
+        "Multiple controls match {query:?}; pass element ref explicitly:\n{}",
+        preview.join("\n")
+    );
 }
 
 fn perform_control(
@@ -1020,7 +1100,7 @@ impl Outline<'_> {
     /// so toolbars, sidebars and main content are all reached within budget.
     fn walk(&mut self, root: &Element) -> Result<()> {
         let mut queue = VecDeque::new();
-        queue.push_back((Element(root.0.clone()), Vec::<usize>::new(), false));
+        queue.push_back((Element(root.0.clone()), Vec::<PathStep>::new(), false));
 
         while let Some((element, path, in_list_item)) = queue.pop_front() {
             self.grant.check()?;
@@ -1034,12 +1114,12 @@ impl Outline<'_> {
                 continue;
             }
 
-            let has_children = children.as_ref().is_some_and(|c| !c.is_empty());
+            let has_children = children.as_ref().is_some_and(|(c, _)| !c.is_empty());
             let child_in_list_item = in_list_item || is_list_item_role(&role);
 
             // Enqueue children before deciding whether to emit this node so
             // skipping a container never hides its descendants.
-            if let Some(children) = children {
+            if let Some((children, visible_children)) = children {
                 if path.len() >= MAX_DEPTH {
                     self.truncated |= !children.is_empty();
                 } else {
@@ -1047,7 +1127,10 @@ impl Outline<'_> {
                         if let Some(child) = element_ref(*value) {
                             let mut child_path = Vec::with_capacity(path.len() + 1);
                             child_path.extend_from_slice(&path);
-                            child_path.push(index);
+                            child_path.push(PathStep {
+                                index: index as isize,
+                                visible_children,
+                            });
                             queue.push_back((child, child_path, child_in_list_item));
                         }
                     }
@@ -1177,5 +1260,87 @@ mod tests {
             entry.format_line(),
             "e7* TextField \"Search\" = \"hello\" [10,20,200,30] (disabled)"
         );
+    }
+
+    #[test]
+    fn select_query_match_refuses_truncated_outlines_even_with_single_exact_match() {
+        let save = OutlineEntry {
+            ref_id: "e1".into(),
+            role: "AXButton".into(),
+            label: "Save".into(),
+            value: None,
+            bounds: None,
+            disabled: false,
+            focused: false,
+        };
+        let truncated = OutlineResult {
+            entries: vec![save],
+            truncated: true,
+        };
+        let err = select_query_match("Save", 42, &truncated)
+            .err()
+            .expect("truncated outline must not auto-execute");
+        assert!(err.to_string().contains("truncated"));
+        assert!(err.to_string().contains("e1 Button \"Save\""));
+
+        let complete = OutlineResult {
+            entries: vec![
+                OutlineEntry {
+                    ref_id: "e1".into(),
+                    role: "AXButton".into(),
+                    label: "Save".into(),
+                    value: None,
+                    bounds: None,
+                    disabled: false,
+                    focused: false,
+                },
+                OutlineEntry {
+                    ref_id: "e2".into(),
+                    role: "AXButton".into(),
+                    label: "Save As".into(),
+                    value: None,
+                    bounds: None,
+                    disabled: false,
+                    focused: false,
+                },
+            ],
+            truncated: false,
+        };
+        assert_eq!(
+            select_query_match("save", 42, &complete).unwrap().ref_id,
+            "e1"
+        );
+        assert!(select_query_match("sav", 42, &complete).is_err());
+    }
+
+    #[test]
+    fn ui_cache_evicts_oldest_refs_fifo_without_dropping_current_outline() {
+        let mut cache = UiCache::default();
+        let dummy = || Element(CFBoolean::true_value().as_CFType());
+        // Simulate 3 full outlines of 250 items each in the same turn (750 refs > 600 cap).
+        for idx in 0..750 {
+            let ref_id = cache.alloc_ref(
+                1,
+                10,
+                dummy(),
+                &[PathStep {
+                    index: idx,
+                    visible_children: true,
+                }],
+                format!("fp-{idx}"),
+            );
+            assert_eq!(ref_id, format!("e{}", idx + 1));
+        }
+        assert_eq!(cache.refs.len(), MAX_CACHED_REFS);
+        // Oldest 150 refs evicted; every ref from the 3rd outline (e501..=e750) remains live.
+        assert!(cache.get_ref(1, "e1").is_none());
+        assert!(cache.get_ref(1, "e150").is_none());
+        assert!(cache.get_ref(1, "e151").is_some());
+        for idx in 501..=750 {
+            let cached = cache
+                .get_ref(1, &format!("e{idx}"))
+                .unwrap_or_else(|| panic!("ref e{idx} from latest outline must stay cached"));
+            assert_eq!(cached.path[0].visible_children, true);
+        }
     }
 }

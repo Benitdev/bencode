@@ -226,6 +226,35 @@ impl Window {
         (position_match, title_match)
     }
 
+    fn uniquely_identifiable_in_app(&self) -> bool {
+        read(true).is_ok_and(|windows| self.is_uniquely_identifiable(&windows))
+    }
+
+    /// True when Window Server shows this window with no same-app sibling
+    /// sharing its bounds or title, so focused/cached fast paths cannot
+    /// silently act on another window of the same application.
+    fn is_uniquely_identifiable(&self, windows: &[Window]) -> bool {
+        let mut saw_self = false;
+        for other in windows {
+            if other.pid != self.pid {
+                continue;
+            }
+            if other.id == self.id {
+                if !close_bounds(self.bounds, other.bounds) {
+                    return false;
+                }
+                saw_self = true;
+                continue;
+            }
+            let same_bounds = close_bounds(self.bounds, other.bounds);
+            let same_title = !self.title.is_empty() && other.title == self.title;
+            if same_bounds || same_title {
+                return false;
+            }
+        }
+        saw_self
+    }
+
     pub(super) fn accessibility(
         &self,
         turn: u64,
@@ -234,24 +263,31 @@ impl Window {
     ) -> Result<(ax::Element, ax::Element)> {
         let app = ax::Element::application(self.pid)?;
 
-        // Fast path 1: reuse the cached AX window for this turn if bounds still match.
-        if let Some(cached) = cache.cached_window(turn, self.id) {
-            let (pos_ok, title_ok) = self.matches_ax_window(&cached);
-            if pos_ok || title_ok {
-                return Ok((app, cached));
-            }
-            cache.drop_window(self.id);
-        }
-
-        // Fast path 2: check AXFocusedWindow / AXMainWindow before enumerating all AXWindows.
-        for attr in ["AXFocusedWindow", "AXMainWindow"] {
-            if let Some(win) = app.child(attr) {
-                let (pos_ok, title_ok) = self.matches_ax_window(&win);
+        // Only short-circuit via cache or AXFocusedWindow/AXMainWindow when
+        // Window Server confirms no sibling window of the same app can collide
+        // on bounds or title; otherwise fall through to full unique matching.
+        if self.uniquely_identifiable_in_app() {
+            // Fast path 1: reuse the cached AX window for this turn if it still matches.
+            if let Some(cached) = cache.cached_window(turn, self.id) {
+                let (pos_ok, title_ok) = self.matches_ax_window(&cached);
                 if pos_ok && (self.title.is_empty() || title_ok) {
-                    cache.store_window(turn, self.id, win.clone());
-                    return Ok((app, win));
+                    return Ok((app, cached));
+                }
+                cache.drop_window(self.id);
+            }
+
+            // Fast path 2: check AXFocusedWindow / AXMainWindow before enumerating all AXWindows.
+            for attr in ["AXFocusedWindow", "AXMainWindow"] {
+                if let Some(win) = app.child(attr) {
+                    let (pos_ok, title_ok) = self.matches_ax_window(&win);
+                    if pos_ok && (self.title.is_empty() || title_ok) {
+                        cache.store_window(turn, self.id, win.clone());
+                        return Ok((app, win));
+                    }
                 }
             }
+        } else {
+            cache.drop_window(self.id);
         }
 
         let mut candidates = Vec::new();
@@ -605,10 +641,34 @@ impl WaitUi {
         })
     }
 
-    pub fn perform(self, turn: u64, cache: &mut ax::UiCache, grant: &Grant) -> Result<ToolReply> {
-        let deadline = Instant::now() + self.timeout;
+    pub fn timeout_ms(&self) -> u64 {
+        self.timeout.as_millis() as u64
+    }
+
+    pub fn perform(
+        self,
+        turn: u64,
+        cache: &mut ax::UiCache,
+        grant: &Grant,
+        batch_deadline: Option<Instant>,
+    ) -> Result<ToolReply> {
+        let own_deadline = Instant::now() + self.timeout;
+        let deadline = batch_deadline.map_or(own_deadline, |cap| own_deadline.min(cap));
+        let timeout_err = || {
+            anyhow::anyhow!(
+                "Timed out after {}ms waiting for UI ({}).",
+                self.timeout.as_millis(),
+                self.query
+                    .as_deref()
+                    .or(self.app.as_deref())
+                    .unwrap_or("window")
+            )
+        };
         loop {
             grant.check()?;
+            if Instant::now() >= deadline {
+                return Err(timeout_err());
+            }
             let target = if let Some(id) = self.window_id {
                 find(id).ok()
             } else if let Some(app_name) = self.app.as_deref() {
@@ -624,10 +684,19 @@ impl WaitUi {
                             interactive_only: self.interactive_only,
                             limit: Some(10),
                         };
-                        if let Ok(result) =
-                            window.outline(&app, turn, target.id, &opts, cache, grant)
-                            && !result.entries.is_empty()
+                        if let Ok(result) = window.outline_with_deadline(
+                            &app,
+                            turn,
+                            target.id,
+                            &opts,
+                            Some(deadline),
+                            cache,
+                            grant,
+                        ) && !result.entries.is_empty()
                         {
+                            if Instant::now() >= deadline {
+                                return Err(timeout_err());
+                            }
                             let bounds = [
                                 target.bounds.origin.x.round() as i64,
                                 target.bounds.origin.y.round() as i64,
@@ -646,17 +715,11 @@ impl WaitUi {
                     return Ok(ToolReply::text(target.summary_json().to_string()));
                 }
             }
-            if Instant::now() >= deadline {
-                bail!(
-                    "Timed out after {}ms waiting for UI ({}).",
-                    self.timeout.as_millis(),
-                    self.query
-                        .as_deref()
-                        .or(self.app.as_deref())
-                        .unwrap_or("window")
-                );
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(timeout_err());
             }
-            std::thread::sleep(Duration::from_millis(75));
+            std::thread::sleep((deadline - now).min(Duration::from_millis(75)));
         }
     }
 }
@@ -779,5 +842,31 @@ mod tests {
         assert!(check_point_unoccluded(&stack, 3, CGPoint::new(850.0, 300.0)).is_ok());
         // Window absent from current Space's on-screen list must be rejected.
         assert!(check_point_unoccluded(&stack, 99, CGPoint::new(850.0, 300.0)).is_err());
+    }
+
+    #[test]
+    fn fast_path_window_identification_rejects_same_app_bounds_or_title_collisions() {
+        use core_graphics::geometry::CGSize;
+        let win = |id, pid, title: &str, x, y| Window {
+            id,
+            pid,
+            bounds: CGRect::new(&CGPoint::new(x, y), &CGSize::new(800.0, 600.0)),
+            app: "Notes".into(),
+            title: title.into(),
+            on_screen: true,
+            alpha: 1.0,
+        };
+        let front = || win(10, 500, "Untitled", 100.0, 100.0);
+        let stacked = || win(11, 500, "Untitled", 100.0, 100.0);
+        let moved_same_title = win(12, 500, "Untitled", 300.0, 200.0);
+        let distinct = win(13, 500, "Settings", 300.0, 200.0);
+        let other_app = win(14, 600, "Untitled", 100.0, 100.0);
+
+        // Two stacked windows of the same app must NOT use the focused/cached fast path.
+        assert!(!stacked().is_uniquely_identifiable(&[front(), stacked()]));
+        // Same title in the same app must also fall back to full AX matching.
+        assert!(!front().is_uniquely_identifiable(&[front(), moved_same_title]));
+        // Distinct bounds & title in the same app, or collisions in a different PID, are safe.
+        assert!(front().is_uniquely_identifiable(&[front(), distinct, other_app]));
     }
 }

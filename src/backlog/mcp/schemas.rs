@@ -14,6 +14,7 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
     // issue keys/URLs and empty strings (to clear) uniformly, so "string"
     // schemas both save bytes and keep a concrete Gemini STRING type.
     let s = json!({ "type": "string" });
+    let str_or_null = json!({ "type": ["string", "null"] });
     let i = json!({ "type": "integer" });
     let b = json!({ "type": "boolean" });
     let str_list = json!({ "type": "array", "items": { "type": "string" } });
@@ -244,18 +245,18 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
                     "properties": {
                         "key": s.clone(),
                         "summary": s.clone(),
-                        "description": s.clone(),
+                        "description": str_or_null.clone(),
                         "issueType": s.clone(),
                         "status": s.clone(),
-                        "assignee": s.clone(),
+                        "assignee": str_or_null.clone(),
                         "priority": s.clone(),
-                        "resolution": s.clone(),
+                        "resolution": str_or_null.clone(),
                         "categories": str_list.clone(),
                         "versions": str_list.clone(),
                         "milestones": str_list.clone(),
-                        "parentIssue": s.clone(),
-                        "startDate": s.clone(),
-                        "dueDate": s.clone(),
+                        "parentIssue": str_or_null.clone(),
+                        "startDate": str_or_null.clone(),
+                        "dueDate": str_or_null,
                         "estimatedHours": num_or_null.clone(),
                         "actualHours": num_or_null,
                         "comment": s.clone(),

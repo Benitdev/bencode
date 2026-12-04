@@ -88,6 +88,9 @@ pub fn fill_form(fields: &Value, submit: bool) -> String {
     const results = [];
     let lastForm = null;
     for (const f of fields) {{
+      if (!f || typeof f !== 'object') {{
+        return JSON.stringify({{ ok: false, error: 'Each field entry must be an object.' }});
+      }}
       const ref = typeof f.ref === 'number' ? f.ref : null;
       const sel = typeof f.selector === 'string' ? f.selector : '';
       const el = b.resolve(ref, sel);
@@ -100,7 +103,10 @@ pub fn fill_form(fields: &Value, submit: bool) -> String {
       el.scrollIntoView({{ block: 'center' }});
       el.focus();
       if (el.localName === 'select') {{
-        const wanted = Array.isArray(f.values) ? f.values : [f.value ?? f.select ?? ''];
+        if (!Array.isArray(f.values) && f.value === undefined && f.select === undefined) {{
+          return JSON.stringify({{ ok: false, error: `Select field for ${{b.describe(el)}} requires "value" or "values".` }});
+        }}
+        const wanted = Array.isArray(f.values) ? f.values : [f.value ?? f.select];
         const opts = [...el.options];
         const findOpt = (w) => {{
           const s = String(w);
@@ -127,7 +133,10 @@ pub fn fill_form(fields: &Value, submit: bool) -> String {
         el.dispatchEvent(new Event('change', {{ bubbles: true }}));
         results.push(`selected ${{chosen.map((o) => o.textContent.trim() || o.value).join(', ')}} in ${{b.describe(el)}}`);
       }} else if (el.localName === 'input' && (el.type === 'checkbox' || el.type === 'radio')) {{
-        const wantChecked = typeof f.checked === 'boolean' ? f.checked : Boolean(f.value ?? true);
+        if (typeof f.checked !== 'boolean' && f.value === undefined) {{
+          return JSON.stringify({{ ok: false, error: `Checkbox/radio field for ${{b.describe(el)}} requires "checked" or "value".` }});
+        }}
+        const wantChecked = typeof f.checked === 'boolean' ? f.checked : Boolean(f.value);
         if (el.checked !== wantChecked) {{
           el.click();
           if (el.checked !== wantChecked) {{
@@ -138,12 +147,18 @@ pub fn fill_form(fields: &Value, submit: bool) -> String {
         }}
         results.push(`${{wantChecked ? 'checked' : 'unchecked'}} ${{b.describe(el)}}`);
       }} else if (el.isContentEditable) {{
-        const val = String(f.value ?? '');
+        if (f.value === undefined || f.value === null) {{
+          return JSON.stringify({{ ok: false, error: `Field for ${{b.describe(el)}} requires "value" (pass "" to clear).` }});
+        }}
+        const val = String(f.value);
         el.textContent = val;
         el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: val }}));
         results.push(`filled ${{b.describe(el)}}`);
       }} else if ('value' in el) {{
-        const val = String(f.value ?? '');
+        if (f.value === undefined || f.value === null) {{
+          return JSON.stringify({{ ok: false, error: `Field for ${{b.describe(el)}} requires "value" (pass "" to clear).` }});
+        }}
+        const val = String(f.value);
         const proto = Object.getPrototypeOf(el);
         const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
         if (setter) setter.call(el, val); else el.value = val;
