@@ -8,7 +8,7 @@ the reference to look things up in. Keep it current when a module moves.
 
 ```
 bencode/
-├── AGENTS.md                 this file
+├── AGENTS.md                 working rules and invariants
 ├── README.md                 overview and quick start
 ├── CHANGELOG.md              per-release notes; the release workflow publishes a version's section
 ├── LICENSE                   MIT
@@ -29,7 +29,7 @@ bencode/
 ├── docs/readme/              README translations (README.vi.md)
 ├── docs/assets/readme/       README screenshots, taken from a demo project with `--features snapshot`
 ├── packaging/macos/          app icon, Info.plist, entitlements, bundle.sh (.app / .dmg)
-├── scripts/                  startup-bench.py (launch timings, see Verifying)
+├── scripts/                  startup-bench.py (launch timings, see Verifying), ui-closure.py (bencode-ui reachability)
 ├── packaging/host/           package.sh: the host's release archives for macOS and Linux
 ├── site/                     the landing page (GitHub Pages)
 ├── reference/monocode        symlink to the MonoCode source (git-ignored)
@@ -45,10 +45,14 @@ bencode/
     ├── github.rs             GitHub through `gh` (Inbox, PR actions)
     ├── github_accounts.rs    the accounts `gh` is signed in with; the one a project's `gh` runs as
     ├── backlog.rs            Nulab Backlog through its REST API (Inbox issues, comments, status)
+    ├── backlog/create.rs     creating Backlog issues from the Inbox
     ├── backlog/images.rs     the pictures an issue attaches, saved and drawn inline
     ├── backlog/fields.rs     an issue's editable fields, their choices, and changing them
     ├── backlog/mcp/          the agents' MCP server for the connected space (`--backlog-mcp`: space, projects, issues, wikis, documents, git/PRs, notifications, watchings)
-    ├── computer_use/         macOS desktop capture and input, through `bencode --computer-use-mcp`
+    ├── jira.rs, jira/        Jira Cloud through REST API v3 (Inbox issues, comments, transitions, ADF ↔ Markdown in `adf.rs`, and `--jira-mcp` in `mcp.rs`)
+    ├── computer_use.rs, computer_use/  macOS desktop capture, input and Accessibility, through `bencode --computer-use-mcp`
+    ├── gpu_trim.rs           gives Metal atlases and instance buffers back once BenCode is quiet (`vendor/gpui-pre-apple`'s `trim`)
+    ├── terminal_process.rs   detecting the foreground process running in a terminal tab
     ├── browser/              the in-app browser: the WKWebView (wry), its scripts (`scripts.rs`, `scripts_ext.rs`), the agents' MCP server (`--browser-mcp`) and the shared MCP bridge (`mcp/bridge.rs`)
     ├── work_items.rs         the Inbox's items, whichever tracker they come from
     ├── work_items/attention.rs  "Needs you": the trackers' notifications to the user, by item key, and the rule
@@ -100,7 +104,7 @@ bencode/
 | `workspace_sync.rs` | `WorkspaceCache`: the git and filesystem snapshot views read; the 2s git poll |
 | `preferences.rs` | Applying and saving `settings.json` |
 | `integrations.rs` | Cached discovery of external editors and MCP servers |
-| `projects.rs`, `project_stats.rs`, `project_files.rs` | The project rail, per-project diff stats, the file index |
+| `projects.rs`, `project_stats.rs`, `project_files.rs`, `project_search.rs` | The project rail, per-project diff stats, the file index and in-project search |
 | `session_list.rs`, `session_folders.rs` | Sidebar session filters and folders |
 | `session_review.rs` | Session review: the ordered checkpoint queue, a thread's changed files, Keep / Undo |
 | `git_actions.rs` | The git pill: a thread's own edits, the Stage / Commit / Push asks, the commits an ask's turn made |
@@ -129,22 +133,25 @@ bencode/
 | `alerts.rs` | Sounds and notifications: the Settings switches, the macOS permission, the project's mutes, what a banner says, a click opening its thread or reminder |
 | `harness_updates.rs` | The launch check for CLIs behind their latest release; Update / Update all through each CLI's own updater, then its models reloaded |
 | `usage.rs` | Provider usage snapshots for the usage chip, per account: load once, Refresh, the 30s countdown tick |
-| `backlog.rs` | The Backlog connection: connect / disconnect, which projects the Inbox lists, each project's start folder, status changes |
+| `backlog.rs`, `jira.rs` | The Backlog and Jira Cloud connections: connect / disconnect, which projects the Inbox lists, each project's start folder, status changes and MCP launches |
 | `github_accounts.rs` | GitHub accounts: `gh`'s sign-ins as listed in Settings › Integrations, the account picked for each project |
 | `accounts.rs` | Provider accounts: a thread's account, switching, Add account / sign-in, rename, remove, identities |
 | `agy_accounts.rs` | Antigravity accounts: the saved sign-ins, which one `agy` uses, Switch, Add account (its sign-in in the terminal dock), rename, remove |
+| `cli_import.rs` | Settings › Providers › Import sessions: scanning Claude Code and Codex CLI sessions and importing them as resumable threads |
+| `artifacts.rs` | Bot artifacts (Markdown documents and sandboxed HTML visuals): opening, reading and saving |
 | `notes.rs`, `note_images.rs` | Notes: titles, previews and tags (`notes.ts`), the open note's fields, autosave, create / move / delete off the UI thread, `@note/slug` bodies for a turn; images dropped into a note (`note-assets/` in the data folder) |
-| `automations.rs`, `automation_runs.rs` | Automations: the surface's state and the editor's draft, loading and saving off the UI thread; the 30s scheduler, Run now (or Test changes), and the thread, worktree and folder a run gets |
+| `automations.rs`, `automation_runs.rs`, `automation_view_cache.rs` | Automations: the surface's state, cached overview projections and the editor's draft, loading and saving off the UI thread; the 30s scheduler, Run now (or Test changes), and the thread, worktree and folder a run gets |
 | `automation_drafts.rs`, `automation_pauses.rs` | Automations: unsaved edits kept per automation (and the new one) across leaving, Discard confirmations, Duplicate; Skip next run and Pause all (`automationsPausedUntil`) |
 | `automation_overview.rs` | Automations: what the overview, the cards and the rail's badge read from the recent runs (Needs you, recent results by day, upcoming runs, a card's status and run strip), and `automationsSeenAt` |
-| `worktree_lifecycle.rs` | Settings › Worktrees: project picker, create, delete (with the removal journal) |
-| `browser.rs` | The in-app browser: its tabs and pages, the address bar, the element picker and screenshots for the composer, the agents' browser tool calls |
+| `worktree_lifecycle.rs`, `worktree_cleanup.rs` | Settings › Worktrees: project picker, create, delete (with the removal journal) and cleanup of old agent worktrees |
+| `browser.rs`, `browser_tools.rs`, `browser_sign_in.rs` | The in-app browser: its tabs and pages, the address bar, the element picker and screenshots for the composer, HTTP auth prompts, and the agents' browser MCP tool handlers |
+| `computer_use.rs` | Computer Use desktop access: per-turn approval prompt, active grant, global stop shortcut (⌘⌥.) and dispatching desktop MCP calls |
 | `chat_background.rs` | Appearance › Chat background: the saved copy of the image, decoding and effects off the UI thread, the image the panes draw |
+| `ids.rs` | Unique IDs for sessions, blocks, notes, automations and turns |
 | `frame_bench.rs` | Frame timings for perf work: `BENCODE_FRAME_BENCH=1` draws the window by hand, case by case, and prints what a redraw costs, what opening a view costs, and every frame of a fling through the longest thread (see Verifying) |
 | `snapshot.rs` | Pictures of the window for UI work (`--features snapshot`): `BENCODE_SNAPSHOT=<dir>` draws each scene off screen with GPUI's `render_to_image` and saves it as a PNG, with no screen-recording grant (see Verifying) |
 | `in_flight.rs` | The turns running now, kept in `in_flight_sessions` (one BenCode per data folder, by `in-flight.lock`); at launch, the ones a quit, restart or crash cut off: marked interrupted and offered for resuming (`ui/resume_interrupted.rs`) |
 | `remote.rs`, `remote_runs.rs` | Machines: the list in `settings.json`, their status, Settings › Connections' Add / Reconnect / Update Host / Remove, Open folder on a machine, each host's CLIs and models for the picker; the turns machines run (`remote-runs.json`), followed again at launch |
-| `gpu_trim.rs` | Gives the atlases and instance buffers back once BenCode is quiet (`vendor/gpui-pre-apple`'s `trim`) |
 | `updater.rs`, `release_notes.rs` | Updates: the probe at launch, Check for Updates…, install and restart, the "Updated to" note; a version's CHANGELOG section for What's new |
 
 ### `src/ui/` — views

@@ -131,7 +131,7 @@ Scheduled prompts, from a template or from scratch: pick the triggers, the model
 
 ### Inbox
 
-GitHub issues and pull requests through `gh`, Nulab Backlog issues through an API key, in one list that works from the keyboard and pins what needs you. Send an issue to an agent, several at once in their own worktrees, or ask for a pull request's review; each thread stays linked to its item and shows its state on the row. Translate a ticket in place with your own model.
+GitHub issues and pull requests through `gh`, Nulab Backlog issues through an API key, and Jira Cloud issues over REST API v3, in one list that works from the keyboard and pins what needs you. Send an issue to an agent, several at once in their own worktrees, or ask for a pull request's review; each thread stays linked to its item and shows its state on the row. Translate a ticket in place with your own model.
 
 </td>
 <td width="50%">
@@ -164,7 +164,7 @@ Agents of your own that keep a soul and a memory and look after your projects. H
   at a time. Press ⌘⌥. to revoke access from any app while the shortcut is
   registered. The title bar and Settings also have a Stop button.
 - **Machines:** run agents on another Mac or Linux machine over SSH, with its threads, files, git and terminal in the same window. A turn goes on when the connection drops or BenCode quits ([remote access](docs/remote-access.md)).
-- **Inbox extras:** checks, comments, merge and asking an agent to fix CI on GitHub, each project with its own `gh` account; fields, status and comments edited in place on Backlog.
+- **Inbox extras:** checks, comments, merge and asking an agent to fix CI on GitHub, each project with its own `gh` account; fields, status and comments edited in place on Backlog; status transitions, comments and ADF ↔ Markdown on Jira Cloud; built-in `bencode-backlog` and `bencode-jira` MCP servers while connected.
 - **Accounts and usage:** several Claude Code and Codex accounts, each thread pinned to one, with 5-hour, weekly and monthly usage at the foot of the navigator. A thread stopped by a usage limit can carry on as another account. Switch between saved Antigravity sign-ins.
 - **Sessions from outside:** Settings › Providers › Import sessions brings in what you ran in Claude Code or Codex as threads you can resume.
 - **Composer:** `@` to mention files and notes, `/` for skills and `/mcp`, attachments, editing and resending the last prompt.
@@ -177,7 +177,7 @@ Agents of your own that keep a soul and a memory and look after your projects. H
 
 ## Supported agents
 
-BenCode drives the agent CLIs over stdio and reads what they stream: JSON lines, or ACP for Grok Build. Claude Code, Codex, OpenCode and Grok Build are checked against their latest releases and updated from BenCode.
+BenCode drives the agent CLIs over stdio and reads what they stream: JSON lines, or ACP for Grok Build and Antigravity (`agy` 1.5.1+). Claude Code, Codex, OpenCode and Grok Build are checked against their latest releases and updated from BenCode.
 
 <p>
   <a href="https://docs.anthropic.com/en/docs/claude-code"><kbd><img src="https://www.google.com/s2/favicons?domain=claude.ai&amp;sz=64" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;

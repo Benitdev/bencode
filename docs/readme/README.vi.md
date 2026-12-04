@@ -131,7 +131,7 @@ Prompt chạy theo lịch, từ mẫu có sẵn hoặc tự viết: chọn thờ
 
 ### Inbox
 
-Issue và pull request GitHub qua `gh`, issue Nulab Backlog qua API key, trong một danh sách dùng được hoàn toàn bằng bàn phím và ghim những gì cần bạn lên đầu. Gửi một issue cho agent, gửi nhiều issue cùng lúc trong các worktree riêng, hoặc nhờ review một pull request; mỗi thread luôn gắn với mục của nó và hiện trạng thái ngay trên dòng. Dịch ticket ngay tại chỗ bằng model của bạn.
+Issue và pull request GitHub qua `gh`, issue Nulab Backlog qua API key, và issue Jira Cloud qua REST API v3, trong một danh sách dùng được hoàn toàn bằng bàn phím và ghim những gì cần bạn lên đầu. Gửi một issue cho agent, gửi nhiều issue cùng lúc trong các worktree riêng, hoặc nhờ review một pull request; mỗi thread luôn gắn với mục của nó và hiện trạng thái ngay trên dòng. Dịch ticket ngay tại chỗ bằng model của bạn.
 
 </td>
 <td width="50%">
@@ -161,7 +161,7 @@ Agent của riêng bạn, có soul và bộ nhớ, trông coi các project. Giao
   giữ và nhả phím hoặc nút chuột và kéo giữa các màn hình. Dừng bằng ⌘⌥. khi
   phím tắt toàn hệ thống đang hoạt động, hoặc dùng nút Stop trên thanh tiêu đề.
 - **Máy từ xa:** chạy agent trên máy Mac hoặc Linux khác qua SSH, thread, file, git và terminal của máy đó nằm ngay trong cùng cửa sổ. Lượt chạy vẫn tiếp tục khi mất kết nối hay khi thoát BenCode ([tài liệu, tiếng Anh](../remote-access.md)).
-- **Thêm cho Inbox:** checks, bình luận, merge và nhờ agent sửa CI trên GitHub, mỗi project dùng tài khoản `gh` riêng; sửa trường, trạng thái và bình luận ngay tại chỗ trên Backlog.
+- **Thêm cho Inbox:** checks, bình luận, merge và nhờ agent sửa CI trên GitHub, mỗi project dùng tài khoản `gh` riêng; sửa trường, trạng thái và bình luận ngay tại chỗ trên Backlog; chuyển trạng thái, bình luận và chuyển đổi ADF ↔ Markdown trên Jira Cloud; kèm sẵn MCP server `bencode-backlog` và `bencode-jira` khi kết nối.
 - **Tài khoản và mức dùng:** nhiều tài khoản Claude Code và Codex, mỗi thread gắn với một tài khoản, mức dùng 5 giờ, tuần và tháng hiện ở chân navigator. Thread bị dừng vì hết hạn mức có thể chạy tiếp bằng tài khoản khác. Chuyển qua lại giữa các lần đăng nhập Antigravity đã lưu.
 - **Session từ bên ngoài:** Settings › Providers › Import sessions đưa những gì bạn đã chạy trong Claude Code hoặc Codex vào thành thread và tiếp tục được.
 - **Ô soạn prompt:** `@` để nhắc tới file và ghi chú, `/` cho skill và `/mcp`, đính kèm file, sửa và gửi lại prompt vừa rồi.
@@ -174,7 +174,7 @@ Agent của riêng bạn, có soul và bộ nhớ, trông coi các project. Giao
 
 ## Agent được hỗ trợ
 
-BenCode điều khiển CLI của agent qua stdio và đọc những gì chúng stream ra: các dòng JSON, hoặc ACP với Grok Build. Claude Code, Codex, OpenCode và Grok Build được so với bản mới nhất và cập nhật ngay từ BenCode.
+BenCode điều khiển CLI của agent qua stdio và đọc những gì chúng stream ra: các dòng JSON, hoặc ACP với Grok Build và Antigravity (`agy` 1.5.1+). Claude Code, Codex, OpenCode và Grok Build được so với bản mới nhất và cập nhật ngay từ BenCode.
 
 <p>
   <a href="https://docs.anthropic.com/en/docs/claude-code"><kbd><img src="https://www.google.com/s2/favicons?domain=claude.ai&amp;sz=64" alt="" width="16" valign="middle" /> Claude Code</kbd></a> &nbsp;
