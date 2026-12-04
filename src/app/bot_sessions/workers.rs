@@ -382,6 +382,13 @@ impl BenCodeApp {
                 &text,
                 None,
             );
+            if !self.is_agent_running_in(&worker.session) {
+                self.session_turn_settled(
+                    &worker.session,
+                    Some(crate::harness::DoneStatus::Failed),
+                    cx,
+                );
+            }
         }
         for ask in &asks {
             self.bot_sessions.workers.asks.mark_delivered(&ask.id);

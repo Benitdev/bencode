@@ -1016,7 +1016,7 @@ fn open_in_tracker(id: &'static str, item: &WorkItem) -> IconButton {
         .size(ControlSize::Sm)
         .tooltip(format!("Open in {}", item.provider.label()))
         .disabled(url.is_empty())
-        .on_click(move |_, _, cx| cx.open_url(&url))
+        .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx))
 }
 
 /// The item's state as its tracker shows it: icon and word on a tinted

@@ -118,7 +118,7 @@ impl BenCodeApp {
                     app.select_inbox_key(key.to_string(), cx);
                 } else {
                     // Without `gh` (or Backlog), the browser still shows it.
-                    cx.open_url(&url);
+                    crate::browser::open_web_url(&url, cx);
                 }
             },
             cx,
@@ -277,7 +277,7 @@ impl BenCodeApp {
                     empty = empty.action(
                         Button::new("work-item-error-open", "Open in the browser")
                             .variant(ButtonVariant::Ghost)
-                            .on_click(move |_, _, cx| cx.open_url(&url)),
+                            .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx)),
                     );
                 }
                 centred.child(empty).into_any_element()

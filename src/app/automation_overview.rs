@@ -446,7 +446,7 @@ impl BenCodeApp {
             .iter()
             .filter_map(|(session, run)| {
                 let link = run.automation.as_ref()?;
-                let request = run.pending_permission.as_ref()?;
+                let request = run.pending_permission()?;
                 Some(NeedsYou {
                     automation_id: link.automation_id.clone(),
                     kind: Attention::Approval,
@@ -467,7 +467,7 @@ impl BenCodeApp {
         let waiting = self
             .runs
             .values()
-            .any(|run| run.automation.is_some() && run.pending_permission.is_some());
+            .any(|run| run.automation.is_some() && run.pending_permission().is_some());
         if waiting {
             return Some(Attention::Approval);
         }

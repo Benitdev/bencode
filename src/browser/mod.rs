@@ -100,9 +100,20 @@ pub fn is_local_url(url: &str) -> bool {
     is_local_host(host_of(rest))
 }
 
-/// A site's address: what a page may open a window at.
+/// A site's address: what a page may open a window at (HTTP/HTTPS only, no control chars).
 pub fn is_web_url(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
+    (url.starts_with("http://") || url.starts_with("https://"))
+        && !url.chars().any(|c| c.is_control())
+}
+
+/// Opens `url` in the system default browser only if it is an `http://` or
+/// `https://` web address; rejects `file://` and arbitrary custom URL schemes.
+pub fn open_web_url(url: &str, cx: &mut gpui::App) {
+    if is_web_url(url) {
+        cx.open_url(url);
+    } else {
+        log::warn!("refused to open non-web URL: {url:?}");
+    }
 }
 
 /// What an agent's `browser_navigate` may open: a site, or a file (it can
@@ -181,5 +192,15 @@ mod tests {
         assert!(!is_local_url("https://example.com"));
         assert!(!is_local_url("file:///tmp/a.html"));
         assert!(!is_local_url("http://localhost.evil.com"));
+    }
+
+    #[test]
+    fn web_urls_reject_control_chars_and_other_schemes() {
+        assert!(is_web_url("https://example.com/a?b=1"));
+        assert!(is_web_url("http://localhost:3000"));
+        assert!(!is_web_url("file:///etc/passwd"));
+        assert!(!is_web_url("javascript:alert(1)"));
+        assert!(!is_web_url("ssh://host/path"));
+        assert!(!is_web_url("https://example.com/\nfoo"));
     }
 }

@@ -60,11 +60,21 @@ def deps(f):
     for m in re.finditer(r'\b((?:crate|super)(?:::[A-Za-z0-9_]+)+)',s):
         out|=resolve(f,m.group(1).split('::'))
     d=os.path.dirname(f)
-    body=re.sub(r'\bpub(?:\([^)]*\))?\s+use\s+[^;]*;','',s,flags=re.S)
+    base_dir=d if f.endswith(('mod.rs','lib.rs')) else f[:-3]
+    is_test_parent='/tests/' in f or f.endswith('/tests.rs')
+    parent_name=modpath(f)[-1] if modpath(f) else ''
     for m in re.finditer(r'^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z_0-9]+)\s*;',s,re.M):
         n=m.group(1)
-        if re.search(r'(?<![A-Za-z0-9_:])'+n+r'::',body):
-            base=os.path.join(d if f.endswith(('mod.rs','lib.rs')) else f[:-3],n)
+        # Keep declared child modules used by path/re-export, declared inside a
+        # kept test module, or referenced as `parent::n` from another file.
+        used_by_path=re.search(r'(?<![A-Za-z0-9_:])'+n+r'::',s)
+        used_via_parent=bool(parent_name) and any(
+            re.search(r'\b'+re.escape(parent_name)+r'::'+re.escape(n)+r'\b', other)
+            for other in src.values()
+        )
+        is_test_mod=is_test_parent or n=='tests' or n.endswith('_tests')
+        if used_by_path or used_via_parent or is_test_mod:
+            base=os.path.join(base_dir,n)
             for c in (base+'.rs',base+'/mod.rs'):
                 if c in src: out.add(c)
     out.discard('src/lib.rs'); return out
@@ -129,9 +139,19 @@ for f in list(seen):
         for c in (p+'.rs',p+'/mod.rs'):
             if c in src: keep.add(c)
         p=os.path.dirname(p)
+# Preserve unit-test modules belonging to any kept parent directory.
+test_stack=[f for f in src if f not in keep and (f.endswith('/tests.rs') or '/tests/' in f)
+            and any(os.path.dirname(k) == (f.split('/tests/')[0] if '/tests/' in f else os.path.dirname(f)) for k in keep)]
+while test_stack:
+    f=test_stack.pop()
+    if f in keep: continue
+    keep.add(f); test_stack+=[d for d in deps(f) if d not in keep]
 drop=sorted(f for f in src if f not in keep)
 print('keep',len(keep),sum(src[f].count('\n') for f in keep),'drop',len(drop),sum(src[f].count('\n') for f in drop))
-if '--apply' not in sys.argv: sys.exit()
+if '--apply' not in sys.argv:
+    for f in drop:
+        print('  drop:', f)
+    sys.exit()
 def parent_of(f):
     d=os.path.dirname(f); name=os.path.basename(f)[:-3]
     if name=='mod': name=os.path.basename(d); d=os.path.dirname(d)

@@ -742,10 +742,12 @@ fn restore_snapshot(
         }
         SnapshotKind::Contents => {
             let FileState::Contents(bytes) = read_snapshot(dir, relative, kind) else {
-                return Ok(());
+                return Err(format!(
+                    "Missing saved checkpoint snapshot for {relative}; refusing to mark Undo complete."
+                ));
             };
+            write_worktree(root, relative, &bytes)?;
             let path = root.join(relative);
-            write_worktree(&path, &bytes)?;
             set_file_mode(&path, snapshot_mode(&dir.join("files"), relative, kind))?;
             unstage(root, relative);
             Ok(())
@@ -789,6 +791,25 @@ fn path_contains_symlink(root: &Path, relative: &str) -> bool {
     false
 }
 
+/// True when any parent directory of `relative` under `root` is a symbolic link.
+fn parent_contains_symlink(root: &Path, relative: &str) -> bool {
+    let mut current = root.to_path_buf();
+    let mut parts = relative.split('/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            break;
+        }
+        current.push(part);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 fn snapshot_file(dir: &Path, root: &Path, relative: &str) -> Result<SnapshotKind, String> {
     snapshot_file_at(&dir.join("files"), root, relative)
 }
@@ -798,11 +819,19 @@ fn snapshot_after_file(dir: &Path, root: &Path, relative: &str) -> Result<Snapsh
 }
 
 fn snapshot_file_at(blob_root: &Path, root: &Path, relative: &str) -> Result<SnapshotKind, String> {
+    if path_contains_symlink(root, relative) {
+        return Ok(SnapshotKind::Skipped);
+    }
     let abs = root.join(relative);
     let blob = state_blob_path(blob_root, relative)?;
     let write_blob = |bytes: &[u8]| -> Result<(), String> {
         if let Some(parent) = blob.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        // An earlier snapshot of a read-only (0o444) worktree file made the
+        // existing blob read-only; remove it first so updating `after` succeeds.
+        if blob.exists() {
+            let _ = std::fs::remove_file(&blob);
         }
         std::fs::write(&blob, bytes).map_err(|e| e.to_string())
     };
@@ -884,20 +913,20 @@ fn read_snapshot_at(blob_root: &Path, relative: &str, kind: SnapshotKind) -> Fil
 }
 
 fn read_worktree(root: &Path, relative: &str) -> FileState {
-    let abs = root.join(relative);
-    if !abs.exists() {
-        return FileState::Missing;
-    }
-    if !abs.is_file() {
+    if path_contains_symlink(root, relative) {
         return FileState::Skipped;
     }
-    match std::fs::metadata(&abs).and_then(|meta| {
-        if meta.len() > MAX_TEXT_FILE_BYTES {
-            return Ok(FileState::Skipped);
-        }
-        std::fs::read(&abs).map(FileState::Contents)
-    }) {
-        Ok(state) => state,
+    let abs = root.join(relative);
+    let meta = match std::fs::symlink_metadata(&abs) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return FileState::Missing,
+        Err(_) => return FileState::Missing,
+    };
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_TEXT_FILE_BYTES {
+        return FileState::Skipped;
+    }
+    match std::fs::read(&abs) {
+        Ok(bytes) => FileState::Contents(bytes),
         Err(_) => FileState::Missing,
     }
 }
@@ -906,25 +935,46 @@ fn state_is_binary(state: &FileState) -> bool {
     matches!(state, FileState::Contents(bytes) if bytes.contains(&0))
 }
 
-fn write_worktree(path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn write_worktree(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
+    if path_contains_symlink(root, relative) {
+        return Err(format!("{relative} crosses a symbolic link"));
+    }
+    let path = root.join(relative);
     if path.is_dir() {
         return Err(format!("{} is a directory", path.display()));
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
+    // If the target file is read-only (0o444), make it owner-writable before
+    // restoring its pre-edit bytes (the caller restores its original mode).
+    #[cfg(unix)]
+    if let Ok(meta) = std::fs::symlink_metadata(&path)
+        && meta.is_file()
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = meta.permissions().mode() & 0o777;
+        if mode & 0o200 == 0 {
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode | 0o200));
+        }
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())
 }
 
 fn remove_worktree(root: &Path, relative: &str) -> Result<(), String> {
+    if parent_contains_symlink(root, relative) {
+        return Err(format!("{relative} crosses a symbolic link"));
+    }
     let abs = root.join(relative);
-    if abs.is_file() || abs.is_symlink() {
-        return std::fs::remove_file(&abs).map_err(|e| e.to_string());
+    match std::fs::symlink_metadata(&abs) {
+        Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+            std::fs::remove_file(&abs).map_err(|e| e.to_string())
+        }
+        Ok(meta) if meta.is_dir() => Err(format!("{relative} is a directory")),
+        Ok(_) => Err(format!("{relative} is not a regular file")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.to_string()),
     }
-    if abs.is_dir() {
-        return Err(format!("{relative} is a directory"));
-    }
-    Ok(())
 }
 
 fn state_blob_path(blob_root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -1254,5 +1304,59 @@ mod tests {
         );
         fx.store.undo("s1", fx.cwd(), None).unwrap();
         assert_eq!(fx.read("a.txt"), "one\ntwo\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_file_snapshots_and_undoes() {
+        use std::os::unix::fs::PermissionsExt;
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd()).unwrap();
+        let target = fx.repo.join("ro.txt");
+        std::fs::write(&target, "v1\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let paths = ["ro.txt".to_string()];
+        fx.store.prepare("s1", fx.cwd(), &paths).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&target, "v2\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+        fx.store.capture("s1", fx.cwd(), &paths).unwrap();
+
+        // A second capture overwrites the read-only `after` blob without EACCES.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&target, "v3\n").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+        fx.store.capture("s1", fx.cwd(), &paths).unwrap();
+
+        fx.store.undo("s1", fx.cwd(), None).unwrap();
+        assert_eq!(fx.read("ro.txt"), "v1\n");
+    }
+
+    #[test]
+    fn missing_snapshot_blob_fails_undo() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.edit("s1", "a.txt", "changed\n");
+        let blob = state_blob_path(&fx.store.root.join("s1").join("files"), "a.txt").unwrap();
+        std::fs::remove_file(&blob).unwrap();
+        assert!(fx.store.undo("s1", fx.cwd(), None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_parent_is_skipped() {
+        let fx = Fixture::new();
+        let outside = fx.repo.parent().unwrap().join("outside-dir");
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.txt");
+        std::fs::write(&secret, "keep\n").unwrap();
+        std::os::unix::fs::symlink(&outside, fx.repo.join("linkdir")).unwrap();
+
+        fx.store.ensure("s1", fx.cwd()).unwrap();
+        let paths = ["linkdir/secret.txt".to_string()];
+        fx.store.prepare("s1", fx.cwd(), &paths).unwrap();
+        assert!(write_worktree(&fx.repo, "linkdir/secret.txt", b"pwned").is_err());
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep\n");
     }
 }

@@ -546,7 +546,7 @@ impl BenCodeApp {
                     .variant(ButtonVariant::Ghost)
                     .size(ControlSize::Sm)
                     .tooltip("View full log on GitHub")
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx))
                     .into_any_element(),
                 None => div().size(px(28.0)).flex_none().into_any_element(),
             });

@@ -539,6 +539,11 @@ impl UiAction {
             None => frontmost(is_outline)?,
         };
         let (app, window) = target.accessibility(turn, cache, grant)?;
+        let win_target = ax::WindowTarget {
+            turn,
+            id: target.id,
+            bounds: target.bounds,
+        };
         match self.action {
             UiCommand::Outline {
                 query,
@@ -550,7 +555,7 @@ impl UiAction {
                     interactive_only,
                     limit,
                 };
-                let result = window.outline(&app, turn, target.id, &options, cache, grant)?;
+                let result = window.outline(&app, win_target, &options, cache, grant)?;
                 let bounds = [
                     target.bounds.origin.x.round() as i64,
                     target.bounds.origin.y.round() as i64,
@@ -577,31 +582,16 @@ impl UiAction {
                         "The window is not on screen. Focus it with computer_window before clicking."
                     );
                 }
+                let op = ax::ControlOp {
+                    verb,
+                    text: text.as_deref(),
+                };
                 if let Some(el) = element.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-                    window.control(
-                        el,
-                        verb,
-                        text.as_deref(),
-                        turn,
-                        target.id,
-                        target.bounds,
-                        cache,
-                        grant,
-                    )?;
+                    window.control(el, op, win_target, cache, grant)?;
                     Ok(ToolReply::text("Accessibility action completed."))
                 } else {
                     let q = query.as_deref().unwrap_or_default().trim();
-                    let matched = window.control_by_query(
-                        &app,
-                        q,
-                        verb,
-                        text.as_deref(),
-                        turn,
-                        target.id,
-                        target.bounds,
-                        cache,
-                        grant,
-                    )?;
+                    let matched = window.control_by_query(&app, q, op, win_target, cache, grant)?;
                     Ok(ToolReply::text(format!(
                         "Accessibility action completed on {matched}."
                     )))
@@ -703,10 +693,14 @@ impl WaitUi {
                             interactive_only: self.interactive_only,
                             limit: Some(10),
                         };
+                        let win_target = ax::WindowTarget {
+                            turn,
+                            id: target.id,
+                            bounds: target.bounds,
+                        };
                         if let Ok(result) = window.outline_with_deadline(
                             &app,
-                            turn,
-                            target.id,
+                            win_target,
                             &opts,
                             Some(deadline),
                             cache,

@@ -432,7 +432,9 @@ const SESSION_INDEX_SQL: &str = "\
     CREATE INDEX IF NOT EXISTS sessions_cwd_recent_idx \
         ON sessions (cwd, updated_at DESC, id) WHERE inbox_ask IS NULL;\
     CREATE INDEX IF NOT EXISTS sessions_provider_id_idx \
-        ON sessions (provider_session_id) WHERE provider_session_id IS NOT NULL;";
+        ON sessions (provider_session_id) WHERE provider_session_id IS NOT NULL;\
+    CREATE INDEX IF NOT EXISTS sessions_active_worktree_idx \
+        ON sessions (worktree_cwd, cwd, updated_at, id) WHERE worktree_removed = 0;";
 
 const SESSION_SELECT: &str =
     "SELECT id, title, cwd, harness, model, created_at, updated_at, branch,
@@ -494,13 +496,25 @@ impl AppDb {
     }
 
     /// A read-only connection to `path` for queries off the UI thread. It
-    /// skips the schema setup: the writer connection already ran it.
+    /// skips the schema setup: the primary connection already ran it.
     pub fn open_reader(path: &Path) -> Result<Self> {
         let conn = Connection::open_with_flags(
             path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
+        Ok(Self { conn })
+    }
+
+    /// A second read-write connection to a database whose schema and startup
+    /// reconciliation have already run (used by `DbWriter` on launch).
+    pub fn open_writer(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         Ok(Self { conn })
     }
 
@@ -563,6 +577,27 @@ impl AppDb {
             unparsed_session,
         )?;
         Ok(sessions_from_rows(rows)?)
+    }
+
+    /// The `(id, cwd)` of every non-worker thread in `cwd` or its subfolders,
+    /// without reading or parsing `blocks_json`.
+    pub fn list_session_ids_for_cwd(&self, cwd: &str) -> Result<Vec<(String, String)>> {
+        let sql = "SELECT id, cwd FROM sessions \
+             WHERE (cwd = ?1 OR (cwd >= ?2 AND cwd < ?3)) \
+             AND inbox_ask IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM orchestration_workers w WHERE w.session_id = sessions.id)";
+        let base = cwd.trim_end_matches('/');
+        let (prefix, prefix_end) = if cwd.is_empty() {
+            ("\0".to_string(), "\0".to_string())
+        } else {
+            (format!("{base}/"), format!("{base}0"))
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(rusqlite::params![cwd, prefix, prefix_end], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     /// Loads multiple sessions by ID in one query with parallel block parsing.

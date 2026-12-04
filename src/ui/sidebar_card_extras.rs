@@ -225,13 +225,13 @@ impl BenCodeApp {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
                     cx.stop_propagation();
-                    cx.open_url(&middle_url);
+                    crate::browser::open_web_url(&middle_url, cx);
                 })
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     let mods = event.modifiers();
                     if mods.platform || mods.control {
-                        cx.open_url(&url);
+                        crate::browser::open_web_url(&url, cx);
                     } else {
                         this.open_linked_work_item(&sid, &item, cx);
                     }

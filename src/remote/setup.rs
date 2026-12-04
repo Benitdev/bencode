@@ -235,10 +235,37 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
     };
     let asker = job.clone();
     let askpass = Askpass::start(move |message, confirm| asker.prompt(message, confirm))?;
-    let master = std::env::temp_dir().join(format!(
-        "bencode-ssh-{}",
-        random_hex(6).map_err(|e| e.to_string())?
-    ));
+    // Keep the temporary SSH ControlMaster socket inside BenCode's private
+    // 0o700 runtime dir and stop accepting new multiplexed connections on exit
+    // (`-O stop` unlinks the socket immediately without killing the active
+    // `bencode-host connect` channel already established over it).
+    struct MasterGuard {
+        path: PathBuf,
+        target: String,
+    }
+    impl Drop for MasterGuard {
+        fn drop(&mut self) {
+            if self.path.exists() {
+                let _ = std::process::Command::new("ssh")
+                    .args(["-S"])
+                    .arg(&self.path)
+                    .args(["-O", "stop", "--", &self.target])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+    let master_guard = MasterGuard {
+        path: crate::storage::runtime_dir().join(format!(
+            "ssh-{}",
+            random_hex(12).map_err(|e| e.to_string())?
+        )),
+        target: machine.target.clone(),
+    };
+    let master = master_guard.path.clone();
 
     job.message("Checking the remote machine…");
     let probe = run_remote(

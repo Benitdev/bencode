@@ -254,7 +254,7 @@ impl BenCodeApp {
         let mut agents: Vec<_> = self
             .runs
             .iter()
-            .filter(|(_, run)| run.pending_permission.is_some())
+            .filter(|(_, run)| run.pending_permission().is_some())
             .filter_map(|(id, _)| self.sessions.iter().find(|session| session.id == *id))
             .filter_map(|session| self.listed_agent(session, true))
             .filter(|agent| agent.needs_approval)

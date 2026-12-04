@@ -193,15 +193,37 @@ fn load_page(project: &str, db_file: Option<std::path::PathBuf>) -> PageLoad {
             sessions: HashMap::new(),
             activity: HashMap::new(),
         };
-        let reader = db_file.map(|file| AppDb::open_reader(&file)).transpose()?;
+        let active_sessions = db_file
+            .map(|file| AppDb::open_reader(&file)?.list_active_session_dirs())
+            .transpose()?
+            .unwrap_or_default();
         for tree in trees.iter().filter(|t| !t.is_main) {
+            let mut ids = Vec::new();
             let mut last = None;
-            if let Some(reader) = &reader {
-                stored.sessions.insert(
-                    tree.path.clone(),
-                    reader.session_ids_in_worktree(&tree.path)?,
-                );
-                last = reader.worktree_last_activity(&tree.path)?;
+            for (id, cwd, updated_at) in &active_sessions {
+                let expanded = if cwd == "~" {
+                    std::env::var_os("HOME")
+                        .map(|h| std::path::PathBuf::from(h).to_string_lossy().into_owned())
+                        .unwrap_or_else(|| cwd.clone())
+                } else if let Some(rest) = cwd.strip_prefix("~/") {
+                    std::env::var_os("HOME")
+                        .map(|h| {
+                            std::path::PathBuf::from(h)
+                                .join(rest)
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .unwrap_or_else(|| cwd.clone())
+                } else {
+                    cwd.clone()
+                };
+                if is_path_in_project(&expanded, &tree.path) {
+                    ids.push(id.clone());
+                    last = Some(last.map_or(*updated_at, |prev: i64| prev.max(*updated_at)));
+                }
+            }
+            if !ids.is_empty() || !active_sessions.is_empty() {
+                stored.sessions.insert(tree.path.clone(), ids);
             }
             // Work no thread recorded counts too: a commit, a new file.
             let last = [
@@ -619,6 +641,15 @@ impl BenCodeApp {
         };
         self.db_then(cx, job, move |this, journal, cx| {
             if !this.deleting_worktree(&path) {
+                // Dialog was cancelled while prepare_worktree_removal ran; roll back
+                // the journal so SQLite does not leave sessions detached.
+                if let Ok(Some(journal)) = journal {
+                    let rollback_path = path.clone();
+                    this.db_write("rollback cancelled worktree removal", move |db| {
+                        db.finish_worktree_removal(&rollback_path, &journal)
+                            .map(|_| ())
+                    });
+                }
                 return;
             }
             match journal {
@@ -747,7 +778,7 @@ impl BenCodeApp {
                     // journal entry is settled on the next launch.
                     let done = path.clone();
                     this.db_write(cleanup_label, move |db| {
-                        db.finish_worktree_removal(&done, &[])
+                        db.finish_worktree_removal(&done, &[]).map(|_| ())
                     });
                     on_done(this, DetachedWorktreeOutcome::Removed, cx);
                 }
@@ -760,8 +791,11 @@ impl BenCodeApp {
                         move |db| db.finish_worktree_removal(&kept_path, &journal),
                         move |this, restored, cx| {
                             let restore_error = match restored {
-                                Ok(()) => {
+                                Ok(restored_ids) => {
                                     for before in &before {
+                                        if !restored_ids.contains(&before.id) {
+                                            continue;
+                                        }
                                         if let Some(s) =
                                             this.sessions.iter_mut().find(|s| s.id == before.id)
                                         {

@@ -8,7 +8,7 @@
 //! Blocking throughout: call it from a background executor or a thread of
 //! its own, never the UI thread.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin};
@@ -74,9 +74,15 @@ struct Inner {
     link: Link,
     /// Bumped on every new link, so a dead link's reader leaves the next alone.
     generation: u64,
+    /// Highest generation whose reader thread already exited (guards against
+    /// `link_lost` firing while `connect()` is still in `Link::Connecting`).
+    dead_generation: u64,
     next_id: u64,
     pending: HashMap<u64, std::sync::mpsc::Sender<Result<serde_json::Value, String>>>,
     runs: HashMap<String, Follower>,
+    /// Runs that already have an in-flight `send_attach` RPC so sequence-gap
+    /// bursts do not spawn unbounded threads.
+    attaching: HashSet<String>,
     info: Option<HostInfo>,
     /// The machine was removed; nothing opens the link again.
     closed: bool,
@@ -107,9 +113,11 @@ impl Connection {
                     at: None,
                 },
                 generation: 0,
+                dead_generation: 0,
                 next_id: 0,
                 pending: HashMap::new(),
                 runs: HashMap::new(),
+                attaching: HashSet::new(),
                 info: None,
                 closed: false,
                 reconnecting: false,
@@ -190,14 +198,29 @@ impl Connection {
         let result = {
             let mut inner = lock(&self.inner);
             match opened {
-                Ok((stdin, child, info)) if inner.generation == generation && !inner.closed => {
+                Ok((stdin, child, info))
+                    if inner.generation == generation
+                        && inner.dead_generation < generation
+                        && !inner.closed =>
+                {
                     inner.link = Link::Up { stdin, child };
                     inner.info = Some(info.clone());
                     Ok(info)
                 }
                 Ok((_, child, _)) => {
                     kill(&child);
-                    Err("This machine was removed.".to_string())
+                    let err = if inner.closed {
+                        "This machine was removed.".to_string()
+                    } else {
+                        "The connection dropped right after connecting.".to_string()
+                    };
+                    if inner.generation == generation {
+                        inner.link = Link::Down {
+                            error: (!inner.closed).then(|| err.clone()),
+                            at: Some(Instant::now()),
+                        };
+                    }
+                    Err(err)
                 }
                 Err(error) => {
                     if inner.generation == generation {
@@ -395,6 +418,7 @@ impl Connection {
             if inner.generation != generation {
                 return;
             }
+            inner.dead_generation = inner.dead_generation.max(generation);
             let machine = self.machine();
             let reason = if stderr.is_empty() {
                 format!("The connection to {} dropped.", machine.name)
@@ -561,6 +585,9 @@ impl Connection {
         let Some(this) = self.self_arc() else {
             return;
         };
+        if !lock(&self.inner).attaching.insert(run.to_string()) {
+            return;
+        }
         let run = run.to_string();
         std::thread::spawn(move || {
             let attached: Result<RunAttached, String> = this.call(
@@ -570,6 +597,7 @@ impl Connection {
                 },
                 DEFAULT_TIMEOUT,
             );
+            lock(&this.inner).attaching.remove(&run);
             match attached {
                 Ok(RunAttached { known: true }) => {}
                 Ok(RunAttached { known: false }) => {
@@ -609,6 +637,10 @@ impl Connection {
             let mut inner = lock(&self.inner);
             inner.closed = true;
             inner.runs.clear();
+            inner.attaching.clear();
+            for (_, tx) in inner.pending.drain() {
+                let _ = tx.send(Err("This machine was removed.".into()));
+            }
             let link = std::mem::replace(
                 &mut inner.link,
                 Link::Down {

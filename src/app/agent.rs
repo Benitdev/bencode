@@ -4,7 +4,7 @@
 //! `apply_event` is a pure reducer over `SessionRow` so transcript behaviour
 //! is unit-tested without GPUI; `BenCodeApp` methods are thin glue around it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -72,7 +72,10 @@ pub const QUESTION_TOOL: &str = "AskUserQuestion";
 pub struct AgentRun {
     pub id: u64,
     pub handle: HarnessProcessHandle,
-    pub pending_permission: Option<PermissionRequest>,
+    /// FIFO queue of pending permission/question prompts for this turn.
+    /// Parallel tool calls and concurrent subagents can ask before the user
+    /// answers the first, so later prompts must queue rather than overwrite.
+    pub pending_permissions: VecDeque<PermissionRequest>,
     pub computer_turn: Option<String>,
     /// Started without the user waiting on it (automation, habit, bot report).
     pub unattended: bool,
@@ -100,6 +103,12 @@ pub struct AgentRun {
     /// A turn a machine runs (`remote::spawn`): quitting leaves it running
     /// there, and the next launch follows it again (`app/remote_runs.rs`).
     pub remote: Option<crate::app::remote_runs::RemoteRunRef>,
+}
+
+impl AgentRun {
+    pub fn pending_permission(&self) -> Option<&PermissionRequest> {
+        self.pending_permissions.front()
+    }
 }
 
 /// The automation run a turn carries out: the row to close when it ends,
@@ -370,7 +379,7 @@ impl BenCodeApp {
     }
 
     pub fn pending_permission_for(&self, session_id: &str) -> Option<&PermissionRequest> {
-        self.runs.get(session_id)?.pending_permission.as_ref()
+        self.runs.get(session_id)?.pending_permission()
     }
 
     /// Prompts waiting for this thread's current turn to end.
@@ -1064,8 +1073,9 @@ impl BenCodeApp {
                 compact: request.purpose == RunPurpose::Compact,
                 // The app's tools and connections live on this computer.
                 mcp_servers: if request.purpose == RunPurpose::Turn && !remote {
+                    let allow_browser = !request.unattended && !self.is_habit_run(session_id);
                     [
-                        self.browser_mcp_launch(),
+                        allow_browser.then(|| self.browser_mcp_launch()).flatten(),
                         self.backlog_mcp_launch(),
                         self.jira_mcp_launch(),
                         computer.map(|(launch, _)| launch),
@@ -1164,7 +1174,7 @@ impl BenCodeApp {
             AgentRun {
                 id: run_id,
                 handle,
-                pending_permission: None,
+                pending_permissions: VecDeque::new(),
                 computer_turn: None,
                 unattended: false,
                 outcome: None,
@@ -1285,10 +1295,16 @@ impl BenCodeApp {
                 request,
                 focus_question,
             } => {
-                run.pending_permission = Some(request.clone());
+                if !run
+                    .pending_permissions
+                    .iter()
+                    .any(|p| p.request_id == request.request_id)
+                {
+                    run.pending_permissions.push_back(request.clone());
+                }
                 run.last_saved = Instant::now();
                 // The form takes the keys, as MonoCode focuses its options.
-                if focus_question {
+                if focus_question && run.pending_permissions.len() == 1 {
                     self.question_focus_wanted = true;
                 }
                 // The user may walk away while the prompt waits.
@@ -1568,7 +1584,7 @@ impl BenCodeApp {
         let Some(run) = self.runs.get_mut(session_id) else {
             return;
         };
-        let Some(mut request) = run.pending_permission.take() else {
+        let Some(mut request) = run.pending_permissions.pop_front() else {
             return;
         };
         let allow = answered.is_some();
@@ -1578,8 +1594,15 @@ impl BenCodeApp {
         if !run.handle.respond_permission(&request, allow) {
             log::warn!("harness rejected the answer to {}", request.request_id);
         }
+        let next_is_question = run
+            .pending_permissions
+            .front()
+            .is_some_and(|next| next.tool == QUESTION_TOOL);
         if let Some(thread) = self.threads.get_mut(session_id) {
             thread.question_ui = None;
+        }
+        if next_is_question {
+            self.question_focus_wanted = true;
         }
         cx.notify();
     }
@@ -1588,7 +1611,7 @@ impl BenCodeApp {
         let Some(run) = self.runs.get_mut(session_id) else {
             return;
         };
-        let Some(request) = run.pending_permission.take() else {
+        let Some(request) = run.pending_permissions.pop_front() else {
             return;
         };
         if !run.handle.respond_permission(&request, allow) {
@@ -1596,6 +1619,13 @@ impl BenCodeApp {
                 "harness rejected permission reply for {}",
                 request.request_id
             );
+        }
+        if run
+            .pending_permissions
+            .front()
+            .is_some_and(|next| next.tool == QUESTION_TOOL)
+        {
+            self.question_focus_wanted = true;
         }
         cx.notify();
     }

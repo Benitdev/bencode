@@ -63,6 +63,39 @@ pub(super) fn patch(text: &str) -> FileDiff {
     }
 }
 
+/// Resolves `path` strictly inside local `cwd`, rejecting absolute paths,
+/// parent traversal (`..`), any symbolic-link component, and non-regular files.
+fn safe_local_file(cwd: &str, path: &str) -> std::io::Result<Option<(std::path::PathBuf, u64)>> {
+    use std::path::Component;
+    let rel = Path::new(path);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Ok(None);
+    }
+    let mut current = Path::new(cwd).to_path_buf();
+    let mut parts = rel.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(seg) = part else {
+            continue;
+        };
+        current.push(seg);
+        let meta = std::fs::symlink_metadata(&current)?;
+        if meta.file_type().is_symlink() {
+            return Ok(None);
+        }
+        if parts.peek().is_none() {
+            return Ok(meta.is_file().then_some((current, meta.len())));
+        }
+    }
+    Ok(None)
+}
+
 /// An untracked file, all of it added.
 fn untracked(cwd: &str, path: &str) -> Result<FileDiff> {
     let full = Path::new(cwd).join(path);
@@ -80,10 +113,13 @@ fn untracked(cwd: &str, path: &str) -> Result<FileDiff> {
             file.bytes.0
         }
         None => {
-            if std::fs::metadata(&full)?.len() > MAX_UNTRACKED_READ_BYTES {
+            let Some((safe, len)) = safe_local_file(cwd, path)? else {
+                return Ok(FileDiff::default());
+            };
+            if len > MAX_UNTRACKED_READ_BYTES {
                 return Ok(too_large);
             }
-            std::fs::read(&full)?
+            std::fs::read(&safe)?
         }
     };
     let text = match String::from_utf8(bytes) {
@@ -166,12 +202,10 @@ fn worktree_blob(cwd: &str, path: &str) -> Result<Blob> {
                 Blob::Bytes(file.bytes.0)
             }
         }),
-        None => std::fs::metadata(&full).and_then(|meta| {
-            if meta.len() > MAX_BLOB_BYTES {
-                Ok(Blob::TooLarge)
-            } else {
-                std::fs::read(&full).map(Blob::Bytes)
-            }
+        None => safe_local_file(cwd, path).and_then(|found| match found {
+            None => Ok(Blob::Absent),
+            Some((_, len)) if len > MAX_BLOB_BYTES => Ok(Blob::TooLarge),
+            Some((safe, _)) => std::fs::read(&safe).map(Blob::Bytes),
         }),
     };
     match read {
@@ -414,5 +448,40 @@ Binary files a/logo.png and b/logo.png differ
         assert!(validate_sha("abc123").is_ok());
         assert!(validate_sha("--output=x").is_err());
         assert!(validate_sha("").is_err());
+    }
+
+    #[test]
+    fn safe_local_file_blocks_traversal_and_symlinks() {
+        let base = std::env::temp_dir().join(format!("bencode-diff-safe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(repo.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(repo.join("sub/ok.txt"), "hi").unwrap();
+        std::fs::write(outside.join("secret.txt"), "no").unwrap();
+
+        let cwd = repo.to_str().unwrap();
+        assert!(safe_local_file(cwd, "sub/ok.txt").unwrap().is_some());
+        assert!(
+            safe_local_file(cwd, "../outside/secret.txt")
+                .unwrap()
+                .is_none()
+        );
+        assert!(safe_local_file(cwd, "/etc/hosts").unwrap().is_none());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.join("secret.txt"), repo.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink(&outside, repo.join("linkdir")).unwrap();
+            assert!(safe_local_file(cwd, "link.txt").unwrap().is_none());
+            assert!(
+                safe_local_file(cwd, "linkdir/secret.txt")
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

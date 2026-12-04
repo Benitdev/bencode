@@ -72,6 +72,7 @@ impl AppDb {
 
     /// When a thread last worked in the worktree at `path` (ms), archived
     /// ones included; `None` when none has.
+    #[cfg(test)]
     pub fn worktree_last_activity(&self, path: &str) -> Result<Option<i64>> {
         Ok(self
             .sessions_in_worktree(path)?
@@ -80,8 +81,9 @@ impl AppDb {
             .max())
     }
 
-    /// The threads in the worktree at `path`, with their `updated_at`.
-    fn sessions_in_worktree(&self, path: &str) -> Result<Vec<(String, i64)>> {
+    /// Every active session's `(id, effective_cwd, updated_at)` where
+    /// `worktree_removed = 0`. Lets callers group multiple worktrees in one scan.
+    pub fn list_active_session_dirs(&self) -> Result<Vec<(String, String, i64)>> {
         let mut query = self.conn.prepare(
             "SELECT id, COALESCE(NULLIF(worktree_cwd, ''), cwd), updated_at FROM sessions WHERE worktree_removed = 0",
         )?;
@@ -92,14 +94,18 @@ impl AppDb {
                 row.get::<_, i64>(2)?,
             ))
         })?;
-        let mut found = Vec::new();
-        for row in rows {
-            let (id, cwd, updated_at) = row?;
-            if contains_working_dir(path, &cwd) {
-                found.push((id, updated_at));
-            }
-        }
-        Ok(found)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
+
+    /// The threads in the worktree at `path`, with their `updated_at`.
+    fn sessions_in_worktree(&self, path: &str) -> Result<Vec<(String, i64)>> {
+        Ok(self
+            .list_active_session_dirs()?
+            .into_iter()
+            .filter(|(_, cwd, _)| contains_working_dir(path, cwd))
+            .map(|(id, _, updated_at)| (id, updated_at))
+            .collect())
     }
 
     /// MonoCode `prepare_removal`: detaches `ids` from the worktree at
@@ -165,13 +171,15 @@ impl AppDb {
 
     /// MonoCode `finish_removal`: restores `restore` (empty once git
     /// succeeded) and drops the journal entry. A thread that was since
-    /// reattached or deleted is left alone.
+    /// reattached or deleted is left alone. Returns the ids that were
+    /// actually restored in SQLite.
     pub fn finish_worktree_removal(
         &self,
         path: &str,
         restore: &[SessionBeforeRemoval],
-    ) -> Result<()> {
+    ) -> Result<Vec<String>> {
         let tx = self.conn.unchecked_transaction()?;
+        let mut restored = Vec::new();
         for session in restore {
             let changed = tx.execute(
                 "UPDATE sessions SET cwd = ?2, worktree_cwd = ?3, branch = ?4,
@@ -194,19 +202,21 @@ impl AppDb {
                         .unwrap_or(&session.cwd)
                 ],
             )?;
-            if changed > 0
-                && let (Some(cwd), Some(index)) =
+            if changed > 0 {
+                restored.push(session.id.clone());
+                if let (Some(cwd), Some(index)) =
                     (&session.in_flight_cwd, session.in_flight_sort_index)
-            {
-                tx.execute(
-                    "INSERT OR REPLACE INTO in_flight_sessions (session_id, cwd, sort_index) VALUES (?1, ?2, ?3)",
-                    params![session.id, cwd, index],
-                )?;
+                {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO in_flight_sessions (session_id, cwd, sort_index) VALUES (?1, ?2, ?3)",
+                        params![session.id, cwd, index],
+                    )?;
+                }
             }
         }
         tx.execute("DELETE FROM worktree_removals WHERE path = ?1", [path])?;
         tx.commit()?;
-        Ok(())
+        Ok(restored)
     }
 
     /// MonoCode `reconcile_removals`: a worktree whose git link survived
@@ -236,12 +246,18 @@ impl AppDb {
     }
 
     fn settle_worktree_removal(&self, path: &str, json: &str) -> Result<()> {
+        if crate::remote::is_remote(path) {
+            // Remote worktree existence cannot be checked on the local filesystem;
+            // leave the journal entry alone rather than falsely finalizing it.
+            log::info!("skipping local reconciliation for remote worktree {path}");
+            return Ok(());
+        }
         let restore = if Path::new(path).join(".git").try_exists()? {
             serde_json::from_str::<Vec<SessionBeforeRemoval>>(json)?
         } else {
             Vec::new()
         };
-        self.finish_worktree_removal(path, &restore)
+        self.finish_worktree_removal(path, &restore).map(|_| ())
     }
 }
 
@@ -409,12 +425,26 @@ mod tests {
         db.reattach_session("linked", Some("/p-worktrees/b"))
             .unwrap();
 
-        db.finish_worktree_removal("/p-worktrees/a", &saved)
+        let restored = db
+            .finish_worktree_removal("/p-worktrees/a", &saved)
             .unwrap();
+        assert!(restored.is_empty());
 
         let s = db.get_session("linked").unwrap().unwrap();
         assert_eq!(s.worktree_cwd.as_deref(), Some("/p-worktrees/b"));
         assert_eq!(s.branch, None);
+    }
+
+    #[test]
+    fn reconcile_skips_remote_worktrees() {
+        let remote_wt = "remote://devbox/repo-worktrees/feat";
+        let db = db_with(&[row("r", "remote://devbox/repo", Some(remote_wt))]);
+        db.prepare_worktree_removal(remote_wt, "remote://devbox/repo", &["r".into()])
+            .unwrap();
+
+        db.reconcile_worktree_removals().unwrap();
+
+        assert_eq!(journal_count(&db), 1);
     }
 
     /// MonoCode `interrupted_removal_restores_or_finalizes_on_open`.

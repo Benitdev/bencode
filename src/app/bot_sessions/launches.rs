@@ -332,9 +332,11 @@ impl BenCodeApp {
             })?;
             settings.extend(raw.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
+        let mut effort_key: Option<String> = None;
         if let Some(effort) = input.get("effort") {
             let setting = catalog::effort_setting_for(&model, Some(&account))
                 .ok_or_else(|| format!("{model} does not expose an effort setting"))?;
+            effort_key = Some(setting.id.clone());
             settings.insert(setting.id, json!(required(Some(effort), "effort", 128)?));
         }
         let known = catalog::find_for_account(&model, Some(&account))
@@ -347,12 +349,12 @@ impl BenCodeApp {
                         .as_str()
                         .is_some_and(|value| setting.options.iter().any(|(v, _)| v == value))
             });
-            if !ok
-                && input
-                    .get("modelSettings")
-                    .and_then(|m| m.get(key))
-                    .is_some()
-            {
+            let caller_provided = input
+                .get("modelSettings")
+                .and_then(|m| m.get(key))
+                .is_some()
+                || effort_key.as_deref() == Some(key.as_str());
+            if !ok && caller_provided {
                 return Err(format!(
                     "Invalid model setting {key}; run models.list for allowed values"
                 ));
@@ -569,6 +571,13 @@ impl BenCodeApp {
                     &plan.prompt,
                     plan.task.clone(),
                 );
+                if !self.is_agent_running_in(&plan.id) {
+                    self.session_turn_settled(
+                        &plan.id,
+                        Some(crate::harness::DoneStatus::Failed),
+                        cx,
+                    );
+                }
             }
         }
         self.record_launch(&caller, launched);

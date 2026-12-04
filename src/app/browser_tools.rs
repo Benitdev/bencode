@@ -79,9 +79,9 @@ impl BenCodeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.runs.is_empty() {
+        if !self.runs.values().any(|run| !run.unattended) {
             return call.answer(ToolReply::error(
-                "Browser tools are only active while an agent turn is running.",
+                "Browser tools are only active while an interactive agent turn is running.",
             ));
         }
         let ToolRequest { tool, args, .. } = std::mem::take(&mut call.request);

@@ -1112,7 +1112,10 @@ fn parse_checks(json: &str) -> Result<Checks, String> {
     if head_oid.is_empty() {
         return Err("Pull request is missing head commit".into());
     }
-    let url = |u: Option<String>| u.filter(|u| !u.trim().is_empty());
+    let url = |u: Option<String>| {
+        u.map(|u| u.trim().to_string())
+            .filter(|u| crate::browser::is_web_url(u))
+    };
     let checks = row
         .status_check_rollup
         .unwrap_or_default()

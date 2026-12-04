@@ -232,7 +232,7 @@ pub fn step_orbit(dist: f32, dt_ms: f32, perimeter: f32) -> f32 {
 
 /// Length of the glowing comet tail for a box of `perimeter` px.
 pub fn tail_length(perimeter: f32) -> f32 {
-    (perimeter * TAIL_MAX_SHARE).min(TAIL_MAX_PX).max(0.0)
+    (perimeter * TAIL_MAX_SHARE).clamp(0.0, TAIL_MAX_PX)
 }
 
 /// Preserves relative position around the perimeter when the composer resizes.

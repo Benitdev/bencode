@@ -327,7 +327,7 @@ impl BenCodeApp {
                         el.cursor_pointer()
                             .hover(move |s| s.text_color(fg))
                             .tooltip(Tooltip::text("Open on GitHub"))
-                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx))
                     })
                     .child(time),
             );
@@ -500,7 +500,7 @@ impl BenCodeApp {
                     .when(!url.is_empty(), |el| {
                         el.cursor_pointer()
                             .hover(move |s| s.bg(hover))
-                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx))
                     })
                     .child(
                         Icon::new(IconName::GitCommitHorizontal)

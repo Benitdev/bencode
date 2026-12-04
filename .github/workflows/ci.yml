@@ -20,13 +20,14 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       # GPUI compiles its Metal shaders at build time; newer Xcode images
       # ship the Metal toolchain as a separate download.
       - name: Metal toolchain
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      # No `cargo fmt --check`: the tree is not rustfmt-clean yet.
+      - name: Format
+        run: cargo fmt --all -- --check
       - name: Check
         run: cargo check --locked
       - name: Check (snapshot)
@@ -35,3 +36,19 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --locked
+
+  check-linux-host:
+    # Verify the platform-neutral core and remote host daemon on Linux too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy (core + host)
+        run: cargo clippy --locked -p bencode-core -p bencode-host --all-targets -- -D warnings
+      - name: Test (core + host)
+        run: cargo test --locked -p bencode-core -p bencode-host

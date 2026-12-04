@@ -1569,7 +1569,7 @@ fn load<T: Send + 'static>(
         }
     })
     .detach();
-    cx.notify();
+    app.inbox_state.update(cx, |_, cx| cx.notify());
 }
 
 #[cfg(test)]

@@ -58,7 +58,7 @@ impl ArtifactsState {
                             .as_ref()
                             .is_some_and(|page| page.has_keys())
                         {
-                            cx.open_url(&url);
+                            crate::browser::open_web_url(&url, cx);
                         }
                     }
                 });

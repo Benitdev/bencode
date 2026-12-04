@@ -305,7 +305,7 @@ pub fn split_rows(rows: Vec<BodyRow>) -> Vec<SplitRow> {
 
 /// How a file's lines are coloured, from its name (MonoCode
 /// `languageForPath`, with one lexer for every language).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Syntax {
     /// Prose and data: no colours.
     Plain,

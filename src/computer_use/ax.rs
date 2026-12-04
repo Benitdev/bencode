@@ -61,6 +61,21 @@ pub struct OutlineOptions {
     pub limit: Option<usize>,
 }
 
+/// Identifies the target window and turn for an Accessibility outline or control.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowTarget {
+    pub turn: u64,
+    pub id: u32,
+    pub bounds: CGRect,
+}
+
+/// Action to execute on a resolved Accessibility element.
+#[derive(Clone, Copy)]
+pub struct ControlOp<'a> {
+    pub verb: Control,
+    pub text: Option<&'a str>,
+}
+
 /// Asks for the Accessibility grant the window and control tools need
 /// (`AXIsProcessTrusted`); true when BenCode already has it.
 pub fn request_permission() -> bool {
@@ -517,20 +532,18 @@ impl Element {
     pub fn outline(
         &self,
         app: &Element,
-        turn: u64,
-        window_id: u32,
+        target: WindowTarget,
         options: &OutlineOptions,
         cache: &mut UiCache,
         grant: &Grant,
     ) -> Result<OutlineResult> {
-        self.outline_with_deadline(app, turn, window_id, options, None, cache, grant)
+        self.outline_with_deadline(app, target, options, None, cache, grant)
     }
 
     pub fn outline_with_deadline(
         &self,
         app: &Element,
-        turn: u64,
-        window_id: u32,
+        target: WindowTarget,
         options: &OutlineOptions,
         deadline_cap: Option<Instant>,
         cache: &mut UiCache,
@@ -555,8 +568,8 @@ impl Element {
         let mut outline = Outline {
             grant,
             cache,
-            turn,
-            window_id,
+            turn: target.turn,
+            window_id: target.id,
             focused,
             deadline: capped_deadline(),
             limit,
@@ -590,30 +603,24 @@ impl Element {
     pub fn control(
         &self,
         reference: &str,
-        verb: Control,
-        text: Option<&str>,
-        turn: u64,
-        window_id: u32,
-        window_bounds: CGRect,
+        op: ControlOp<'_>,
+        target: WindowTarget,
         cache: &UiCache,
         grant: &Grant,
     ) -> Result<()> {
-        let current = self.resolve_ref(reference, turn, window_id, cache, grant)?;
-        perform_control(&current, verb, text, window_id, window_bounds, grant)
+        let current = self.resolve_ref(reference, target.turn, target.id, cache, grant)?;
+        perform_control(&current, op.verb, op.text, target.id, target.bounds, grant)
     }
 
     /// Finds interactive controls matching `query` in this window and runs
-    /// `verb` immediately if there is a unique match; otherwise returns an
+    /// `op` immediately if there is a unique match; otherwise returns an
     /// error listing candidate refs so the agent can pick without a blind retry.
     pub fn control_by_query(
         &self,
         app: &Element,
         query: &str,
-        verb: Control,
-        text: Option<&str>,
-        turn: u64,
-        window_id: u32,
-        window_bounds: CGRect,
+        op: ControlOp<'_>,
+        target: WindowTarget,
         cache: &mut UiCache,
         grant: &Grant,
     ) -> Result<String> {
@@ -622,10 +629,10 @@ impl Element {
             interactive_only: true,
             limit: Some(12),
         };
-        let result = self.outline(app, turn, window_id, &opts, cache, grant)?;
-        let chosen = select_query_match(query, window_id, &result)?;
-        let target = self.resolve_ref(&chosen.ref_id, turn, window_id, cache, grant)?;
-        perform_control(&target, verb, text, window_id, window_bounds, grant)?;
+        let result = self.outline(app, target, &opts, cache, grant)?;
+        let chosen = select_query_match(query, target.id, &result)?;
+        let resolved = self.resolve_ref(&chosen.ref_id, target.turn, target.id, cache, grant)?;
+        perform_control(&resolved, op.verb, op.text, target.id, target.bounds, grant)?;
         Ok(chosen.format_line())
     }
 
@@ -1340,7 +1347,7 @@ mod tests {
             let cached = cache
                 .get_ref(1, &format!("e{idx}"))
                 .unwrap_or_else(|| panic!("ref e{idx} from latest outline must stay cached"));
-            assert_eq!(cached.path[0].visible_children, true);
+            assert!(cached.path[0].visible_children);
         }
     }
 }

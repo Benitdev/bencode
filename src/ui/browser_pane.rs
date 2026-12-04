@@ -196,17 +196,20 @@ impl BenCodeApp {
                         cx.listener(move |this, _, _, cx| this.step_browser_zoom(id, false, cx)),
                     ),
             )
-            // Show the zoom badge only when away from 100%; a click resets it.
-            .when(has_page && zoom != ZOOM_DEFAULT, |el| {
-                el.child(
+            // Always keep a fixed-width percentage slot so Zoom Out / Zoom In
+            // never shift across 100% or 2- vs 3-digit values; a click resets it.
+            .child(
+                div().flex_shrink_0().w(px(56.0)).child(
                     Button::new(("browser-zoom", id as usize), format!("{zoom}%"))
                         .size(ControlSize::Sm)
                         .variant(ButtonVariant::Ghost)
+                        .full_width()
+                        .disabled(!has_page || zoom == ZOOM_DEFAULT)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_browser_zoom(id, ZOOM_DEFAULT, cx)
                         })),
-                )
-            })
+                ),
+            )
             .child(
                 button("browser-zoom-in", IconName::ZoomIn, "Zoom in")
                     .disabled(!has_page || stepped_zoom(zoom, true) == zoom)
@@ -252,8 +255,8 @@ impl BenCodeApp {
                     IconName::ExternalLink,
                     "Open in default browser",
                 )
-                .disabled(!has_page)
-                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
+                .disabled(!has_page || !crate::browser::is_web_url(&url))
+                .on_click(cx.listener(move |_, _, _, cx| crate::browser::open_web_url(&url, cx))),
             )
             .child(
                 button("browser-new-tab", IconName::Plus, "New browser tab (⌘⇧O)").on_click(

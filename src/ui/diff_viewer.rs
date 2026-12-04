@@ -6,8 +6,10 @@
 //! (`DocRow::Pair`), where the pane is wide enough for two lanes. MonoCode's
 //! side by side is its editor diff (`@codemirror/merge`), which is not ported.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::files::FileIcon;
@@ -47,6 +49,8 @@ const LINE_TEXT: f32 = 12.0;
 const SPLIT_MIN_WIDTH: f32 = 520.0;
 /// A longer line (minified code) keeps one colour.
 const HIGHLIGHT_MAX_LEN: usize = 2000;
+/// Cap on cached syntax-highlight entries per review doc.
+const HIGHLIGHT_CACHE_CAP: usize = 4096;
 /// MonoCode `DIFF_LOAD_CONCURRENCY`.
 const LOAD_THREADS: usize = 4;
 /// A changed picture's box, each side, and the edge its copy is scaled to.
@@ -167,6 +171,56 @@ pub struct DocFocus {
     pub side: Option<Side>,
 }
 
+type HighlightKey = (Syntax, bool, Arc<str>);
+type HighlightRuns = Vec<(Range<usize>, HighlightStyle)>;
+
+/// Per-doc cache of syntax highlights so scroll and hover frames do not
+/// re-lex visible lines every repaint.
+#[derive(Default)]
+struct HighlightCache {
+    palette: Option<[Hsla; 3]>,
+    entries: HashMap<HighlightKey, HighlightRuns>,
+}
+
+impl HighlightCache {
+    fn get(
+        &mut self,
+        text: &Arc<str>,
+        syntax: Syntax,
+        kind: LineKind,
+        cx: &gpui::App,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        if syntax == Syntax::Plain || text.len() > HIGHLIGHT_MAX_LEN {
+            return Vec::new();
+        }
+        let s = &cx.theme().colors.syntax;
+        let palette = [s.keyword, s.string, s.comment];
+        if self.palette != Some(palette) {
+            self.entries.clear();
+            self.palette = Some(palette);
+        }
+        let key = (syntax, kind == LineKind::Context, Arc::clone(text));
+        if let Some(cached) = self.entries.get(&key) {
+            return cached.clone();
+        }
+        let computed = line_highlights(text, syntax, strength(kind), cx);
+        if self.entries.len() >= HIGHLIGHT_CACHE_CAP {
+            self.entries.clear();
+        }
+        self.entries.insert(key, computed.clone());
+        computed
+    }
+}
+
+/// The longest line in a slice of rows, in characters.
+fn rows_widest_line(rows: &[DocRow]) -> usize {
+    rows.iter()
+        .flat_map(DocRow::lines)
+        .map(|line| line.text.chars().count())
+        .max()
+        .unwrap_or(0)
+}
+
 /// One review tab's files, which of them are open, and the list showing them.
 pub struct DiffDoc {
     pub files: Vec<DocFile>,
@@ -176,6 +230,10 @@ pub struct DiffDoc {
     rows: Vec<DocRow>,
     /// Each file's first row, then the row count.
     starts: Vec<usize>,
+    /// Cached longest visible line (in characters) for each file.
+    widest_lines: Vec<usize>,
+    /// Cached per-line syntax highlights for the active theme.
+    highlights: RefCell<HighlightCache>,
     list: ListState,
     /// How far each file's lines are scrolled sideways, by file id
     /// (MonoCode's `overflow-x-auto` code lane).
@@ -255,6 +313,8 @@ impl DiffDoc {
             reveals: HashMap::new(),
             rows: Vec::new(),
             starts: vec![0],
+            widest_lines: Vec::new(),
+            highlights: RefCell::new(HighlightCache::default()),
             list: ListState::new(0, ListAlignment::Top, px(600.0)),
             side_scroll: HashMap::new(),
             split,
@@ -322,8 +382,11 @@ impl DiffDoc {
         let top = self.list.logical_scroll_top();
         self.rows.clear();
         self.starts = vec![0];
+        self.widest_lines.clear();
+        self.widest_lines.reserve(self.files.len());
         for ix in 0..self.files.len() {
             let rows = self.file_rows(ix);
+            self.widest_lines.push(rows_widest_line(&rows));
             self.rows.extend(rows);
             self.starts.push(self.rows.len());
         }
@@ -336,15 +399,7 @@ impl DiffDoc {
 
     /// The longest line file `ix` shows, in characters.
     fn widest_line(&self, ix: usize) -> usize {
-        let Some((from, to)) = self.starts.get(ix).zip(self.starts.get(ix + 1)) else {
-            return 0;
-        };
-        self.rows[*from..*to]
-            .iter()
-            .flat_map(DocRow::lines)
-            .map(|line| line.text.chars().count())
-            .max()
-            .unwrap_or(0)
+        self.widest_lines.get(ix).copied().unwrap_or(0)
     }
 
     /// Rebuilds one file's rows in place, so the list keeps its scroll.
@@ -354,6 +409,9 @@ impl DiffDoc {
         };
         let range = *range.0..*range.1;
         let rows = self.file_rows(ix);
+        if let Some(slot) = self.widest_lines.get_mut(ix) {
+            *slot = rows_widest_line(&rows);
+        }
         let delta = rows.len() as isize - range.len() as isize;
         self.list.splice(range.clone(), rows.len());
         self.rows.splice(range, rows);
@@ -397,7 +455,10 @@ impl DiffDoc {
         let file = &self.files[ix];
         let scrolled = self.side_scroll.get(&file.id).copied().unwrap_or_default();
         let syntax = diff_model::syntax_for(&file.path);
-        let highlights = line_highlights(&line.text, syntax, strength(line.kind), cx);
+        let highlights = self
+            .highlights
+            .borrow_mut()
+            .get(&line.text, syntax, line.kind, cx);
         let text = LineText::new(seg, SharedString::from(line.text.clone()), highlights)
             .into_any_element();
         line_row(line, number, Some(text), scrolled, cx)

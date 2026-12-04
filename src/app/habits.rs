@@ -429,6 +429,7 @@ impl BenCodeApp {
             TurnInput {
                 text: habit.name.clone(),
                 agent_prompt: Some(prompt),
+                unattended: true,
                 ..Default::default()
             },
             cx,

@@ -136,6 +136,7 @@ pub struct Runs {
     dir: PathBuf,
     attachments: PathBuf,
     runs: Mutex<HashMap<String, Arc<Run>>>,
+    starting: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Runs {
@@ -146,6 +147,7 @@ impl Runs {
             dir,
             attachments,
             runs: Mutex::new(HashMap::new()),
+            starting: Mutex::new(std::collections::HashSet::new()),
         };
         let entries = match std::fs::read_dir(&runs.dir) {
             Ok(entries) => entries,
@@ -183,14 +185,35 @@ impl Runs {
             return Ok(None);
         }
         let mut events = Vec::new();
-        if let Ok(file) = std::fs::File::open(journal_path(&self.dir, id)) {
-            for line in BufReader::new(file).lines() {
-                let line = line?;
+        let jpath = journal_path(&self.dir, id);
+        if let Ok(file) = std::fs::File::open(&jpath) {
+            let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            let mut reader = BufReader::new(file);
+            let mut line = String::new();
+            let mut valid_len: u64 = 0;
+            loop {
+                line.clear();
+                let n = reader.read_line(&mut line)?;
+                if n == 0 {
+                    break;
+                }
                 // A line cut off by a crash is the journal's last.
-                match serde_json::from_str::<AgentEvent>(&line) {
-                    Ok(event) => events.push(event),
+                match serde_json::from_str::<AgentEvent>(line.trim_end_matches(['\r', '\n'])) {
+                    Ok(event) => {
+                        events.push(event);
+                        valid_len += n as u64;
+                    }
                     Err(_) => break,
                 }
+            }
+            // Truncate any partial trailing line before appending recovery events
+            // so LOST_RUN / Done(Failed) are never concatenated onto corrupt JSON.
+            if !ended
+                && valid_len < file_len
+                && let Ok(trunc) = std::fs::OpenOptions::new().write(true).open(&jpath)
+                && let Err(err) = trunc.set_len(valid_len)
+            {
+                log::warn!("run {id}: could not truncate corrupt journal tail: {err}");
             }
         }
         let run = Arc::new(Run {
@@ -255,9 +278,30 @@ impl Runs {
         if !valid_run_id(id) {
             bail!("not a run id: {id}");
         }
-        if self.table().contains_key(id) {
-            bail!("run {id} exists already");
+        {
+            let table = self.table();
+            let mut starting = self.starting.lock().unwrap_or_else(PoisonError::into_inner);
+            if table.contains_key(id) || !starting.insert(id.to_string()) {
+                bail!("run {id} exists already");
+            }
         }
+        struct StartGuard<'a> {
+            runs: &'a Runs,
+            id: String,
+        }
+        impl Drop for StartGuard<'_> {
+            fn drop(&mut self) {
+                self.runs
+                    .starting
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&self.id);
+            }
+        }
+        let _start_guard = StartGuard {
+            runs: self,
+            id: id.to_string(),
+        };
         let id = id.to_string();
         let meta = RunMeta {
             cwd: spawn.cwd.clone(),
@@ -270,34 +314,50 @@ impl Runs {
             .attachments
             .retain(|file| self.is_attachment_path(&file.path));
         let (handle, mut events) = harness::spawn(&request)?;
-        crate::dirs::write_private(&meta_path(&self.dir, &id), &serde_json::to_vec(&meta)?)?;
-        let journal = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(journal_path(&self.dir, &id))?;
-        let run = Arc::new(Run {
-            id: id.clone(),
-            meta,
-            state: Mutex::new(RunState {
-                events: Vec::new(),
-                ended: false,
-                handle: Some(handle),
-                followers: vec![(conn, outbox)],
-                journal: Some(journal),
-            }),
-        });
+        let init = (|| -> Result<(std::fs::File, Arc<Run>)> {
+            crate::dirs::write_private(&meta_path(&self.dir, &id), &serde_json::to_vec(&meta)?)?;
+            let journal = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(journal_path(&self.dir, &id))?;
+            let run = Arc::new(Run {
+                id: id.clone(),
+                meta,
+                state: Mutex::new(RunState {
+                    events: Vec::new(),
+                    ended: false,
+                    handle: Some(handle.clone()),
+                    followers: vec![(conn, outbox)],
+                    journal: Some(journal.try_clone()?),
+                }),
+            });
+            Ok((journal, run))
+        })();
+        let (_journal, run) = match init {
+            Ok(pair) => pair,
+            Err(err) => {
+                handle.cancel();
+                return Err(err);
+            }
+        };
         self.table().insert(id.clone(), run.clone());
         log::info!("run {id}: {} in {}", request.harness.label(), request.cwd);
         let runs = self.clone();
-        std::thread::Builder::new()
+        let thread_run = run.clone();
+        if let Err(err) = std::thread::Builder::new()
             .name(format!("run-{id}"))
             .spawn(move || {
                 while let Some(event) = events.blocking_recv() {
-                    run.push(event);
+                    thread_run.push(event);
                 }
-                run.end(&runs.dir);
-                log::info!("run {}: ended", run.id);
-            })?;
+                thread_run.end(&runs.dir);
+                log::info!("run {}: ended", thread_run.id);
+            })
+        {
+            self.table().remove(&id);
+            handle.cancel();
+            return Err(err.into());
+        }
         Ok(())
     }
 
@@ -475,5 +535,46 @@ mod tests {
             std::os::unix::fs::symlink(&outside_file, &link).unwrap();
             assert!(!runs.is_attachment_path(link.to_str().unwrap()));
         }
+    }
+
+    #[test]
+    fn restore_truncates_partial_trailing_jsonl_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs_dir = dir.path().join("runs");
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(&runs_dir).unwrap();
+        std::fs::create_dir_all(&attachments).unwrap();
+
+        let id = "torn-run";
+        let meta = RunMeta {
+            cwd: "/tmp".into(),
+            harness: HarnessKind::Claude,
+            started_ms: 1,
+        };
+        std::fs::write(meta_path(&runs_dir, id), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let first = serde_json::to_string(&AgentEvent::TextDelta("ok".into())).unwrap();
+        // Write one complete JSONL event followed by a crash-torn trailing line.
+        let mut raw = format!("{first}\n{{\"TextDelta\":\"trun");
+        std::fs::write(journal_path(&runs_dir, id), &raw).unwrap();
+
+        let runs = Runs::load(runs_dir.clone(), attachments);
+        let run = runs.get(id).unwrap();
+        let (events, ended) = {
+            let s = run.state();
+            (s.events.clone(), s.ended)
+        };
+        assert!(ended);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0], AgentEvent::TextDelta("ok".into()));
+        assert!(matches!(events[1], AgentEvent::Error(_)));
+        assert_eq!(events[2], AgentEvent::Done(DoneStatus::Failed));
+
+        // The journal on disk must have no torn JSON lines after recovery.
+        raw = std::fs::read_to_string(journal_path(&runs_dir, id)).unwrap();
+        let parsed: Vec<AgentEvent> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(parsed, events);
     }
 }

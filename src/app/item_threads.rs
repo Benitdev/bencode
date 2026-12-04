@@ -141,7 +141,7 @@ impl BenCodeApp {
         let run = self.runs.get(id);
         RunFlags {
             busy: run.is_some(),
-            needs_approval: run.is_some_and(|run| run.pending_permission.is_some()),
+            needs_approval: run.is_some_and(|run| run.pending_permission().is_some()),
             unseen_finished: self.unseen_agent_outcomes.get(id).copied(),
         }
     }

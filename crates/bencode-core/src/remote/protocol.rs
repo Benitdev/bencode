@@ -452,13 +452,24 @@ pub fn valid_run_id(id: &str) -> bool {
 }
 
 /// Whether an `Exec` env name may reach git (`GIT_OPTIONAL_LOCKS`,
-/// `GIT_INDEX_FILE`, …): nothing that changes which program runs.
+/// `GIT_INDEX_FILE`, …): explicit allowlist so variables that execute
+/// external commands (`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`,
+/// `GIT_EXTERNAL_DIFF`, `GIT_SSH_COMMAND`, …) can never be smuggled in.
 pub fn exec_env_allowed(name: &str) -> bool {
-    name.starts_with("GIT_")
-        && !matches!(
-            name,
-            "GIT_EXEC_PATH" | "GIT_SSH" | "GIT_SSH_COMMAND" | "GIT_ASKPASS" | "GIT_EDITOR"
-        )
+    matches!(
+        name,
+        "GIT_OPTIONAL_LOCKS"
+            | "GIT_TERMINAL_PROMPT"
+            | "GIT_INDEX_FILE"
+            | "GIT_DIR"
+            | "GIT_WORK_TREE"
+            | "GIT_AUTHOR_NAME"
+            | "GIT_AUTHOR_EMAIL"
+            | "GIT_AUTHOR_DATE"
+            | "GIT_COMMITTER_NAME"
+            | "GIT_COMMITTER_EMAIL"
+            | "GIT_COMMITTER_DATE"
+    )
 }
 
 #[cfg(test)]
@@ -529,6 +540,13 @@ mod tests {
         assert!(exec_env_allowed("GIT_OPTIONAL_LOCKS"));
         assert!(exec_env_allowed("GIT_INDEX_FILE"));
         assert!(!exec_env_allowed("GIT_SSH_COMMAND"));
+        assert!(!exec_env_allowed("GIT_CONFIG_PARAMETERS"));
+        assert!(!exec_env_allowed("GIT_CONFIG_COUNT"));
+        assert!(!exec_env_allowed("GIT_CONFIG_KEY_0"));
+        assert!(!exec_env_allowed("GIT_EXTERNAL_DIFF"));
+        assert!(!exec_env_allowed("GIT_PROXY_COMMAND"));
+        assert!(!exec_env_allowed("GIT_SEQUENCE_EDITOR"));
+        assert!(!exec_env_allowed("GIT_TEMPLATE_DIR"));
         assert!(!exec_env_allowed("PATH"));
         assert!(!exec_env_allowed("LD_PRELOAD"));
     }

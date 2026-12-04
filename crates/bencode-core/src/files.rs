@@ -168,12 +168,12 @@ fn ls_files(dir: &Path, args: &[&str]) -> Option<Vec<String>> {
 }
 
 /// Lines in a text file, for a change list's `+N` of an untracked file:
-/// a binary, missing or larger-than-`max_bytes` file counts as 0.
+/// a symlink, non-regular, binary, missing or larger-than-`max_bytes` file counts as 0.
 pub fn count_text_lines(path: &Path, max_bytes: u64) -> usize {
-    let Ok(meta) = std::fs::metadata(path) else {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
     };
-    if !meta.is_file() || meta.len() > max_bytes {
+    if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > max_bytes {
         return 0;
     }
     let Ok(bytes) = std::fs::read(path) else {

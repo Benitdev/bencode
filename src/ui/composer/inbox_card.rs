@@ -270,7 +270,7 @@ pub fn inbox_mini_card(
                 .when(!url.is_empty(), |el| {
                     el.cursor_pointer()
                         .tooltip(Tooltip::text(open_tip))
-                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx))
                 })
                 .child(
                     div()

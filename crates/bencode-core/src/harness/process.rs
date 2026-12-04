@@ -324,7 +324,8 @@ fn rearm_quiet<P: LineParser>(
 }
 
 async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
-    let mut lines = BufReader::new(ctx.stdout).lines();
+    let mut reader = BufReader::new(ctx.stdout);
+    let mut raw_line = Vec::new();
     let mut done = false;
     let exit_deadline = tokio::time::sleep(std::time::Duration::MAX);
     tokio::pin!(exit_deadline);
@@ -334,6 +335,7 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
     let mut cancel_open = true;
 
     loop {
+        raw_line.clear();
         tokio::select! {
             () = &mut exit_deadline, if done => {
                 log::debug!("harness still running {EXIT_GRACE:?} after its turn; stopping it");
@@ -368,8 +370,20 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                 forward(&ctx.stdin_tx, &ctx.event_tx, events, &mut done, exit_deadline.as_mut());
                 quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
             }
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => {
+            read = reader.read_until(b'\n', &mut raw_line) => match read {
+                Ok(0) => {
+                    // Close stdin so protocol children waiting on EOF do not hang.
+                    let _ = ctx.stdin_tx.send(StdinMsg::Close);
+                    break;
+                }
+                Ok(_) => {
+                    if raw_line.last() == Some(&b'\n') {
+                        raw_line.pop();
+                        if raw_line.last() == Some(&b'\r') {
+                            raw_line.pop();
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&raw_line);
                     let events = ctx.parser.parse_line(&line);
                     for reply in ctx.parser.take_replies() {
                         if !done {
@@ -379,16 +393,42 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                     forward(&ctx.stdin_tx, &ctx.event_tx, events, &mut done, exit_deadline.as_mut());
                     quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
                 }
-                Ok(None) => break,
                 Err(err) => {
                     let _ = ctx.event_tx.send(AgentEvent::Error(format!("reading harness output: {err}")));
+                    let _ = ctx.stdin_tx.send(StdinMsg::Close);
                     break;
                 }
             }
         }
     }
 
-    let exit = ctx.child.wait().await;
+    // Keep honoring user cancellation and EXIT_GRACE while waiting for exit so
+    // a protocol child that closed stdout without exiting cannot wedge the turn.
+    let exit = tokio::select! {
+        status = ctx.child.wait() => status,
+        res = &mut ctx.cancel_rx, if cancel_open => {
+            if res.is_ok() {
+                if !done {
+                    let _ = ctx.event_tx.send(AgentEvent::Done(DoneStatus::Cancelled));
+                }
+                retire(&mut ctx.child, &ctx.stdin_tx).await;
+                ctx.stderr_task.abort();
+                return;
+            }
+            match tokio::time::timeout(EXIT_GRACE, ctx.child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    retire(&mut ctx.child, &ctx.stdin_tx).await;
+                    ctx.child.wait().await
+                }
+            }
+        }
+        () = tokio::time::sleep(EXIT_GRACE) => {
+            log::debug!("harness still running {EXIT_GRACE:?} after closing stdout; stopping it");
+            retire(&mut ctx.child, &ctx.stdin_tx).await;
+            ctx.child.wait().await
+        }
+    };
     if done {
         ctx.stderr_task.abort();
         return;
@@ -743,6 +783,36 @@ mod tests {
         assert!(
             started.elapsed() < std::time::Duration::from_secs(5),
             "turn hung waiting on grandchild stderr: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn non_utf8_stdout_is_lossy_not_fatal() {
+        let (_handle, rx) = spawn(sh("printf 'hi\\377there\\n'"), EchoParser).unwrap();
+        assert_eq!(
+            collect(rx),
+            vec![
+                AgentEvent::TextDelta("hi\u{FFFD}there".into()),
+                AgentEvent::Done(DoneStatus::Completed),
+            ]
+        );
+    }
+
+    #[test]
+    fn stdout_eof_honors_cancel_while_child_waits() {
+        let started = std::time::Instant::now();
+        let (handle, mut rx) = spawn(sh("echo start; exec 1>&-; sleep 30"), EchoParser).unwrap();
+        assert_eq!(
+            rx.blocking_recv().unwrap(),
+            AgentEvent::TextDelta("start".into())
+        );
+        handle.cancel();
+        let rest = collect(rx);
+        assert_eq!(rest, vec![AgentEvent::Done(DoneStatus::Cancelled)]);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "cancel hung after stdout EOF: {:?}",
             started.elapsed()
         );
     }

@@ -30,9 +30,20 @@ pub struct DbWriter {
 }
 
 impl DbWriter {
-    /// Opens a second connection to `path` and starts the writer thread.
+    /// Opens a second connection to `path` (initializing the schema if needed)
+    /// and starts the writer thread.
+    #[cfg(test)]
     pub fn open(path: &Path) -> Result<Self> {
-        let db = AppDb::open_at(path)?;
+        Self::start(AppDb::open_at(path)?)
+    }
+
+    /// Opens a second connection to a database whose schema has already been
+    /// initialized on launch, avoiding duplicate DDL and reconciliation work.
+    pub fn open_existing(path: &Path) -> Result<Self> {
+        Self::start(AppDb::open_writer(path)?)
+    }
+
+    fn start(db: AppDb) -> Result<Self> {
         let (queue, jobs) = mpsc::channel::<Msg>();
         std::thread::Builder::new()
             .name("bencode-db-writer".into())

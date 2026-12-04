@@ -90,26 +90,43 @@ impl BenCodeApp {
                 if tree.root != root {
                     return;
                 }
+                let mut changed = false;
                 for (dir, result) in listed {
                     tree.loading.remove(&dir);
                     tree.stale_dirs.remove(&dir);
                     match result {
                         Ok(entries) => {
-                            tree.dir_errors.remove(&dir);
-                            tree.dir_cache.insert(dir, entries);
+                            let cleared_err = tree.dir_errors.remove(&dir).is_some();
+                            let entries_changed = tree.dir_cache.get(&dir) != Some(&entries);
+                            if cleared_err || entries_changed {
+                                changed = true;
+                            }
+                            if entries_changed {
+                                tree.dir_cache.insert(dir, entries);
+                            }
                         }
                         // An open folder shows why; a cached one that is
                         // gone is just forgotten.
                         Err(err) if dir.is_empty() || tree.expanded_paths.contains(&dir) => {
-                            tree.dir_cache.remove(&dir);
-                            tree.dir_errors.insert(dir, err);
+                            let cleared_cache = tree.dir_cache.remove(&dir).is_some();
+                            let err_changed = tree.dir_errors.get(&dir) != Some(&err);
+                            if cleared_cache || err_changed {
+                                changed = true;
+                            }
+                            if err_changed {
+                                tree.dir_errors.insert(dir, err);
+                            }
                         }
                         Err(_) => {
-                            tree.dir_cache.remove(&dir);
+                            if tree.dir_cache.remove(&dir).is_some() {
+                                changed = true;
+                            }
                         }
                     }
                 }
-                cx.notify();
+                if changed || tree.pending_reveal.is_some() {
+                    this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
+                }
             });
             if let Err(err) = updated {
                 log::debug!("file listing finished after app drop: {err:#}");

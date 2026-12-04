@@ -159,7 +159,7 @@ impl BenCodeApp {
             approval: self
                 .runs
                 .iter()
-                .filter(|(_, run)| run.pending_permission.is_some())
+                .filter(|(_, run)| run.pending_permission().is_some())
                 .map(|(id, _)| id.clone())
                 .collect(),
             done: self.unseen_agent_outcomes.clone(),

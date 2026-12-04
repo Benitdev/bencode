@@ -124,11 +124,21 @@ fn build_args(req: &SpawnRequest) -> Vec<String> {
     if let Some(model) = &req.model {
         args.extend(["--model".into(), model.clone()]);
     }
-    if let Some(effort) = req.settings.get("reasoningEffort") {
-        args.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+    if let Some(effort) = req
+        .settings
+        .get("reasoningEffort")
+        .filter(|v| !v.chars().any(|c| c.is_control()))
+        && let Ok(encoded) = serde_json::to_string(effort)
+    {
+        args.extend(["-c".into(), format!("model_reasoning_effort={encoded}")]);
     }
-    if let Some(tier) = req.settings.get("serviceTier").filter(|t| *t != "default") {
-        args.extend(["-c".into(), format!("service_tier=\"{tier}\"")]);
+    if let Some(tier) = req
+        .settings
+        .get("serviceTier")
+        .filter(|t| *t != "default" && !t.chars().any(|c| c.is_control()))
+        && let Ok(encoded) = serde_json::to_string(tier)
+    {
+        args.extend(["-c".into(), format!("service_tier={encoded}")]);
     }
     for launch in &req.mcp_servers {
         // TOML values; a JSON string or array of strings is one.

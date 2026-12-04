@@ -617,7 +617,7 @@ impl BenCodeApp {
             .filter_map(|s| panes::repair_blank_session_harness(s).then(|| s.id.clone()))
             .collect();
         let db_writer = db.file_path().and_then(|path| {
-            crate::db::DbWriter::open(&path)
+            crate::db::DbWriter::open_existing(&path)
                 .map_err(|err| {
                     log::error!("database writer unavailable, saving on the UI thread: {err:#}")
                 })

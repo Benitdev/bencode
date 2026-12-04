@@ -95,7 +95,7 @@ impl BenCodeApp {
         if let Some(item) = self.selected_inbox_item(cx)
             && !item.url.is_empty()
         {
-            cx.open_url(&item.url);
+            crate::browser::open_web_url(&item.url, cx);
         }
     }
 

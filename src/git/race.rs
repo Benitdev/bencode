@@ -87,20 +87,49 @@ pub fn diffstat(worktree: &str, base: &str) -> Result<Diffstat> {
         let bytes = if remote {
             Vec::new()
         } else {
-            read_capped(&std::path::Path::new(worktree).join(path))
+            read_capped(std::path::Path::new(worktree), path)
         };
         files.push(new_file_stat(path, &bytes));
     }
     Ok(Diffstat { files })
 }
 
-fn read_capped(path: &std::path::Path) -> Vec<u8> {
+fn read_capped(worktree: &std::path::Path, relative: &str) -> Vec<u8> {
     use std::io::Read;
+    use std::path::Component;
+    let rel = std::path::Path::new(relative);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
+    {
+        return Vec::new();
+    }
+    let mut current = worktree.to_path_buf();
+    let mut parts = rel.components().peekable();
+    while let Some(part) = parts.next() {
+        let Component::Normal(seg) = part else {
+            continue;
+        };
+        current.push(seg);
+        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+            return Vec::new();
+        };
+        if meta.file_type().is_symlink() {
+            return Vec::new();
+        }
+        if parts.peek().is_none() && !meta.is_file() {
+            return Vec::new();
+        }
+    }
     let mut bytes = Vec::new();
-    if let Ok(file) = std::fs::File::open(path)
+    if let Ok(file) = std::fs::File::open(&current)
         && let Err(err) = file.take(NEW_FILE_MAX).read_to_end(&mut bytes)
     {
-        log::debug!("race diffstat: {}: {err}", path.display());
+        log::debug!("race diffstat: {}: {err}", current.display());
     }
     bytes
 }

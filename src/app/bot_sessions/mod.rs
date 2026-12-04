@@ -467,6 +467,9 @@ impl BenCodeApp {
             );
             if report {
                 self.watch_session(caller, &receipt, &id, &cwd, &prompt, None);
+                if !self.is_agent_running_in(&id) {
+                    self.session_turn_settled(&id, Some(crate::harness::DoneStatus::Failed), cx);
+                }
             }
             self.note_launch(caller, &id);
         }

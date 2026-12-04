@@ -8,14 +8,11 @@ use super::state::RemoveProject;
 use crate::app::BenCodeApp;
 use crate::ui::app_callback::app_callback;
 
-/// Every session of a project, for Delete (far above any real count).
-const ALL_SESSIONS: usize = 1_000_000;
-
 /// Of `rows` (a folder's and its sub-folders'), the ones `path` itself owns.
-fn project_session_ids(rows: Vec<crate::db::SessionRow>, path: &str) -> Vec<String> {
+fn project_session_ids(rows: Vec<(String, String)>, path: &str) -> Vec<String> {
     rows.into_iter()
-        .filter(|row| crate::app::same_project_path(&row.cwd, path))
-        .map(|row| row.id)
+        .filter(|(_, cwd)| crate::app::same_project_path(cwd, path))
+        .map(|(id, _)| id)
         .collect()
 }
 
@@ -62,7 +59,7 @@ impl BenCodeApp {
     ) -> gpui::Task<anyhow::Result<Vec<String>>> {
         let ids = |db: &crate::db::AppDb, path: &str| -> anyhow::Result<Vec<String>> {
             Ok(project_session_ids(
-                db.list_sessions_for_cwd(path, ALL_SESSIONS, &[])?,
+                db.list_session_ids_for_cwd(path)?,
                 path,
             ))
         };
@@ -209,11 +206,7 @@ mod tests {
 
     #[test]
     fn deleting_a_project_leaves_the_projects_inside_it() {
-        let row = |id: &str, cwd: &str| crate::db::SessionRow {
-            id: id.into(),
-            cwd: cwd.into(),
-            ..Default::default()
-        };
+        let row = |id: &str, cwd: &str| (id.to_string(), cwd.to_string());
         let rows = || {
             vec![
                 row("home", "/Users/me"),
