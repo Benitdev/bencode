@@ -4,6 +4,23 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.15] - 2026-12-04
+
+- Built-in MCP tool schemas (Backlog, Computer Use, Browser, Jira) are
+  compacted so Antigravity keeps Backlog and Computer Use tools without
+  dropping them. Backlog agent turns default to the core toolsets with an
+  opt-in Git & pull request tools switch in Settings, and
+  `backlog_search_issues` resolves `"me"` and numeric user IDs directly
+  without requiring admin rights.
+- Computer Use on macOS is faster and more reliable: batched Accessibility
+  queries with compact outlines, automatic enhanced accessibility for
+  Electron/Chromium apps, direct query actions in `computer_ui`,
+  conditional `wait_ui` steps in `computer_batch`, faster ImageIO
+  screenshot encoding with optional region cropping, and stricter batch
+  deadlines and live cursor tracking.
+- Opening an in-app browser tab whose initial load fails no longer crashes
+  on macOS when WebKit has no committed URL yet.
+
 ## [0.2.14] - 2026-12-03
 
 - A Codex turn stopped by its usage limit shows the usage-limit notice, as
