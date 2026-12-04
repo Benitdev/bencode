@@ -1,3 +1,5 @@
+#![allow(unexpected_cfgs)]
+
 //! Local macOS Computer Use. The MCP child relays the authenticated call
 //! to the app, which owns the desktop grant and macOS permissions.
 
@@ -14,6 +16,9 @@ use std::sync::{
 
 use anyhow::{Context as _, Result, bail};
 use bencode_core::mcp::{COMPUTER_SERVER, COMPUTER_TURN_ENV, McpLaunch};
+use core_graphics::geometry::{CGPoint, CGRect, CGSize};
+use objc::runtime::{BOOL, Class, NO, Object};
+use objc::{class, msg_send, sel, sel_impl};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -62,10 +67,10 @@ impl Server for DesktopServer<'_> {
          The user approves desktop access for this turn.\n\
          Work fast and accurately:\n\
          1. Prefer computer_ui (Accessibility outline + control) and keyboard shortcuts over pixel clicking. \
-            Call computer_ui with action='outline' (optionally with query or interactiveOnly=true; windowId defaults to the active external window) to inspect controls and their bounds, then use verb='press'/'setText'/'focus'/'click'/'doubleClick'.\n\
-         2. Batch predictable steps with computer_batch (e.g. click/ui -> type -> key Return -> wait -> outline or screenshot) so you finish multi-step interactions in one turn instead of taking a screenshot after every action.\n\
-         3. When you need visual inspection or pixel clicking, prefer computer_screenshot with windowId (it returns a clickable screenshotId with sharper detail and smaller payload than the whole display). Mouse coordinates are pixels in the referenced screenshot (origin at top left).\n\
-         4. Open apps by bundle ID with computer_open_app or via Spotlight (Cmd+Space). Key presses and text go to the foreground window."
+            Call computer_ui with action='outline' (optionally query/interactiveOnly; windowId defaults to the frontmost external window) for compact lines like `e3* Button \"Save\" [x,y,w,h]` (`*` marks the focused control), then control via element='e3' (or directly via query='Save' when unique) and verb='press'/'setText'/'focus'/'click'/'doubleClick'.\n\
+         2. Batch predictable steps with computer_batch (e.g. open_app -> wait_ui -> ui -> type -> key Return -> wait_ui -> outline/screenshot). Prefer `wait_ui` ({query/app, timeoutMs}) over blind fixed `wait` delays.\n\
+         3. When you need visual inspection or pixel clicking, prefer computer_screenshot with windowId (and optional region=[x,y,w,h] in desktop points for sharp zoomed-in crops). Mouse coordinates are pixels in the referenced screenshot (origin top-left).\n\
+         4. computer_open_app opens/focuses by bundle ID and returns its windowId and bounds when available. Key presses and text go to the foreground window."
     }
 
     fn tools(&self) -> Value {
@@ -79,12 +84,13 @@ impl Server for DesktopServer<'_> {
             },
             {
                 "name": "computer_screenshot",
-                "description": "Capture display/windowId; returns screenshotId.",
+                "description": "Capture display/windowId (optional region [x,y,w,h]); returns screenshotId.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "displayId": { "type": "integer" },
                         "windowId": { "type": "integer" },
+                        "region": { "type": "array", "items": { "type": "number" } },
                         "maxSize": { "type": "integer" },
                         "format": { "type": "string", "enum": ["jpeg", "png"] }
                     }
@@ -248,6 +254,7 @@ const MAX_BATCH_WAIT_MS: u64 = 15_000;
 struct Screenshot {
     display_id: Option<u32>,
     window_id: Option<u32>,
+    region: Option<[f64; 4]>,
     max_size: Option<u32>,
     #[serde(default)]
     format: screen::ImageFormat,
@@ -298,12 +305,14 @@ pub enum Action {
     Screenshot {
         display: Option<u32>,
         window: Option<u32>,
+        region: Option<CGRect>,
         max_size: u32,
         format: screen::ImageFormat,
     },
     Windows(windows::WindowList),
     Window(windows::WindowAction),
     Ui(windows::UiAction),
+    WaitUi(windows::WaitUi),
     Mouse(input::Mouse),
     Key(input::Chord),
     Type(String),
@@ -324,6 +333,16 @@ impl Action {
         }
     }
 
+    /// Whether executing this action captures the screen (needs a brief settle
+    /// after closing the approval dialog so the dialog isn't in the frame).
+    pub fn captures_screen(&self) -> bool {
+        match self {
+            Self::Screenshot { .. } => true,
+            Self::Batch(steps) => steps.iter().any(|step| step.action.captures_screen()),
+            _ => false,
+        }
+    }
+
     pub fn parse(tool: &str, args: Value) -> Result<Self> {
         Ok(match tool {
             "computer_displays" => Self::Displays,
@@ -331,6 +350,7 @@ impl Action {
                 let Screenshot {
                     display_id,
                     window_id,
+                    region,
                     max_size,
                     format,
                 } = serde_json::from_value(args)?;
@@ -341,9 +361,19 @@ impl Action {
                 if display_id.is_some() && window_id.is_some() {
                     bail!("Choose a displayId or windowId.");
                 }
+                let region = match region {
+                    Some([x, y, w, h])
+                        if x.is_finite() && y.is_finite() && w >= 1.0 && h >= 1.0 =>
+                    {
+                        Some(CGRect::new(&CGPoint::new(x, y), &CGSize::new(w, h)))
+                    }
+                    Some(_) => bail!("region must be [x, y, width, height] with positive size."),
+                    None => None,
+                };
                 Self::Screenshot {
                     display: display_id,
                     window: window_id,
+                    region,
                     max_size,
                     format,
                 }
@@ -421,6 +451,10 @@ impl Action {
                     }
                     Self::Wait(std::time::Duration::from_millis(ms))
                 }
+                "wait_ui" | "waitUi" => Self::WaitUi(
+                    windows::WaitUi::parse(step_args)
+                        .with_context(|| format!("Step {} (wait_ui): invalid args", idx + 1))?,
+                ),
                 "batch" => bail!("Step {}: nested computer_batch is not allowed.", idx + 1),
                 other => {
                     let canonical = match other {
@@ -449,9 +483,15 @@ impl Action {
 }
 
 #[derive(Default)]
+struct DesktopState {
+    frames: screen::Frames,
+    ui: ax::UiCache,
+}
+
+#[derive(Default)]
 pub struct Desktop {
-    // Serializes system-level input across desktop grants, including a cancelled drag's release.
-    frames: Mutex<screen::Frames>,
+    // Serializes system-level input and caches across desktop grants.
+    state: Mutex<DesktopState>,
 }
 
 #[derive(Default)]
@@ -516,11 +556,22 @@ impl Desktop {
             // Opening an app and waiting touch no frame and send no input: run outside the lock.
             Action::OpenApp(bundle_id) => {
                 grant.check()?;
-                open_app(&bundle_id, grant)?;
+                let window = open_app(&bundle_id, grant)?;
                 grant.check()?;
-                Ok(ToolReply::text(format!(
-                    "Opened {bundle_id}. Use computer_ui (outline) for native controls, or computer_screenshot (with windowId) if you need to see it."
-                )))
+                Ok(ToolReply::text(match window {
+                    Some(win) => {
+                        let mut meta = win.summary_json();
+                        if let Some(obj) = meta.as_object_mut() {
+                            obj.insert("bundleId".into(), json!(bundle_id));
+                        }
+                        meta.to_string()
+                    }
+                    None => json!({
+                        "bundleId": bundle_id,
+                        "note": "Opened app; no on-screen window yet. Use computer_ui (outline) or computer_windows."
+                    })
+                    .to_string(),
+                }))
             }
             Action::Wait(duration) => {
                 sleep_checked(duration, grant)?;
@@ -531,8 +582,8 @@ impl Desktop {
             }
             Action::Batch(steps) => self.execute_batch(turn, grant, steps),
             other => {
-                let mut frames = self
-                    .frames
+                let mut state = self
+                    .state
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Computer Use worker failed."))?;
                 grant.check()?;
@@ -540,21 +591,28 @@ impl Desktop {
                     Action::Displays => screen::displays()?,
                     Action::Screenshot {
                         window: Some(window),
+                        region,
                         max_size,
                         format,
                         ..
-                    } => frames.capture_window(turn, window, max_size, format)?,
+                    } => state
+                        .frames
+                        .capture_window(turn, window, region, max_size, format)?,
                     Action::Screenshot {
                         display,
+                        region,
                         max_size,
                         format,
                         ..
-                    } => frames.capture(turn, display, max_size, format)?,
+                    } => state
+                        .frames
+                        .capture(turn, display, region, max_size, format)?,
                     Action::Windows(request) => windows::list(request.include_hidden, request.pid)?,
-                    Action::Window(request) => request.perform(grant)?,
-                    Action::Ui(request) => request.perform(grant)?,
+                    Action::Window(request) => request.perform(turn, &mut state.ui, grant)?,
+                    Action::Ui(request) => request.perform(turn, &mut state.ui, grant)?,
+                    Action::WaitUi(request) => request.perform(turn, &mut state.ui, grant)?,
                     Action::Mouse(mouse) => {
-                        grant.input(|held| mouse.perform(turn, &frames, held, grant))?;
+                        grant.input(|held| mouse.perform(turn, &state.frames, held, grant))?;
                         ToolReply::text("Mouse action completed.")
                     }
                     Action::Key(chord) => {
@@ -566,7 +624,7 @@ impl Desktop {
                         ToolReply::text("Text typed.")
                     }
                     Action::OpenApp(_) | Action::Wait(_) | Action::Batch(_) => {
-                        unreachable!("handled before locking frames")
+                        unreachable!("handled before locking state")
                     }
                 };
                 grant.check()?;
@@ -630,44 +688,105 @@ fn sleep_checked(duration: std::time::Duration, grant: &Grant) -> Result<()> {
 /// How long `open -b` may take before the call gives up on it.
 const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-fn open_app(bundle_id: &str, grant: &Grant) -> Result<()> {
-    let mut child = std::process::Command::new("/usr/bin/open")
-        .args(["-b", bundle_id])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .context("Could not open the app.")?;
-    let deadline = std::time::Instant::now() + OPEN_TIMEOUT;
-    let stop_child = |child: &mut std::process::Child| {
-        if let Err(err) = child.kill() {
-            log::warn!("Computer Use: could not stop a stuck open: {err}");
+fn running_app_pid(bundle_id: &str) -> Option<i32> {
+    objc::rc::autoreleasepool(|| unsafe {
+        let cls = Class::get("NSRunningApplication")?;
+        let c_bid = std::ffi::CString::new(bundle_id).ok()?;
+        let bid: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c_bid.as_ptr()];
+        let apps: *mut Object = msg_send![cls, runningApplicationsWithBundleIdentifier: bid];
+        let count: usize = msg_send![apps, count];
+        if count == 0 {
+            return None;
         }
-        if let Err(err) = child.wait() {
-            log::warn!("Computer Use: could not reap a stuck open: {err}");
+        let app: *mut Object = msg_send![apps, objectAtIndex: 0usize];
+        let pid: i32 = msg_send![app, processIdentifier];
+        (pid > 0).then_some(pid)
+    })
+}
+
+/// Fast path: activate an already-running app that has a window via AppKit
+/// (~2–5 ms) instead of spawning `/usr/bin/open -b`.
+fn try_activate_running(bundle_id: &str) -> Option<i32> {
+    objc::rc::autoreleasepool(|| unsafe {
+        let cls = Class::get("NSRunningApplication")?;
+        let c_bid = std::ffi::CString::new(bundle_id).ok()?;
+        let bid: *mut Object = msg_send![class!(NSString), stringWithUTF8String: c_bid.as_ptr()];
+        let apps: *mut Object = msg_send![cls, runningApplicationsWithBundleIdentifier: bid];
+        let count: usize = msg_send![apps, count];
+        if count == 0 {
+            return None;
         }
-    };
-    let status = loop {
-        if let Some(status) = child.try_wait().context("Could not open the app.")? {
-            break status;
+        let app: *mut Object = msg_send![apps, objectAtIndex: 0usize];
+        let pid: i32 = msg_send![app, processIdentifier];
+        if pid <= 0 || !windows::has_any_window(pid) {
+            return None;
         }
-        if let Err(err) = grant.check() {
-            stop_child(&mut child);
-            return Err(err);
-        }
-        if std::time::Instant::now() >= deadline {
-            stop_child(&mut child);
+        let _: BOOL = msg_send![app, unhide];
+        // NSApplicationActivateIgnoringOtherApps = 1 << 1
+        let ok: BOOL = msg_send![app, activateWithOptions: 2usize];
+        (ok != NO).then_some(pid)
+    })
+}
+
+fn open_app(bundle_id: &str, grant: &Grant) -> Result<Option<windows::Window>> {
+    let pid = if let Some(pid) = try_activate_running(bundle_id) {
+        Some(pid)
+    } else {
+        let mut child = std::process::Command::new("/usr/bin/open")
+            .args(["-b", bundle_id])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .context("Could not open the app.")?;
+        let deadline = std::time::Instant::now() + OPEN_TIMEOUT;
+        let stop_child = |child: &mut std::process::Child| {
+            if let Err(err) = child.kill() {
+                log::warn!("Computer Use: could not stop a stuck open: {err}");
+            }
+            if let Err(err) = child.wait() {
+                log::warn!("Computer Use: could not reap a stuck open: {err}");
+            }
+        };
+        let status = loop {
+            if let Some(status) = child.try_wait().context("Could not open the app.")? {
+                break status;
+            }
+            if let Err(err) = grant.check() {
+                stop_child(&mut child);
+                return Err(err);
+            }
+            if std::time::Instant::now() >= deadline {
+                stop_child(&mut child);
+                bail!(
+                    "macOS did not open {bundle_id} in time. Take a screenshot: it may be asking for confirmation."
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        if !status.success() {
             bail!(
-                "macOS did not open {bundle_id} in time. Take a screenshot: it may be asking for confirmation."
+                "Could not open {bundle_id}. Check the bundle ID and whether the application is installed."
             );
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        running_app_pid(bundle_id)
     };
-    if !status.success() {
-        bail!(
-            "Could not open {bundle_id}. Check the bundle ID and whether the application is installed."
-        );
+
+    // Poll briefly for the app's frontmost window so the caller gets windowId
+    // directly without an extra computer_windows turn.
+    let window_deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+    loop {
+        grant.check()?;
+        let pid = pid.or_else(|| running_app_pid(bundle_id));
+        if let Some(pid) = pid
+            && let Some(win) = windows::frontmost_for_pid(pid)
+        {
+            return Ok(Some(win));
+        }
+        if std::time::Instant::now() >= window_deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
     }
-    Ok(())
 }
 
 pub fn request_screen_permission() {
@@ -706,7 +825,37 @@ mod tests {
         // What waits on the approval is replayed only if focus cannot misdirect it.
         let parse = |tool, args| Action::parse(tool, args).unwrap();
         assert!(!parse("computer_displays", json!({})).follows_focus());
+        assert!(!parse("computer_displays", json!({})).captures_screen());
         assert!(!parse("computer_screenshot", json!({})).follows_focus());
+        assert!(parse("computer_screenshot", json!({})).captures_screen());
+        assert!(
+            Action::parse("computer_screenshot", json!({"region": [10, 20, 300, 200]})).is_ok()
+        );
+        assert!(Action::parse("computer_screenshot", json!({"region": [10, 20, 0, 200]})).is_err());
+        assert!(
+            Action::parse(
+                "computer_ui",
+                json!({"action": "control", "query": "Save", "verb": "press"})
+            )
+            .is_ok()
+        );
+        assert!(
+            Action::parse("computer_ui", json!({"action": "control", "verb": "press"})).is_err()
+        );
+        assert!(
+            Action::parse(
+                "computer_batch",
+                json!({"steps": [{"tool": "wait_ui", "args": {"query": "Save", "timeoutMs": 1500}}]})
+            )
+            .is_ok()
+        );
+        assert!(
+            Action::parse(
+                "computer_batch",
+                json!({"steps": [{"tool": "wait_ui", "args": {}}]})
+            )
+            .is_err()
+        );
         assert!(
             !parse(
                 "computer_open_app",

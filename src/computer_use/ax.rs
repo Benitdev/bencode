@@ -1,11 +1,11 @@
 //! Apple's Accessibility API for window management and native controls.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use core_foundation::array::CFArray;
+use core_foundation::array::{CFArray, CFArrayRef};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
@@ -29,6 +29,12 @@ unsafe extern "C" {
         name: CFStringRef,
         out: *mut CFTypeRef,
     ) -> i32;
+    fn AXUIElementCopyMultipleAttributeValues(
+        element: CFTypeRef,
+        attributes: CFArrayRef,
+        options: u32,
+        values: *mut CFArrayRef,
+    ) -> i32;
     fn AXUIElementSetAttributeValue(element: CFTypeRef, name: CFStringRef, value: CFTypeRef)
     -> i32;
     fn AXUIElementPerformAction(element: CFTypeRef, action: CFStringRef) -> i32;
@@ -45,6 +51,8 @@ const DEFAULT_MAX_NODES: usize = 150;
 const MAX_NODES_CAP: usize = 250;
 const MAX_VISITED: usize = 1200;
 const MAX_WALK: Duration = Duration::from_secs(4);
+/// Keep at most this many cached short refs per turn.
+const MAX_CACHED_REFS: usize = 600;
 
 #[derive(Clone, Debug, Default)]
 pub struct OutlineOptions {
@@ -65,6 +73,104 @@ pub fn request_permission() -> bool {
 }
 
 pub struct Element(CFType);
+
+// SAFETY: `AXUIElementRef` is an immutable Mach-port-backed CFType safe to
+// transfer across threads; BenCode serializes desktop actions under a Mutex.
+unsafe impl Send for Element {}
+
+impl Clone for Element {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+/// Per-turn short ref (`e1`, `e2`, …) and AX window cache so `control` avoids
+/// re-scanning `AXWindows` and re-walking `AXChildren` paths on every action.
+#[derive(Default)]
+pub struct UiCache {
+    owner: Option<u64>,
+    next_ref: u64,
+    refs: HashMap<String, CachedRef>,
+    windows: HashMap<u32, Element>,
+}
+
+struct CachedRef {
+    window_id: u32,
+    element: Element,
+    path: Vec<isize>,
+    fingerprint: String,
+}
+
+impl UiCache {
+    fn reset_if_new_turn(&mut self, turn: u64) {
+        if self.owner != Some(turn) {
+            self.refs.clear();
+            self.windows.clear();
+            self.next_ref = 0;
+            self.owner = Some(turn);
+        }
+    }
+
+    pub fn cached_window(&self, turn: u64, window_id: u32) -> Option<Element> {
+        (self.owner == Some(turn))
+            .then(|| self.windows.get(&window_id).cloned())
+            .flatten()
+    }
+
+    pub fn store_window(&mut self, turn: u64, window_id: u32, element: Element) {
+        self.reset_if_new_turn(turn);
+        if self.windows.len() >= 16 {
+            self.windows.clear();
+        }
+        self.windows.insert(window_id, element);
+    }
+
+    pub fn drop_window(&mut self, window_id: u32) {
+        self.windows.remove(&window_id);
+    }
+
+    fn alloc_ref(
+        &mut self,
+        turn: u64,
+        window_id: u32,
+        element: Element,
+        path: &[usize],
+        fingerprint: String,
+    ) -> String {
+        self.reset_if_new_turn(turn);
+        if self.refs.len() >= MAX_CACHED_REFS {
+            self.refs.clear();
+        }
+        self.next_ref += 1;
+        let id = format!("e{}", self.next_ref);
+        self.refs.insert(
+            id.clone(),
+            CachedRef {
+                window_id,
+                element,
+                path: path.iter().map(|&idx| idx as isize).collect(),
+                fingerprint,
+            },
+        );
+        id
+    }
+
+    fn get_ref(&self, turn: u64, reference: &str) -> Option<&CachedRef> {
+        (self.owner == Some(turn))
+            .then(|| self.refs.get(reference))
+            .flatten()
+    }
+}
+
+/// Attributes fetched in one Mach IPC per candidate node during `outline`.
+struct NodeAttrs {
+    title: String,
+    description: String,
+    identifier: String,
+    value: Option<Value>,
+    enabled: Option<bool>,
+    bounds: Option<CGRect>,
+}
 
 impl Element {
     pub fn application(pid: i32) -> Result<Self> {
@@ -89,6 +195,13 @@ impl Element {
             .context("macOS did not return an Accessibility application.")
     }
 
+    /// Asks Chromium/Electron apps to expose their full Accessibility tree.
+    /// Harmless no-op on native AppKit/SwiftUI apps that ignore these flags.
+    pub fn enable_enhanced_accessibility(&self) {
+        let _ = self.set_bool("AXEnhancedUserInterface", true);
+        let _ = self.set_bool("AXManualAccessibility", true);
+    }
+
     fn from_cf(value: CFType) -> Option<Self> {
         // SAFETY: only AX objects are passed to the messaging APIs.
         if value.type_of() != unsafe { AXUIElementGetTypeID() } {
@@ -110,6 +223,36 @@ impl Element {
             )
         };
         (error == 0 && !value.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(value) })
+    }
+
+    /// Reads multiple attributes in a single Mach IPC round-trip. Missing or
+    /// unsupported attributes come back as `None`.
+    fn attributes(&self, names: &[&str]) -> Option<Vec<Option<CFType>>> {
+        let cf_names: Vec<CFString> = names.iter().map(|n| CFString::new(n)).collect();
+        let attr_array = CFArray::from_CFTypes(&cf_names);
+        let mut raw_values: CFArrayRef = std::ptr::null();
+        // SAFETY: `attr_array` is a valid CFArray<CFString>; on success `raw_values`
+        // is an owned CFArray with one entry per requested attribute.
+        let error = unsafe {
+            AXUIElementCopyMultipleAttributeValues(
+                self.0.as_CFTypeRef(),
+                attr_array.as_concrete_TypeRef(),
+                0,
+                &mut raw_values,
+            )
+        };
+        if error != 0 || raw_values.is_null() {
+            return None;
+        }
+        let values: CFArray<CFType> = unsafe { CFArray::wrap_under_create_rule(raw_values) };
+        if values.len() as usize != names.len() {
+            return None;
+        }
+        Some(
+            (0..values.len())
+                .map(|idx| values.get(idx).map(|item| item.clone()))
+                .collect(),
+        )
     }
 
     pub fn text(&self, name: &str) -> Option<String> {
@@ -141,7 +284,35 @@ impl Element {
         })
     }
 
+    /// Reads window bounds and title in one IPC call for fast window matching.
+    pub fn window_geometry_and_title(&self) -> (Option<CGRect>, Option<String>) {
+        if let Some(vals) = self.attributes(&["AXPosition", "AXSize", "AXTitle"]) {
+            let pos = vals[0]
+                .as_ref()
+                .and_then(|v| decode_ax_value::<CGPoint>(v, POINT));
+            let size = vals[1]
+                .as_ref()
+                .and_then(|v| decode_ax_value::<CGSize>(v, SIZE));
+            let bounds = pos.zip(size).map(|(p, s)| CGRect::new(&p, &s));
+            let title = vals[2]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string());
+            return (bounds, title);
+        }
+        (self.bounds(), self.text("AXTitle"))
+    }
+
     pub fn bounds(&self) -> Option<CGRect> {
+        if let Some(vals) = self.attributes(&["AXPosition", "AXSize"]) {
+            let pos = vals[0]
+                .as_ref()
+                .and_then(|v| decode_ax_value::<CGPoint>(v, POINT))?;
+            let size = vals[1]
+                .as_ref()
+                .and_then(|v| decode_ax_value::<CGSize>(v, SIZE))?;
+            return Some(CGRect::new(&pos, &size));
+        }
         let position = self.geometry("AXPosition", POINT)?;
         let size = self.geometry("AXSize", SIZE)?;
         Some(CGRect::new(&position, &size))
@@ -149,13 +320,7 @@ impl Element {
 
     fn geometry<T: Default>(&self, name: &str, kind: u32) -> Option<T> {
         let value = self.attribute(name)?;
-        let mut result = T::default();
-        // SAFETY: the caller pairs CGPoint/CGSize with its AX kind.
-        (value.type_of() == unsafe { AXValueGetTypeID() }
-            && unsafe {
-                AXValueGetValue(value.as_CFTypeRef(), kind, (&mut result as *mut T).cast())
-            } != 0)
-            .then_some(result)
+        decode_ax_value(&value, kind)
     }
 
     fn set(&self, name: &str, value: &impl TCFType) -> Result<()> {
@@ -200,7 +365,139 @@ impl Element {
         ax_result(error, action)
     }
 
-    pub fn outline(&self, options: &OutlineOptions, grant: &Grant) -> Result<Value> {
+    fn same_element(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+
+    /// Reads `AXRole` + children (`AXVisibleChildren` preferred for scrollable
+    /// lists/tables, falling back to `AXChildren`) in a single IPC call.
+    fn role_and_children(&self) -> (String, Option<CFArray>) {
+        if let Some(vals) = self.attributes(&["AXRole", "AXVisibleChildren", "AXChildren"]) {
+            let role = vals[0]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let visible = vals[1].as_ref().and_then(|v| v.downcast::<CFArray>());
+            let all = vals[2].as_ref().and_then(|v| v.downcast::<CFArray>());
+            let children = if prefers_visible_children(&role) {
+                visible.filter(|c| !c.is_empty()).or(all)
+            } else {
+                all
+            };
+            return (role, children);
+        }
+        let role = self.text("AXRole").unwrap_or_default();
+        let children = if prefers_visible_children(&role) {
+            self.array("AXVisibleChildren")
+                .filter(|c| !c.is_empty())
+                .or_else(|| self.array("AXChildren"))
+        } else {
+            self.array("AXChildren")
+        };
+        (role, children)
+    }
+
+    /// Reads all display/matching metadata for a candidate leaf node in one IPC.
+    fn node_attrs(&self, role: &str) -> NodeAttrs {
+        let want_value = !matches!(
+            role,
+            "AXWindow" | "AXScrollArea" | "AXSplitGroup" | "AXToolbar"
+        );
+        if let Some(vals) = self.attributes(&[
+            "AXTitle",
+            "AXDescription",
+            "AXIdentifier",
+            "AXSubrole",
+            "AXValue",
+            "AXEnabled",
+            "AXPosition",
+            "AXSize",
+        ]) {
+            let title = vals[0]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let description = vals[1]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let identifier = vals[2]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let subrole = vals[3]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string());
+            let is_secure = matches!(role, "AXTextField" | "AXTextArea")
+                && subrole.as_deref() == Some("AXSecureTextField");
+            let value = if want_value && !is_secure {
+                vals[4].as_ref().and_then(decode_ax_attr_value)
+            } else {
+                None
+            };
+            let enabled = vals[5]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFBoolean>())
+                .map(bool::from);
+            let pos = vals[6]
+                .as_ref()
+                .and_then(|v| decode_ax_value::<CGPoint>(v, POINT));
+            let size = vals[7]
+                .as_ref()
+                .and_then(|v| decode_ax_value::<CGSize>(v, SIZE));
+            let bounds = pos.zip(size).map(|(p, s)| CGRect::new(&p, &s));
+            return NodeAttrs {
+                title,
+                description,
+                identifier,
+                value,
+                enabled,
+                bounds,
+            };
+        }
+
+        // Fallback if the target app rejects multi-attribute queries.
+        let title = self.text("AXTitle").unwrap_or_default();
+        let description = if title.is_empty() {
+            self.text("AXDescription").unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let identifier = self.text("AXIdentifier").unwrap_or_default();
+        let subrole = self.text("AXSubrole");
+        let is_secure = matches!(role, "AXTextField" | "AXTextArea")
+            && subrole.as_deref() == Some("AXSecureTextField");
+        let value = if want_value && !is_secure {
+            self.attribute("AXValue")
+                .as_ref()
+                .and_then(decode_ax_attr_value)
+        } else {
+            None
+        };
+        NodeAttrs {
+            title,
+            description,
+            identifier,
+            value,
+            enabled: self.boolean("AXEnabled"),
+            bounds: self.bounds(),
+        }
+    }
+
+    pub fn outline(
+        &self,
+        app: &Element,
+        turn: u64,
+        window_id: u32,
+        options: &OutlineOptions,
+        cache: &mut UiCache,
+        grant: &Grant,
+    ) -> Result<OutlineResult> {
         let limit = options
             .limit
             .unwrap_or(DEFAULT_MAX_NODES)
@@ -211,22 +508,38 @@ impl Element {
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(str::to_lowercase);
+        let focused = app.child("AXFocusedUIElement");
+
         let mut outline = Outline {
             grant,
+            cache,
+            turn,
+            window_id,
+            focused,
             deadline: Instant::now() + MAX_WALK,
             limit,
             query,
             interactive_only: options.interactive_only,
             visited: 0,
-            nodes: Vec::new(),
+            entries: Vec::new(),
             truncated: false,
         };
         outline.walk(self)?;
-        Ok(json!({
-            "elements": outline.nodes,
-            "count": outline.nodes.len(),
-            "truncated": outline.truncated,
-        }))
+
+        // Electron/Chromium apps often return an empty AX tree until enhanced
+        // accessibility is enabled on the application; retry once if empty.
+        if outline.entries.is_empty() && outline.visited <= 3 {
+            app.enable_enhanced_accessibility();
+            outline.visited = 0;
+            outline.truncated = false;
+            outline.deadline = Instant::now() + MAX_WALK;
+            outline.walk(self)?;
+        }
+
+        Ok(OutlineResult {
+            entries: outline.entries,
+            truncated: outline.truncated,
+        })
     }
 
     pub fn control(
@@ -234,97 +547,164 @@ impl Element {
         reference: &str,
         verb: Control,
         text: Option<&str>,
+        turn: u64,
         window_id: u32,
         window_bounds: CGRect,
+        cache: &UiCache,
         grant: &Grant,
     ) -> Result<()> {
+        let current = self.resolve_ref(reference, turn, window_id, cache, grant)?;
+        perform_control(&current, verb, text, window_id, window_bounds, grant)
+    }
+
+    /// Finds interactive controls matching `query` in this window and runs
+    /// `verb` immediately if there is a unique match; otherwise returns an
+    /// error listing candidate refs so the agent can pick without a blind retry.
+    pub fn control_by_query(
+        &self,
+        app: &Element,
+        query: &str,
+        verb: Control,
+        text: Option<&str>,
+        turn: u64,
+        window_id: u32,
+        window_bounds: CGRect,
+        cache: &mut UiCache,
+        grant: &Grant,
+    ) -> Result<String> {
+        let opts = OutlineOptions {
+            query: Some(query.to_string()),
+            interactive_only: true,
+            limit: Some(12),
+        };
+        let result = self.outline(app, turn, window_id, &opts, cache, grant)?;
+        if result.entries.is_empty() {
+            bail!("No interactive control matching {query:?} found in window {window_id}.");
+        }
+        // Prefer an exact case-insensitive label match if one exists uniquely.
+        let lower = query.trim().to_lowercase();
+        let exact: Vec<&OutlineEntry> = result
+            .entries
+            .iter()
+            .filter(|e| e.label.trim().to_lowercase() == lower)
+            .collect();
+        let chosen = if exact.len() == 1 {
+            exact[0]
+        } else if result.entries.len() == 1 {
+            &result.entries[0]
+        } else {
+            let preview: Vec<String> = result
+                .entries
+                .iter()
+                .take(8)
+                .map(OutlineEntry::format_line)
+                .collect();
+            bail!(
+                "Multiple controls match {query:?}; pass element ref explicitly:\n{}",
+                preview.join("\n")
+            );
+        };
+        let target = self.resolve_ref(&chosen.ref_id, turn, window_id, cache, grant)?;
+        perform_control(&target, verb, text, window_id, window_bounds, grant)?;
+        Ok(chosen.format_line())
+    }
+
+    fn resolve_ref(
+        &self,
+        reference: &str,
+        turn: u64,
+        window_id: u32,
+        cache: &UiCache,
+        grant: &Grant,
+    ) -> Result<Element> {
+        // Fast path: short ref (`e12`) cached from a recent outline in this turn.
+        if let Some(cached) = cache.get_ref(turn, reference) {
+            if cached.window_id != window_id {
+                bail!(
+                    "Element {reference} belongs to window {}, not window {window_id}.",
+                    cached.window_id
+                );
+            }
+            if cached.element.description().fingerprint() == cached.fingerprint {
+                return Ok(cached.element.clone());
+            }
+            // Element handle went stale; fall back to its recorded child path.
+            if let Ok(resolved) = self.walk_path(&cached.path, grant)
+                && resolved.description().fingerprint() == cached.fingerprint
+            {
+                return Ok(resolved);
+            }
+            bail!("The element changed. Request a fresh outline.");
+        }
+
+        // Legacy path ref (`0.2.1:<16-hex-fingerprint>`).
         let (path, fingerprint) = reference
             .split_once(':')
-            .context("Use an element ref from computer_ui outline.")?;
-        let mut current = Self(self.0.clone());
-        if !path.is_empty() {
-            let path: Vec<isize> = path
-                .split('.')
+            .context("Use an element ref from computer_ui outline (e.g. e1).")?;
+        let indices: Vec<isize> = if path.is_empty() {
+            Vec::new()
+        } else {
+            path.split('.')
                 .map(str::parse)
-                .collect::<std::result::Result<_, _>>()?;
-            if path.len() > MAX_DEPTH {
-                bail!("Invalid element reference. Request a fresh outline.");
-            }
-            for index in path {
-                grant.check()?;
-                if index < 0 {
-                    bail!("Invalid element reference.");
-                }
-                current = current
-                    .array("AXChildren")
-                    .and_then(|children| children.get(index).and_then(|value| element_ref(*value)))
-                    .context("The element changed. Request a fresh outline.")?;
-            }
-        }
+                .collect::<std::result::Result<_, _>>()?
+        };
+        let current = self.walk_path(&indices, grant)?;
         if fingerprint != current.description().fingerprint() {
             bail!("The element changed. Request a fresh outline.");
         }
-        grant.check()?;
-        match verb {
-            Control::Press => current.action("AXPress"),
-            Control::Focus => current.set_bool("AXFocused", true),
-            Control::Increment => current.action("AXIncrement"),
-            Control::Decrement => current.action("AXDecrement"),
-            Control::SetText => {
-                if current.text("AXSubrole").as_deref() == Some("AXSecureTextField") {
-                    bail!("This is a secure text field. Use normal keyboard input.");
-                }
-                current.set(
-                    "AXValue",
-                    &CFString::new(text.context("setText requires text.")?),
-                )
-            }
-            Control::Click | Control::DoubleClick => {
-                let bounds = current
-                    .bounds()
-                    .context("This element has no on-screen bounds to click.")?;
-                let center = element_center(bounds, window_bounds)?;
-                super::windows::ensure_point_visible(window_id, center)?;
-                let count = if matches!(verb, Control::DoubleClick) {
-                    2
-                } else {
-                    1
-                };
-                grant.input(|held| input::click_point(center, count, held, grant))
-            }
-        }
+        Ok(current)
     }
 
-    /// What the control holds (a field's text, a checkbox's state, a
-    /// slider's number); never a secure field's.
-    fn value(&self, role: &str) -> Option<Value> {
-        if matches!(
-            role,
-            "AXWindow" | "AXScrollArea" | "AXSplitGroup" | "AXToolbar"
-        ) {
-            return None;
+    fn walk_path(&self, path: &[isize], grant: &Grant) -> Result<Element> {
+        if path.len() > MAX_DEPTH {
+            bail!("Invalid element reference. Request a fresh outline.");
         }
-        if matches!(role, "AXTextField" | "AXTextArea")
-            && self.text("AXSubrole").as_deref() == Some("AXSecureTextField")
-        {
-            return None;
+        let mut current = Self(self.0.clone());
+        for &index in path {
+            grant.check()?;
+            if index < 0 {
+                bail!("Invalid element reference.");
+            }
+            current = current
+                .array("AXChildren")
+                .and_then(|children| children.get(index).and_then(|value| element_ref(*value)))
+                .context("The element changed. Request a fresh outline.")?;
         }
-        let value = self.attribute("AXValue")?;
-        if let Some(text) = value.downcast::<CFString>() {
-            let text: String = text.to_string().chars().take(250).collect();
-            return (!text.is_empty()).then(|| Value::String(text));
-        }
-        if let Some(flag) = value.downcast::<CFBoolean>() {
-            return Some(Value::Bool(flag.into()));
-        }
-        let number = value.downcast::<CFNumber>()?;
-        if let Some(int) = number.to_i64() {
-            return Some(json!(int));
-        }
-        number.to_f64().map(|float| json!(float))
+        Ok(current)
     }
 
     fn description(&self) -> Description {
+        if let Some(vals) = self.attributes(&["AXRole", "AXTitle", "AXDescription", "AXIdentifier"])
+        {
+            let role = vals[0]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let title = vals[1]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .filter(|t| !t.is_empty());
+            let label = title
+                .or_else(|| {
+                    vals[2]
+                        .as_ref()
+                        .and_then(|v| v.downcast::<CFString>())
+                        .map(|s| s.to_string())
+                })
+                .unwrap_or_default();
+            let identifier = vals[3]
+                .as_ref()
+                .and_then(|v| v.downcast::<CFString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            return Description {
+                role,
+                label,
+                identifier,
+            };
+        }
         let role = self.text("AXRole").unwrap_or_default();
         let label = self
             .text("AXTitle")
@@ -340,6 +720,70 @@ impl Element {
     }
 }
 
+fn perform_control(
+    current: &Element,
+    verb: Control,
+    text: Option<&str>,
+    window_id: u32,
+    window_bounds: CGRect,
+    grant: &Grant,
+) -> Result<()> {
+    grant.check()?;
+    match verb {
+        Control::Press => current.action("AXPress"),
+        Control::Focus => current.set_bool("AXFocused", true),
+        Control::Increment => current.action("AXIncrement"),
+        Control::Decrement => current.action("AXDecrement"),
+        Control::SetText => {
+            if current.text("AXSubrole").as_deref() == Some("AXSecureTextField") {
+                bail!("This is a secure text field. Use normal keyboard input.");
+            }
+            current.set(
+                "AXValue",
+                &CFString::new(text.context("setText requires text.")?),
+            )
+        }
+        Control::Click | Control::DoubleClick => {
+            let bounds = current
+                .bounds()
+                .context("This element has no on-screen bounds to click.")?;
+            let center = element_center(bounds, window_bounds)?;
+            super::windows::ensure_point_visible(window_id, center)?;
+            let count = if matches!(verb, Control::DoubleClick) {
+                2
+            } else {
+                1
+            };
+            grant.input(|held| input::click_point(center, count, held, grant))
+        }
+    }
+}
+
+fn decode_ax_value<T: Default>(value: &CFType, kind: u32) -> Option<T> {
+    let mut result = T::default();
+    // SAFETY: the caller pairs CGPoint/CGSize with its AX kind; AXError
+    // sentinel AXValues have a different kind so AXValueGetValue returns 0.
+    (value.type_of() == unsafe { AXValueGetTypeID() }
+        && unsafe { AXValueGetValue(value.as_CFTypeRef(), kind, (&mut result as *mut T).cast()) }
+            != 0)
+        .then_some(result)
+}
+
+fn decode_ax_attr_value(value: &CFType) -> Option<Value> {
+    if let Some(text) = value.downcast::<CFString>() {
+        let text: String = text.to_string().chars().take(250).collect();
+        return (!text.is_empty()).then(|| Value::String(text));
+    }
+    if let Some(flag) = value.downcast::<CFBoolean>() {
+        return Some(Value::Bool(flag.into()));
+    }
+    let number = value.downcast::<CFNumber>()?;
+    if let Some(int) = number.to_i64() {
+        return Some(json!(int));
+    }
+    number.to_f64().map(|float| json!(float))
+}
+
 #[derive(Clone, Copy, serde::Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Control {
@@ -350,6 +794,66 @@ pub enum Control {
     SetText,
     Click,
     DoubleClick,
+}
+
+pub struct OutlineEntry {
+    pub ref_id: String,
+    pub role: String,
+    pub label: String,
+    pub value: Option<Value>,
+    pub bounds: Option<[i64; 4]>,
+    pub disabled: bool,
+    pub focused: bool,
+}
+
+impl OutlineEntry {
+    /// Compact one-line summary (~65-75% fewer tokens than full JSON objects):
+    /// `e12* Button "Save" = "ok" [100,200,80,30] (disabled)`
+    pub fn format_line(&self) -> String {
+        let short_role = self.role.strip_prefix("AX").unwrap_or(&self.role);
+        let star = if self.focused { "*" } else { "" };
+        let mut line = format!("{}{star} {short_role}", self.ref_id);
+        if !self.label.is_empty() {
+            let escaped = self.label.replace('\n', " ");
+            line.push_str(&format!(" \"{escaped}\""));
+        }
+        if let Some(value) = &self.value {
+            match value {
+                Value::String(s) => {
+                    let clean = s.replace('\n', " ");
+                    line.push_str(&format!(" = \"{clean}\""));
+                }
+                other => line.push_str(&format!(" = {other}")),
+            }
+        }
+        if let Some([x, y, w, h]) = self.bounds {
+            line.push_str(&format!(" [{x},{y},{w},{h}]"));
+        }
+        if self.disabled {
+            line.push_str(" (disabled)");
+        }
+        line
+    }
+}
+
+pub struct OutlineResult {
+    pub entries: Vec<OutlineEntry>,
+    pub truncated: bool,
+}
+
+impl OutlineResult {
+    pub fn format(&self, window_id: u32, app: &str, title: &str, bounds: [i64; 4]) -> String {
+        let mut out = format!(
+            "windowId={window_id} app={app:?} title={title:?} bounds={bounds:?} count={}{}\n",
+            self.entries.len(),
+            if self.truncated { " (truncated)" } else { "" },
+        );
+        for entry in &self.entries {
+            out.push_str(&entry.format_line());
+            out.push('\n');
+        }
+        out
+    }
 }
 
 fn element_center(bounds: CGRect, window_bounds: CGRect) -> Result<CGPoint> {
@@ -368,6 +872,10 @@ fn element_center(bounds: CGRect, window_bounds: CGRect) -> Result<CGPoint> {
         bail!("This element is scrolled outside the visible window.");
     }
     Ok(center)
+}
+
+fn prefers_visible_children(role: &str) -> bool {
+    matches!(role, "AXTable" | "AXOutline" | "AXList" | "AXScrollArea")
 }
 
 fn is_ignored_subtree(role: &str) -> bool {
@@ -486,18 +994,22 @@ impl Description {
 
 struct Outline<'a> {
     grant: &'a Grant,
+    cache: &'a mut UiCache,
+    turn: u64,
+    window_id: u32,
+    focused: Option<Element>,
     deadline: Instant,
     limit: usize,
     query: Option<String>,
     interactive_only: bool,
     visited: usize,
-    nodes: Vec<Value>,
+    entries: Vec<OutlineEntry>,
     truncated: bool,
 }
 
 impl Outline<'_> {
     fn spent(&mut self) -> bool {
-        let spent = self.nodes.len() >= self.limit
+        let spent = self.entries.len() >= self.limit
             || self.visited >= MAX_VISITED
             || Instant::now() >= self.deadline;
         self.truncated |= spent;
@@ -517,12 +1029,11 @@ impl Outline<'_> {
             }
             self.visited += 1;
 
-            let role = element.text("AXRole").unwrap_or_default();
+            let (role, children) = element.role_and_children();
             if is_ignored_subtree(&role) {
                 continue;
             }
 
-            let children = element.array("AXChildren");
             let has_children = children.as_ref().is_some_and(|c| !c.is_empty());
             let child_in_list_item = in_list_item || is_list_item_role(&role);
 
@@ -553,63 +1064,59 @@ impl Outline<'_> {
                 continue;
             }
 
+            let attrs = element.node_attrs(&role);
+            let label_full = if !attrs.title.is_empty() {
+                attrs.title
+            } else {
+                attrs.description
+            };
             let desc = Description {
                 role,
-                label: element
-                    .text("AXTitle")
-                    .filter(|text| !text.is_empty())
-                    .or_else(|| element.text("AXDescription"))
-                    .unwrap_or_default(),
-                identifier: element.text("AXIdentifier").unwrap_or_default(),
+                label: label_full,
+                identifier: attrs.identifier,
             };
-            let value = element.value(&desc.role);
 
             // Drop unlabeled, valueless non-interactive leaves (spacers, decorative images).
-            if !interactive && desc.label.is_empty() && value.is_none() {
+            if !interactive && desc.label.is_empty() && attrs.value.is_none() {
                 continue;
             }
             // Drop unlabeled structural rows/cells unless they hold a value.
-            if is_list_item_role(&desc.role) && desc.label.is_empty() && value.is_none() {
+            if is_list_item_role(&desc.role) && desc.label.is_empty() && attrs.value.is_none() {
                 continue;
             }
 
             if let Some(query) = self.query.as_deref()
-                && !matches_query(query, &desc, value.as_ref())
+                && !matches_query(query, &desc, attrs.value.as_ref())
             {
                 continue;
             }
 
-            let path_text = path
-                .iter()
-                .map(usize::to_string)
-                .collect::<Vec<_>>()
-                .join(".");
+            let focused = self
+                .focused
+                .as_ref()
+                .is_some_and(|f| f.same_element(&element));
+            let fingerprint = desc.fingerprint();
+            let ref_id =
+                self.cache
+                    .alloc_ref(self.turn, self.window_id, element, &path, fingerprint);
             let label: String = desc.label.chars().take(200).collect();
-            let mut node = json!({
-                "ref": format!("{path_text}:{}", desc.fingerprint()),
-                "role": desc.role,
-                "label": label,
+            let bounds = attrs.bounds.and_then(|b| {
+                (b.size.width > 0.0 && b.size.height > 0.0).then_some([
+                    b.origin.x.round() as i64,
+                    b.origin.y.round() as i64,
+                    b.size.width.round() as i64,
+                    b.size.height.round() as i64,
+                ])
             });
-            if let Some(enabled) = element.boolean("AXEnabled")
-                && !enabled
-            {
-                node["enabled"] = json!(false);
-            }
-            if let Some(value) = value {
-                node["value"] = value;
-            }
-            if let Some(bounds) = element.bounds()
-                && bounds.size.width > 0.0
-                && bounds.size.height > 0.0
-            {
-                node["bounds"] = json!([
-                    bounds.origin.x.round() as i64,
-                    bounds.origin.y.round() as i64,
-                    bounds.size.width.round() as i64,
-                    bounds.size.height.round() as i64,
-                ]);
-            }
-            self.nodes.push(node);
+            self.entries.push(OutlineEntry {
+                ref_id,
+                role: desc.role,
+                label,
+                value: attrs.value,
+                bounds,
+                disabled: attrs.enabled == Some(false),
+                focused,
+            });
         }
         Ok(())
     }
@@ -651,5 +1158,24 @@ mod tests {
         assert!(keep_in_interactive_only("AXStaticText", true));
         assert!(!keep_in_interactive_only("AXStaticText", false));
         assert!(keep_in_interactive_only("AXButton", false));
+        assert!(prefers_visible_children("AXTable"));
+        assert!(!prefers_visible_children("AXGroup"));
+    }
+
+    #[test]
+    fn compact_outline_formats_refs_focus_values_and_disabled() {
+        let entry = OutlineEntry {
+            ref_id: "e7".into(),
+            role: "AXTextField".into(),
+            label: "Search".into(),
+            value: Some(json!("hello")),
+            bounds: Some([10, 20, 200, 30]),
+            disabled: true,
+            focused: true,
+        };
+        assert_eq!(
+            entry.format_line(),
+            "e7* TextField \"Search\" = \"hello\" [10,20,200,30] (disabled)"
+        );
     }
 }

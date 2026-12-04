@@ -261,16 +261,20 @@ impl Mouse {
         };
 
         grant.check()?;
-        // Hover first, as a hand would: tracking areas, menus and web views
-        // ignore a press at a point the pointer never reached.
+        // Hover first when moving from elsewhere so tracking areas, menus and
+        // web views register pointer entry; skip the wait if already there.
+        let already_there = held
+            .last_pointer
+            .is_some_and(|p| (p.x - position.x).abs() <= 2.0 && (p.y - position.y).abs() <= 2.0);
         if held.buttons.is_empty()
+            && !already_there
             && matches!(
                 self.action,
                 MouseAction::Click { .. } | MouseAction::Down { .. } | MouseAction::Drag { .. }
             )
         {
             post(&move_event(position)?);
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(15));
             grant.check()?;
         }
         match self.action {
@@ -307,10 +311,12 @@ impl Mouse {
                 return Ok(());
             }
             MouseAction::Scroll { delta_x, delta_y } => {
-                post(&move_event(position)?);
-                // Quartz puts the scroll event at the newly moved pointer.
-                std::thread::sleep(Duration::from_millis(25));
-                grant.check()?;
+                if !already_there {
+                    post(&move_event(position)?);
+                    // Quartz puts the scroll event at the newly moved pointer.
+                    std::thread::sleep(Duration::from_millis(15));
+                    grant.check()?;
+                }
                 let wheel = CGEvent::new_scroll_event(
                     source.clone(),
                     ScrollEventUnit::PIXEL,
@@ -337,7 +343,10 @@ pub fn click_point(position: CGPoint, count: i64, held: &mut Held, grant: &Grant
     let source = event_source()?;
     let flags = held.flags(None);
     grant.check()?;
-    if held.buttons.is_empty() {
+    let already_there = held
+        .last_pointer
+        .is_some_and(|p| (p.x - position.x).abs() <= 2.0 && (p.y - position.y).abs() <= 2.0);
+    if held.buttons.is_empty() && !already_there {
         post(&mouse_event(
             &source,
             MouseButton::Left,
@@ -346,7 +355,7 @@ pub fn click_point(position: CGPoint, count: i64, held: &mut Held, grant: &Grant
             0,
             flags,
         )?);
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(15));
         grant.check()?;
     }
     let (_, down, up, _) = MouseButton::Left.events();
@@ -381,11 +390,13 @@ fn drag(
     let (_, down, up, dragged) = button.events();
     let press = mouse(button, down, origin, 1)?;
     let release = mouse(button, up, origin, 1)?;
-    // Prepare the release at every point before pressing so an interrupted
-    // drag always releases at the last position reached.
-    let steps = (1..=16)
+    // Scale drag steps with distance (4–16 steps) so short drags finish quickly
+    // while long drags stay smooth enough for drop targets to track.
+    let distance = ((target.x - origin.x).powi(2) + (target.y - origin.y).powi(2)).sqrt();
+    let step_count = (distance / 30.0).ceil().clamp(4.0, 16.0) as u32;
+    let steps = (1..=step_count)
         .map(|step| {
-            let progress = f64::from(step) / 16.0;
+            let progress = f64::from(step) / f64::from(step_count);
             let point = CGPoint::new(
                 origin.x + (target.x - origin.x) * progress,
                 origin.y + (target.y - origin.y) * progress,
@@ -405,7 +416,7 @@ fn drag(
         }
         post(movement);
         last_release = release;
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(Duration::from_millis(10));
     }
     post(last_release);
     grant.check()
@@ -623,10 +634,14 @@ fn keyboard_event(
 
 fn key_press(source: &CGEventSource, code: u16, flags: Flags, text: Option<&str>) -> Result<()> {
     let down = keyboard_event(source, code, true, flags, text)?;
-    let up = keyboard_event(source, code, false, flags, text)?;
+    // Unicode text lives only on key-down; attaching it to key-up is redundant.
+    let up = keyboard_event(source, code, false, flags, None)?;
     post(&down);
-    // Shortcuts such as Cmd+Space miss a release in the same instant.
-    std::thread::sleep(Duration::from_millis(8));
+    // Shortcuts and special keys (e.g. Cmd+Space) need a brief gap before key-up;
+    // pure Unicode text chunks do not.
+    if text.is_none() || !flags.is_empty() {
+        std::thread::sleep(Duration::from_millis(8));
+    }
     post(&up);
     Ok(())
 }
@@ -676,7 +691,7 @@ fn flush(source: &CGEventSource, grant: &Grant, chunk: &mut String) -> Result<()
         grant.check()?;
         key_press(source, 0, Flags::empty(), Some(chunk))?;
         chunk.clear();
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(2));
     }
     Ok(())
 }

@@ -9,8 +9,12 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
 use block::ConcreteBlock;
+use core_foundation::base::{CFType, CFTypeRef, TCFType};
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::number::CFNumber;
+use core_foundation::string::{CFString, CFStringRef};
 use core_graphics::display::CGDisplay;
-use core_graphics::geometry::{CGPoint, CGRect};
+use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use core_graphics::sys::CGImageRef;
 use core_graphics::window as quartz;
 use objc::runtime::{Class, NO, Object, YES};
@@ -24,7 +28,7 @@ type Id = *mut Object;
 
 /// Keep up to this many window screenshots clickable in one turn.
 const MAX_WINDOW_FRAMES: usize = 8;
-const JPEG_QUALITY: f64 = 0.80;
+const JPEG_QUALITY: f64 = 0.78;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -48,7 +52,22 @@ unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
     fn CGImageRelease(image: CGImageRef);
+    fn CGImageGetWidth(image: CGImageRef) -> usize;
+    fn CGImageGetHeight(image: CGImageRef) -> usize;
     static CGRectNull: CGRect;
+}
+
+#[link(name = "ImageIO", kind = "framework")]
+unsafe extern "C" {
+    fn CGImageDestinationCreateWithData(
+        data: Id,
+        r#type: CFStringRef,
+        count: usize,
+        options: CFTypeRef,
+    ) -> CFTypeRef;
+    fn CGImageDestinationAddImage(idst: CFTypeRef, image: CGImageRef, properties: CFTypeRef);
+    fn CGImageDestinationFinalize(idst: CFTypeRef) -> bool;
+    static kCGImageDestinationLossyCompressionQuality: CFStringRef;
 }
 
 pub fn request_permission() {
@@ -66,6 +85,10 @@ enum FrameTarget {
 pub struct Frame {
     pub id: u64,
     target: FrameTarget,
+    /// Full display or window bounds when captured (for staleness checks).
+    target_bounds: CGRect,
+    /// Desktop point rectangle covered by this screenshot's pixels (equals
+    /// `target_bounds` unless a `region` crop was requested).
     bounds: CGRect,
     width: usize,
     height: usize,
@@ -77,7 +100,7 @@ impl Frame {
         match self.target {
             FrameTarget::Display(id) => {
                 let display = CGDisplay::new(id);
-                if !display.is_active() || !same_bounds(display.bounds(), self.bounds) {
+                if !display.is_active() || !same_bounds(display.bounds(), self.target_bounds) {
                     bail!(
                         "The screenshot is stale. Take a new screenshot of the intended display."
                     );
@@ -87,7 +110,9 @@ impl Frame {
                 let window = super::windows::find(id).map_err(|_| {
                     anyhow::anyhow!("The window is no longer available. Take a new screenshot.")
                 })?;
-                if !window.on_screen || !super::windows::close_bounds(window.bounds, self.bounds) {
+                if !window.on_screen
+                    || !super::windows::close_bounds(window.bounds, self.target_bounds)
+                {
                     bail!(
                         "The window moved, resized, or is no longer on screen. Take a new screenshot."
                     );
@@ -130,12 +155,36 @@ pub fn displays() -> Result<ToolReply> {
     Ok(ToolReply::text(json!({ "displays": displays }).to_string()))
 }
 
+/// Retained `SCContentFilter` for a display so repeated display screenshots
+/// skip `SCShareableContent getShareableContent…` (~100–250 ms per capture).
+struct CachedDisplayFilter {
+    display_id: u32,
+    bounds: CGRect,
+    filter: Id,
+}
+
+// SAFETY: `SCContentFilter` is immutable once initialized and access is
+// serialized by the `Mutex<Frames>` in `Desktop`.
+unsafe impl Send for CachedDisplayFilter {}
+
+impl Drop for CachedDisplayFilter {
+    fn drop(&mut self) {
+        if !self.filter.is_null() {
+            // SAFETY: owned Objective-C object retained on creation.
+            unsafe {
+                let _: () = msg_send![self.filter, release];
+            }
+        }
+    }
+}
+
 /// Keep the most recent screenshot for each display and recent windows in the current turn.
 #[derive(Default)]
 pub struct Frames {
     owner: Option<u64>,
     next: u64,
     entries: Vec<Frame>,
+    display_filters: Vec<CachedDisplayFilter>,
 }
 
 impl Frames {
@@ -149,7 +198,8 @@ impl Frames {
     fn store(&mut self, turn: u64, frame: Frame) {
         self.reset_if_new_turn(turn);
         self.entries.retain(|old| {
-            if old.target == frame.target {
+            // Keep multiple cropped screenshots distinct; replace uncropped same-target frames.
+            if old.target == frame.target && same_bounds(old.bounds, frame.bounds) {
                 return false;
             }
             match old.target {
@@ -176,15 +226,40 @@ impl Frames {
         }
     }
 
+    fn cached_display_filter(&self, display_id: u32, bounds: CGRect) -> Option<Id> {
+        self.display_filters
+            .iter()
+            .find(|c| c.display_id == display_id && same_bounds(c.bounds, bounds))
+            .map(|c| c.filter)
+    }
+
+    fn cache_display_filter(&mut self, display_id: u32, bounds: CGRect, filter: Id) {
+        if filter.is_null() {
+            return;
+        }
+        self.display_filters.retain(|c| c.display_id != display_id);
+        self.display_filters.push(CachedDisplayFilter {
+            display_id,
+            bounds,
+            filter,
+        });
+    }
+
+    fn drop_display_filter(&mut self, display_id: u32) {
+        self.display_filters.retain(|c| c.display_id != display_id);
+    }
+
     pub fn capture(
         &mut self,
         turn: u64,
         display: Option<u32>,
+        region: Option<CGRect>,
         max_size: u32,
         format: ImageFormat,
     ) -> Result<ToolReply> {
         self.next += 1;
-        let (frame, reply) = capture_display(self.next, display, max_size, format)?;
+        let id = self.next;
+        let (frame, reply) = self.capture_display(id, display, region, max_size, format)?;
         self.store(turn, frame);
         Ok(reply)
     }
@@ -193,11 +268,12 @@ impl Frames {
         &mut self,
         turn: u64,
         id: u32,
+        region: Option<CGRect>,
         max_size: u32,
         format: ImageFormat,
     ) -> Result<ToolReply> {
         self.next += 1;
-        let (frame, reply) = capture_window_frame(self.next, id, max_size, format)?;
+        let (frame, reply) = capture_window_frame(self.next, id, region, max_size, format)?;
         if let Some(frame) = frame {
             self.store(turn, frame);
         }
@@ -216,59 +292,106 @@ impl Frames {
             .then(|| self.entries.iter().find(|frame| frame.id == id))
             .flatten()
     }
-}
 
-fn capture_display(
-    id: u64,
-    display: Option<u32>,
-    max_size: u32,
-    format: ImageFormat,
-) -> Result<(Frame, ToolReply)> {
-    check_permission()?;
-    let display = display.map_or_else(CGDisplay::main, CGDisplay::new);
-    if !display.is_active() {
-        bail!(
-            "Display {} is inactive. Call computer_displays to find an active display.",
-            display.id
+    fn capture_display(
+        &mut self,
+        id: u64,
+        display: Option<u32>,
+        region: Option<CGRect>,
+        max_size: u32,
+        format: ImageFormat,
+    ) -> Result<(Frame, ToolReply)> {
+        check_permission()?;
+        let display = display.map_or_else(CGDisplay::main, CGDisplay::new);
+        if !display.is_active() {
+            bail!(
+                "Display {} is inactive. Call computer_displays to find an active display.",
+                display.id
+            );
+        }
+        let target_bounds = display.bounds();
+        let (capture_bounds, source_rect) = resolve_region(target_bounds, region)?;
+        let scale_x = display.pixels_wide() as f64 / target_bounds.size.width.max(1.0);
+        let scale_y = display.pixels_high() as f64 / target_bounds.size.height.max(1.0);
+        let size = output_size(
+            (capture_bounds.size.width * scale_x).round() as usize,
+            (capture_bounds.size.height * scale_y).round() as usize,
+            max_size,
         );
+        let (bytes, width, height) = match screenshot_manager() {
+            Some(manager) => {
+                // Fast path: reuse cached display SCContentFilter without enumerating windows.
+                if let Some(filter) = self.cached_display_filter(display.id, target_bounds) {
+                    match capture_with_filter(manager, filter, size, source_rect, false, format) {
+                        Ok(img) => img,
+                        Err(_) => {
+                            self.drop_display_filter(display.id);
+                            let (img, fresh_filter) = modern_capture(
+                                manager,
+                                Source::Display(display.id),
+                                size,
+                                source_rect,
+                                format,
+                            )?;
+                            if let Some(f) = fresh_filter {
+                                self.cache_display_filter(display.id, target_bounds, f);
+                            }
+                            img
+                        }
+                    }
+                } else {
+                    let (img, fresh_filter) = modern_capture(
+                        manager,
+                        Source::Display(display.id),
+                        size,
+                        source_rect,
+                        format,
+                    )?;
+                    if let Some(f) = fresh_filter {
+                        self.cache_display_filter(display.id, target_bounds, f);
+                    }
+                    img
+                }
+            }
+            None => legacy_capture(
+                Source::Display(display.id),
+                target_bounds,
+                source_rect,
+                max_size,
+                format,
+            )?,
+        };
+        if !display.is_active() || !same_bounds(display.bounds(), target_bounds) {
+            self.drop_display_filter(display.id);
+            bail!("The display changed during capture. Take another screenshot.");
+        }
+        let frame = Frame {
+            id,
+            target: FrameTarget::Display(display.id),
+            target_bounds,
+            bounds: capture_bounds,
+            width,
+            height,
+        };
+        let reply = ToolReply::image(
+            json!({
+                "screenshotId": id,
+                "displayId": display.id,
+                "width": width,
+                "height": height
+            })
+            .to_string(),
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+            format.mime(),
+        );
+        Ok((frame, reply))
     }
-    let bounds = display.bounds();
-    let size = output_size(
-        display.pixels_wide() as usize,
-        display.pixels_high() as usize,
-        max_size,
-    );
-    let (bytes, width, height) = match screenshot_manager() {
-        Some(manager) => modern_capture(manager, Source::Display(display.id), size, format)?,
-        None => legacy_capture(Source::Display(display.id), max_size, format)?,
-    };
-    if !display.is_active() || !same_bounds(display.bounds(), bounds) {
-        bail!("The display changed during capture. Take another screenshot.");
-    }
-    let frame = Frame {
-        id,
-        target: FrameTarget::Display(display.id),
-        bounds,
-        width,
-        height,
-    };
-    let reply = ToolReply::image(
-        json!({
-            "screenshotId": id,
-            "displayId": display.id,
-            "width": width,
-            "height": height
-        })
-        .to_string(),
-        base64::engine::general_purpose::STANDARD.encode(bytes),
-        format.mime(),
-    );
-    Ok((frame, reply))
 }
 
 fn capture_window_frame(
     id: u64,
     window_id: u32,
+    region: Option<CGRect>,
     max_size: u32,
     format: ImageFormat,
 ) -> Result<(Option<Frame>, ToolReply)> {
@@ -277,27 +400,34 @@ fn capture_window_frame(
     let source = Source::Window {
         id: window.id,
         owner: window.pid,
+        on_screen: window.on_screen,
     };
+    let target_bounds = window.bounds;
+    let (capture_bounds, source_rect) = resolve_region(target_bounds, region)?;
     // ScreenCaptureKit expects pixel dimensions; window metadata uses points.
     // Request up to 2× and cap the longest side like display capture.
-    let bounds = window.bounds;
     let size = output_size(
-        (bounds.size.width * 2.0).ceil() as usize,
-        (bounds.size.height * 2.0).ceil() as usize,
+        (capture_bounds.size.width * 2.0).ceil() as usize,
+        (capture_bounds.size.height * 2.0).ceil() as usize,
         max_size,
     );
     let (bytes, width, height) = match screenshot_manager() {
-        Some(manager) => modern_capture(manager, source, size, format)?,
-        None => legacy_capture(source, max_size, format)?,
+        Some(manager) => {
+            let (img, _) = modern_capture(manager, source, size, source_rect, format)?;
+            img
+        }
+        None => legacy_capture(source, target_bounds, source_rect, max_size, format)?,
     };
-    let clickable = super::windows::find(window_id)
-        .is_ok_and(|after| after.on_screen && super::windows::close_bounds(after.bounds, bounds));
+    let clickable = super::windows::find(window_id).is_ok_and(|after| {
+        after.on_screen && super::windows::close_bounds(after.bounds, target_bounds)
+    });
     let (frame, meta) = if clickable {
         (
             Some(Frame {
                 id,
                 target: FrameTarget::Window(window_id),
-                bounds,
+                target_bounds,
+                bounds: capture_bounds,
                 width,
                 height,
             }),
@@ -331,6 +461,35 @@ fn capture_window_frame(
     Ok((frame, reply))
 }
 
+/// Intersects an optional desktop-point `region` with `target_bounds` and
+/// returns `(desktop_capture_bounds, optional_local_source_rect)`.
+fn resolve_region(
+    target_bounds: CGRect,
+    region: Option<CGRect>,
+) -> Result<(CGRect, Option<CGRect>)> {
+    let Some(region) = region else {
+        return Ok((target_bounds, None));
+    };
+    let left = region.origin.x.max(target_bounds.origin.x);
+    let top = region.origin.y.max(target_bounds.origin.y);
+    let right = (region.origin.x + region.size.width)
+        .min(target_bounds.origin.x + target_bounds.size.width);
+    let bottom = (region.origin.y + region.size.height)
+        .min(target_bounds.origin.y + target_bounds.size.height);
+    if right - left < 1.0 || bottom - top < 1.0 {
+        bail!("Capture region does not overlap the target display or window.");
+    }
+    let desktop = CGRect::new(
+        &CGPoint::new(left, top),
+        &CGSize::new(right - left, bottom - top),
+    );
+    let local = CGRect::new(
+        &CGPoint::new(left - target_bounds.origin.x, top - target_bounds.origin.y),
+        &CGSize::new(right - left, bottom - top),
+    );
+    Ok((desktop, Some(local)))
+}
+
 fn check_permission() -> Result<()> {
     // SAFETY: checks permission without prompting or reading any pixels.
     if !unsafe { CGPreflightScreenCaptureAccess() } {
@@ -344,7 +503,11 @@ fn check_permission() -> Result<()> {
 #[derive(Clone, Copy)]
 enum Source {
     Display(u32),
-    Window { id: u32, owner: i32 },
+    Window {
+        id: u32,
+        owner: i32,
+        on_screen: bool,
+    },
 }
 
 fn same_bounds(a: CGRect, b: CGRect) -> bool {
@@ -379,14 +542,17 @@ fn screenshot_manager() -> Option<&'static Class> {
 
 type EncodedImage = (Vec<u8>, usize, usize);
 
-fn modern_capture(
+/// Captures using an already-built `SCContentFilter` without enumerating
+/// shareable content.
+fn capture_with_filter(
     manager: &'static Class,
-    source: Source,
+    filter: Id,
     (width, height): (usize, usize),
+    source_rect: Option<CGRect>,
+    single_window: bool,
     format: ImageFormat,
 ) -> Result<EncodedImage> {
     let (tx, rx) = mpsc::channel();
-    let tx_errors = tx.clone();
     let encode = ConcreteBlock::new(move |image: CGImageRef, error: Id| {
         let result = objc::rc::autoreleasepool(|| {
             if image.is_null() {
@@ -398,18 +564,48 @@ fn modern_capture(
         let _ = tx.send(result);
     })
     .copy();
+    unsafe {
+        let config_class =
+            Class::get("SCStreamConfiguration").context("Missing SCStreamConfiguration.")?;
+        objc::rc::autoreleasepool(|| {
+            let config: Id = msg_send![config_class, new];
+            let _: () = msg_send![config, setWidth: width];
+            let _: () = msg_send![config, setHeight: height];
+            let _: () = msg_send![config, setShowsCursor: YES];
+            if single_window {
+                let _: () = msg_send![config, setIgnoreShadowsSingleWindow: YES];
+            }
+            if let Some(rect) = source_rect {
+                let _: () = msg_send![config, setSourceRect: rect];
+            }
+            let _: () = msg_send![
+                manager,
+                captureImageWithFilter:filter
+                configuration:config
+                completionHandler:&*encode
+            ];
+            let _: () = msg_send![config, release];
+        });
+    }
+    rx.recv_timeout(Duration::from_secs(12))
+        .context("Timed out capturing the desktop")?
+}
 
-    // SAFETY: these ObjC calls match ScreenCaptureKit's public headers. Objects
-    // received by the callbacks are used within the callback's lifetime.
+fn modern_capture(
+    manager: &'static Class,
+    source: Source,
+    size: (usize, usize),
+    source_rect: Option<CGRect>,
+    format: ImageFormat,
+) -> Result<(EncodedImage, Option<Id>)> {
+    let (tx_filter, rx_filter) = mpsc::channel::<Result<usize>>();
     unsafe {
         let content_class =
             Class::get("SCShareableContent").context("Missing SCShareableContent.")?;
         let filter_class = Class::get("SCContentFilter").context("Missing SCContentFilter.")?;
-        let config_class =
-            Class::get("SCStreamConfiguration").context("Missing SCStreamConfiguration.")?;
         let completion = ConcreteBlock::new(move |content: Id, error: Id| {
             objc::rc::autoreleasepool(|| {
-                let begin = || -> Result<()> {
+                let build = || -> Result<usize> {
                     if content.is_null() {
                         return Err(capture_error(error));
                     }
@@ -418,61 +614,81 @@ fn modern_capture(
                         Source::Window { id, .. } => (msg_send![content, windows], id),
                     };
                     let count: usize = msg_send![items, count];
-                    let item = (0..count).find_map(|index| {
-                        let item: Id = msg_send![items, objectAtIndex: index];
-                        let id: u32 = match source {
-                            Source::Display(_) => msg_send![item, displayID],
-                            Source::Window { owner, .. } => {
-                                let app: Id = msg_send![item, owningApplication];
-                                let pid: i32 = msg_send![app, processID];
-                                if pid != owner {
-                                    return None;
+                    let item = (0..count)
+                        .find_map(|index| {
+                            let item: Id = msg_send![items, objectAtIndex: index];
+                            let id: u32 = match source {
+                                Source::Display(_) => msg_send![item, displayID],
+                                Source::Window { owner, .. } => {
+                                    let app: Id = msg_send![item, owningApplication];
+                                    let pid: i32 = msg_send![app, processID];
+                                    if pid != owner {
+                                        return None;
+                                    }
+                                    msg_send![item, windowID]
                                 }
-                                msg_send![item, windowID]
-                            }
-                        };
-                        (id == expected).then_some(item)
-                    }).context("ScreenCaptureKit cannot capture this display or window.")?;
+                            };
+                            (id == expected).then_some(item)
+                        })
+                        .context("ScreenCaptureKit cannot capture this display or window.")?;
                     let filter: Id = msg_send![filter_class, alloc];
                     let filter: Id = match source {
                         Source::Display(_) => {
                             let excluding: Id = msg_send![class!(NSArray), array];
                             msg_send![filter, initWithDisplay:item excludingWindows:excluding]
                         }
-                        Source::Window { .. } => msg_send![filter, initWithDesktopIndependentWindow:item],
+                        Source::Window { .. } => {
+                            msg_send![filter, initWithDesktopIndependentWindow:item]
+                        }
                     };
                     if filter.is_null() {
                         bail!("ScreenCaptureKit could not create a capture filter.");
                     }
-                    let config: Id = msg_send![config_class, new];
-                    let _: () = msg_send![config, setWidth: width];
-                    let _: () = msg_send![config, setHeight: height];
-                    let _: () = msg_send![config, setShowsCursor: YES];
-                    if matches!(source, Source::Window { .. }) {
-                        let _: () = msg_send![config, setIgnoreShadowsSingleWindow: YES];
-                    }
-                    let _: () = msg_send![manager, captureImageWithFilter:filter configuration:config completionHandler:&*encode];
-                    let _: () = msg_send![filter, release];
-                    let _: () = msg_send![config, release];
-                    Ok(())
+                    Ok(filter as usize)
                 };
-                if let Err(err) = begin() {
-                    let _ = tx_errors.send(Err(err));
-                }
+                let _ = tx_filter.send(build());
             });
-        }).copy();
+        })
+        .copy();
+        // Avoid enumerating off-screen/other-Space windows whenever the target is on screen.
         let on_screen_only = match source {
             Source::Display(_) => YES,
-            Source::Window { .. } => NO,
+            Source::Window { on_screen, .. } => {
+                if on_screen {
+                    YES
+                } else {
+                    NO
+                }
+            }
         };
         objc::rc::autoreleasepool(|| {
             let _: () = msg_send![content_class,
-                getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:on_screen_only completionHandler:&*completion];
+                getShareableContentExcludingDesktopWindows:NO
+                onScreenWindowsOnly:on_screen_only
+                completionHandler:&*completion];
         });
     }
 
-    rx.recv_timeout(Duration::from_secs(12))
-        .context("Timed out capturing the desktop")?
+    let filter = rx_filter
+        .recv_timeout(Duration::from_secs(12))
+        .context("Timed out querying ScreenCaptureKit content")?? as Id;
+    let single_window = matches!(source, Source::Window { .. });
+    let captured = capture_with_filter(manager, filter, size, source_rect, single_window, format);
+    match (captured, source) {
+        (Ok(img), Source::Display(_)) => Ok((img, Some(filter))),
+        (Ok(img), Source::Window { .. }) => {
+            unsafe {
+                let _: () = msg_send![filter, release];
+            }
+            Ok((img, None))
+        }
+        (Err(err), _) => {
+            unsafe {
+                let _: () = msg_send![filter, release];
+            }
+            Err(err)
+        }
+    }
 }
 
 fn capture_error(error: Id) -> anyhow::Error {
@@ -491,36 +707,43 @@ fn capture_error(error: Id) -> anyhow::Error {
     }
 }
 
+/// Hardware-accelerated ImageIO encoding (faster and lower memory than
+/// `NSBitmapImageRep` software encoding).
 fn encode_image(image: CGImageRef, format: ImageFormat) -> Result<EncodedImage> {
-    // SAFETY: a live CGImage is provided by the callback (or owned by the
-    // caller). Copy encoded bytes before the autorelease pool drains.
+    // SAFETY: `image` is a live CGImage; `NSMutableData` is toll-free bridged
+    // to `CFMutableDataRef` and copied out before the autorelease pool drains.
     unsafe {
-        let bitmap: Id = msg_send![class!(NSBitmapImageRep), alloc];
-        let bitmap: Id = msg_send![bitmap, initWithCGImage: image];
-        if bitmap.is_null() {
+        let width = CGImageGetWidth(image);
+        let height = CGImageGetHeight(image);
+        if width == 0 || height == 0 {
             bail!("Could not read the captured desktop image.");
         }
-        let width: usize = msg_send![bitmap, pixelsWide];
-        let height: usize = msg_send![bitmap, pixelsHigh];
-        let (file_type, properties): (usize, Id) = match format {
-            ImageFormat::Jpeg => {
-                let key: Id = msg_send![
-                    class!(NSString),
-                    stringWithUTF8String: c"NSImageCompressionFactor".as_ptr()
-                ];
-                let factor: Id = msg_send![class!(NSNumber), numberWithDouble: JPEG_QUALITY];
-                let dict: Id = msg_send![
-                    class!(NSDictionary),
-                    dictionaryWithObject: factor
-                    forKey: key
-                ];
-                (3usize, dict)
-            }
-            ImageFormat::Png => (4usize, msg_send![class!(NSDictionary), dictionary]),
-        };
-        let data: Id = msg_send![bitmap, representationUsingType:file_type properties:properties];
-        let _: () = msg_send![bitmap, release];
+        let data: Id = msg_send![class!(NSMutableData), data];
         if data.is_null() {
+            bail!("Could not allocate output buffer for desktop image.");
+        }
+        let uti = CFString::new(match format {
+            ImageFormat::Jpeg => "public.jpeg",
+            ImageFormat::Png => "public.png",
+        });
+        let dest_raw =
+            CGImageDestinationCreateWithData(data, uti.as_concrete_TypeRef(), 1, std::ptr::null());
+        if dest_raw.is_null() {
+            bail!("Could not create ImageIO destination.");
+        }
+        let dest = CFType::wrap_under_create_rule(dest_raw);
+        match format {
+            ImageFormat::Jpeg => {
+                let key = CFString::wrap_under_get_rule(kCGImageDestinationLossyCompressionQuality);
+                let val = CFNumber::from(JPEG_QUALITY);
+                let props = CFDictionary::from_CFType_pairs(&[(key, val)]);
+                CGImageDestinationAddImage(dest.as_CFTypeRef(), image, props.as_CFTypeRef());
+            }
+            ImageFormat::Png => {
+                CGImageDestinationAddImage(dest.as_CFTypeRef(), image, std::ptr::null());
+            }
+        }
+        if !CGImageDestinationFinalize(dest.as_CFTypeRef()) {
             bail!("Could not encode the desktop image.");
         }
         let length: usize = msg_send![data, length];
@@ -536,7 +759,13 @@ fn encode_image(image: CGImageRef, format: ImageFormat) -> Result<EncodedImage> 
     }
 }
 
-fn legacy_capture(source: Source, max_size: u32, format: ImageFormat) -> Result<EncodedImage> {
+fn legacy_capture(
+    source: Source,
+    target_bounds: CGRect,
+    source_rect: Option<CGRect>,
+    max_size: u32,
+    format: ImageFormat,
+) -> Result<EncodedImage> {
     // SAFETY: Quartz's display capture is used only when SCScreenshotManager
     // isn't available. CGDisplayCreateImage transfers ownership of a non-null image.
     let (png, width, height) = objc::rc::autoreleasepool(|| unsafe {
@@ -556,12 +785,30 @@ fn legacy_capture(source: Source, max_size: u32, format: ImageFormat) -> Result<
         CGImageRelease(image);
         encoded
     })?;
-    let (w, h) = output_size(width, height, max_size);
-    if (w, h) == (width, height) && format == ImageFormat::Png {
-        return Ok((png, width, height));
+    if source_rect.is_none() {
+        let (w, h) = output_size(width, height, max_size);
+        if (w, h) == (width, height) && format == ImageFormat::Png {
+            return Ok((png, width, height));
+        }
     }
-    let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)?;
-    let resized = if (w, h) == (width, height) {
+    let mut decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)?;
+    if let Some(local) = source_rect {
+        let sx = width as f64 / target_bounds.size.width.max(1.0);
+        let sy = height as f64 / target_bounds.size.height.max(1.0);
+        let cx = (local.origin.x * sx).round().max(0.0) as u32;
+        let cy = (local.origin.y * sy).round().max(0.0) as u32;
+        let cw = (local.size.width * sx).round().max(1.0) as u32;
+        let ch = (local.size.height * sy).round().max(1.0) as u32;
+        let cw = cw.min(decoded.width().saturating_sub(cx)).max(1);
+        let ch = ch.min(decoded.height().saturating_sub(cy)).max(1);
+        decoded = decoded.crop_imm(cx, cy, cw, ch);
+    }
+    let (w, h) = output_size(
+        decoded.width() as usize,
+        decoded.height() as usize,
+        max_size,
+    );
+    let resized = if (w, h) == (decoded.width() as usize, decoded.height() as usize) {
         decoded
     } else {
         decoded.resize_exact(w as u32, h as u32, image::imageops::FilterType::Triangle)
@@ -587,10 +834,12 @@ mod tests {
 
     #[test]
     fn retina_thumbnail_coordinates_follow_display_origin_and_scale() {
+        let bounds = CGRect::new(&CGPoint::new(-1440.0, -100.0), &CGSize::new(1440.0, 900.0));
         let frame = Frame {
             id: 2,
             target: FrameTarget::Display(3),
-            bounds: CGRect::new(&CGPoint::new(-1440.0, -100.0), &CGSize::new(1440.0, 900.0)),
+            target_bounds: bounds,
+            bounds,
             width: 1600,
             height: 1000,
         };
@@ -603,18 +852,51 @@ mod tests {
     }
 
     #[test]
+    fn region_crop_translates_desktop_points_and_rejects_disjoint_regions() {
+        let target = CGRect::new(&CGPoint::new(100.0, 50.0), &CGSize::new(800.0, 600.0));
+        let (desktop, local) = resolve_region(
+            target,
+            Some(CGRect::new(
+                &CGPoint::new(200.0, 150.0),
+                &CGSize::new(400.0, 300.0),
+            )),
+        )
+        .unwrap();
+        let local = local.unwrap();
+        assert_eq!((desktop.origin.x, desktop.origin.y), (200.0, 150.0));
+        assert_eq!((local.origin.x, local.origin.y), (100.0, 100.0));
+        assert_eq!((local.size.width, local.size.height), (400.0, 300.0));
+
+        assert!(
+            resolve_region(
+                target,
+                Some(CGRect::new(
+                    &CGPoint::new(2000.0, 2000.0),
+                    &CGSize::new(100.0, 100.0),
+                )),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
     fn source_and_destination_screenshots_share_a_turn() {
-        let frame = |id, x| Frame {
-            id,
-            target: FrameTarget::Display(id as u32),
-            bounds: CGRect::new(&CGPoint::new(x, 0.0), &CGSize::new(1000.0, 700.0)),
-            width: 2000,
-            height: 1400,
+        let frame = |id, x| {
+            let bounds = CGRect::new(&CGPoint::new(x, 0.0), &CGSize::new(1000.0, 700.0));
+            Frame {
+                id,
+                target: FrameTarget::Display(id as u32),
+                target_bounds: bounds,
+                bounds,
+                width: 2000,
+                height: 1400,
+            }
         };
         let frames = Frames {
             owner: Some(12),
             next: 9,
             entries: vec![frame(8, -1000.0), frame(9, 0.0)],
+            display_filters: Vec::new(),
         };
         let source = frames
             .find(12, 8)
@@ -633,13 +915,15 @@ mod tests {
     #[test]
     fn window_screenshots_map_into_window_bounds_and_evict_oldest() {
         let mut frames = Frames::default();
+        let bounds = CGRect::new(&CGPoint::new(100.0, 50.0), &CGSize::new(800.0, 600.0));
         for i in 1..=10u64 {
             frames.store(
                 5,
                 Frame {
                     id: i,
                     target: FrameTarget::Window(i as u32),
-                    bounds: CGRect::new(&CGPoint::new(100.0, 50.0), &CGSize::new(800.0, 600.0)),
+                    target_bounds: bounds,
+                    bounds,
                     width: 1200,
                     height: 900,
                 },

@@ -61,6 +61,31 @@ pub fn find(id: u32) -> Result<Window> {
         .context("The window is unavailable. Call computer_windows for current window IDs.")
 }
 
+/// Whether `pid` currently owns at least one normal window (on-screen or minimized).
+pub fn has_any_window(pid: i32) -> bool {
+    read(true)
+        .ok()
+        .is_some_and(|list| list.into_iter().any(|w| w.pid == pid))
+}
+
+/// Frontmost on-screen window owned by `pid`, if any.
+pub fn frontmost_for_pid(pid: i32) -> Option<Window> {
+    read(false).ok()?.into_iter().find(|w| w.pid == pid)
+}
+
+/// First on-screen window whose app name or title contains `needle` (case-insensitive).
+pub fn find_matching_app(needle: &str) -> Option<Window> {
+    let needle = needle.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    let self_pid = std::process::id() as i32;
+    read(false).ok()?.into_iter().find(|w| {
+        w.pid != self_pid
+            && (w.app.to_lowercase().contains(&needle) || w.title.to_lowercase().contains(&needle))
+    })
+}
+
 /// Frontmost on-screen window. When `skip_self` is true, skips BenCode's own
 /// windows so read-only inspection reaches the active target app right away.
 pub fn frontmost(skip_self: bool) -> Result<Window> {
@@ -178,8 +203,57 @@ fn decode_window(value: *const std::ffi::c_void) -> Option<Window> {
 }
 
 impl Window {
-    fn accessibility(&self, grant: &Grant) -> Result<(ax::Element, ax::Element)> {
+    pub(super) fn summary_json(&self) -> Value {
+        json!({
+            "windowId": self.id,
+            "pid": self.pid,
+            "app": self.app,
+            "title": self.title,
+            "bounds": [
+                self.bounds.origin.x.round() as i64,
+                self.bounds.origin.y.round() as i64,
+                self.bounds.size.width.round() as i64,
+                self.bounds.size.height.round() as i64,
+            ],
+        })
+    }
+
+    fn matches_ax_window(&self, window: &ax::Element) -> (bool, bool) {
+        let (bounds, title) = window.window_geometry_and_title();
+        let position_match = bounds.is_some_and(|b| close_bounds(self.bounds, b));
+        let title_match = !self.title.is_empty()
+            && title.is_some_and(|t| t.chars().take(250).eq(self.title.chars()));
+        (position_match, title_match)
+    }
+
+    pub(super) fn accessibility(
+        &self,
+        turn: u64,
+        cache: &mut ax::UiCache,
+        grant: &Grant,
+    ) -> Result<(ax::Element, ax::Element)> {
         let app = ax::Element::application(self.pid)?;
+
+        // Fast path 1: reuse the cached AX window for this turn if bounds still match.
+        if let Some(cached) = cache.cached_window(turn, self.id) {
+            let (pos_ok, title_ok) = self.matches_ax_window(&cached);
+            if pos_ok || title_ok {
+                return Ok((app, cached));
+            }
+            cache.drop_window(self.id);
+        }
+
+        // Fast path 2: check AXFocusedWindow / AXMainWindow before enumerating all AXWindows.
+        for attr in ["AXFocusedWindow", "AXMainWindow"] {
+            if let Some(win) = app.child(attr) {
+                let (pos_ok, title_ok) = self.matches_ax_window(&win);
+                if pos_ok && (self.title.is_empty() || title_ok) {
+                    cache.store_window(turn, self.id, win.clone());
+                    return Ok((app, win));
+                }
+            }
+        }
+
         let mut candidates = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(3);
         for window in app.windows().into_iter().take(100) {
@@ -187,13 +261,7 @@ impl Window {
             if Instant::now() >= deadline {
                 bail!("Timed out matching the native window.");
             }
-            let position_match = window
-                .bounds()
-                .is_some_and(|bounds| close_bounds(self.bounds, bounds));
-            let title_match = !self.title.is_empty()
-                && window
-                    .text("AXTitle")
-                    .is_some_and(|title| title.chars().take(250).eq(self.title.chars()));
+            let (position_match, title_match) = self.matches_ax_window(&window);
             candidates.push((position_match, title_match, window));
         }
         let matches: Vec<(bool, bool)> = candidates
@@ -205,7 +273,9 @@ impl Window {
         // Space or already closed), otherwise we could act on the wrong one.
         let index = resolve_window(&matches, || sole_window_for_pid(self.pid, self.id))
             .context("Could not uniquely match this window to an Accessibility window. Refresh computer_windows or use display coordinates.")?;
-        Ok((app, candidates.swap_remove(index).2))
+        let resolved = candidates.swap_remove(index).2;
+        cache.store_window(turn, self.id, resolved.clone());
+        Ok((app, resolved))
     }
 }
 
@@ -290,9 +360,9 @@ impl WindowAction {
         Ok(action)
     }
 
-    pub fn perform(self, grant: &Grant) -> Result<ToolReply> {
+    pub fn perform(self, turn: u64, cache: &mut ax::UiCache, grant: &Grant) -> Result<ToolReply> {
         let target = find(self.window_id)?;
-        let (app, window) = target.accessibility(grant)?;
+        let (app, window) = target.accessibility(turn, cache, grant)?;
         grant.check()?;
         match self.action {
             WindowCommand::Focus => {
@@ -318,10 +388,13 @@ impl WindowAction {
             WindowCommand::Move { x, y } => window.set_position(x, y)?,
             WindowCommand::Resize { width, height } => window.set_size(width, height)?,
             WindowCommand::Fullscreen { enabled } => window.set_bool("AXFullScreen", enabled)?,
-            WindowCommand::Close => window
-                .child("AXCloseButton")
-                .context("The window has no accessible close button.")?
-                .action("AXPress")?,
+            WindowCommand::Close => {
+                window
+                    .child("AXCloseButton")
+                    .context("The window has no accessible close button.")?
+                    .action("AXPress")?;
+                cache.drop_window(self.window_id);
+            }
         }
         Ok(ToolReply::text("Window action completed."))
     }
@@ -349,7 +422,8 @@ enum UiCommand {
         limit: Option<usize>,
     },
     Control {
-        element: String,
+        element: Option<String>,
+        query: Option<String>,
         verb: ax::Control,
         text: Option<String>,
     },
@@ -370,15 +444,24 @@ impl UiAction {
         let action: Self = serde_json::from_value(args)?;
         if let UiCommand::Control {
             ref element,
+            ref query,
             ref text,
             ..
         } = action.action
-            && (element.len() > 150
+        {
+            let has_el = element.as_ref().is_some_and(|e| !e.trim().is_empty());
+            let has_q = query.as_ref().is_some_and(|q| !q.trim().is_empty());
+            if !has_el && !has_q {
+                bail!("Control requires element ref or query.");
+            }
+            if element.as_ref().is_some_and(|e| e.len() > 150)
+                || query.as_ref().is_some_and(|q| q.chars().count() > 200)
                 || text
                     .as_ref()
-                    .is_some_and(|text| text.chars().count() > 4000))
-        {
-            bail!("Use a current element ref and at most 4000 text characters.");
+                    .is_some_and(|text| text.chars().count() > 4000)
+            {
+                bail!("Use a current element ref/query and at most 4000 text characters.");
+            }
         }
         if let UiCommand::Outline {
             ref query, limit, ..
@@ -396,13 +479,13 @@ impl UiAction {
         Ok(action)
     }
 
-    pub fn perform(self, grant: &Grant) -> Result<ToolReply> {
+    pub fn perform(self, turn: u64, cache: &mut ax::UiCache, grant: &Grant) -> Result<ToolReply> {
         let is_outline = matches!(self.action, UiCommand::Outline { .. });
         let target = match self.window_id {
             Some(id) => find(id)?,
             None => frontmost(is_outline)?,
         };
-        let (_, window) = target.accessibility(grant)?;
+        let (app, window) = target.accessibility(turn, cache, grant)?;
         match self.action {
             UiCommand::Outline {
                 query,
@@ -414,25 +497,23 @@ impl UiAction {
                     interactive_only,
                     limit,
                 };
-                let mut result = window.outline(&options, grant)?;
-                if let Some(obj) = result.as_object_mut() {
-                    obj.insert("windowId".into(), json!(target.id));
-                    obj.insert("app".into(), json!(target.app));
-                    obj.insert("title".into(), json!(target.title));
-                    obj.insert(
-                        "bounds".into(),
-                        json!([
-                            target.bounds.origin.x.round() as i64,
-                            target.bounds.origin.y.round() as i64,
-                            target.bounds.size.width.round() as i64,
-                            target.bounds.size.height.round() as i64,
-                        ]),
-                    );
-                }
-                Ok(ToolReply::text(result.to_string()))
+                let result = window.outline(&app, turn, target.id, &options, cache, grant)?;
+                let bounds = [
+                    target.bounds.origin.x.round() as i64,
+                    target.bounds.origin.y.round() as i64,
+                    target.bounds.size.width.round() as i64,
+                    target.bounds.size.height.round() as i64,
+                ];
+                Ok(ToolReply::text(result.format(
+                    target.id,
+                    &target.app,
+                    &target.title,
+                    bounds,
+                )))
             }
             UiCommand::Control {
                 element,
+                query,
                 verb,
                 text,
             } => {
@@ -443,16 +524,139 @@ impl UiAction {
                         "The window is not on screen. Focus it with computer_window before clicking."
                     );
                 }
-                window.control(
-                    &element,
-                    verb,
-                    text.as_deref(),
-                    target.id,
-                    target.bounds,
-                    grant,
-                )?;
-                Ok(ToolReply::text("Accessibility action completed."))
+                if let Some(el) = element.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
+                    window.control(
+                        el,
+                        verb,
+                        text.as_deref(),
+                        turn,
+                        target.id,
+                        target.bounds,
+                        cache,
+                        grant,
+                    )?;
+                    Ok(ToolReply::text("Accessibility action completed."))
+                } else {
+                    let q = query.as_deref().unwrap_or_default().trim();
+                    let matched = window.control_by_query(
+                        &app,
+                        q,
+                        verb,
+                        text.as_deref(),
+                        turn,
+                        target.id,
+                        target.bounds,
+                        cache,
+                        grant,
+                    )?;
+                    Ok(ToolReply::text(format!(
+                        "Accessibility action completed on {matched}."
+                    )))
+                }
             }
+        }
+    }
+}
+
+/// Polls until a UI element (`query`) or matching app/window appears (used by
+/// `computer_batch` `wait_ui` to avoid blind fixed sleeps).
+pub struct WaitUi {
+    pub window_id: Option<u32>,
+    pub app: Option<String>,
+    pub query: Option<String>,
+    pub interactive_only: bool,
+    pub timeout: Duration,
+}
+
+impl WaitUi {
+    pub fn parse(args: Value) -> Result<Self> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            window_id: Option<u32>,
+            app: Option<String>,
+            query: Option<String>,
+            #[serde(default)]
+            interactive_only: bool,
+            timeout_ms: Option<u64>,
+        }
+        let raw: Raw = serde_json::from_value(args)?;
+        let app = raw
+            .app
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let query = raw
+            .query
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if app.is_none() && query.is_none() {
+            bail!("wait_ui requires query or app.");
+        }
+        if query.as_ref().is_some_and(|q| q.chars().count() > 200) {
+            bail!("wait_ui query must be at most 200 characters.");
+        }
+        let timeout_ms = raw.timeout_ms.unwrap_or(5_000).clamp(100, 15_000);
+        Ok(Self {
+            window_id: raw.window_id,
+            app,
+            query,
+            interactive_only: raw.interactive_only,
+            timeout: Duration::from_millis(timeout_ms),
+        })
+    }
+
+    pub fn perform(self, turn: u64, cache: &mut ax::UiCache, grant: &Grant) -> Result<ToolReply> {
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            grant.check()?;
+            let target = if let Some(id) = self.window_id {
+                find(id).ok()
+            } else if let Some(app_name) = self.app.as_deref() {
+                find_matching_app(app_name)
+            } else {
+                frontmost(true).ok()
+            };
+            if let Some(target) = target {
+                if let Some(query) = self.query.as_deref() {
+                    if let Ok((app, window)) = target.accessibility(turn, cache, grant) {
+                        let opts = ax::OutlineOptions {
+                            query: Some(query.to_string()),
+                            interactive_only: self.interactive_only,
+                            limit: Some(10),
+                        };
+                        if let Ok(result) =
+                            window.outline(&app, turn, target.id, &opts, cache, grant)
+                            && !result.entries.is_empty()
+                        {
+                            let bounds = [
+                                target.bounds.origin.x.round() as i64,
+                                target.bounds.origin.y.round() as i64,
+                                target.bounds.size.width.round() as i64,
+                                target.bounds.size.height.round() as i64,
+                            ];
+                            return Ok(ToolReply::text(result.format(
+                                target.id,
+                                &target.app,
+                                &target.title,
+                                bounds,
+                            )));
+                        }
+                    }
+                } else {
+                    return Ok(ToolReply::text(target.summary_json().to_string()));
+                }
+            }
+            if Instant::now() >= deadline {
+                bail!(
+                    "Timed out after {}ms waiting for UI ({}).",
+                    self.timeout.as_millis(),
+                    self.query
+                        .as_deref()
+                        .or(self.app.as_deref())
+                        .unwrap_or("window")
+                );
+            }
+            std::thread::sleep(Duration::from_millis(75));
         }
     }
 }

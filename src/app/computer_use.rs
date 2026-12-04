@@ -243,8 +243,15 @@ impl BenCodeApp {
         if replay.is_empty() {
             return;
         }
-        // Let the permission dialog leave the window before the agent takes
-        // its first screenshot.
+        // Only pause for the approval dialog to finish closing when the queued
+        // batch actually captures the screen; non-visual calls run at once.
+        let needs_settle = replay.iter().any(|(action, _)| action.captures_screen());
+        if !needs_settle {
+            for (action, call) in replay {
+                self.run_computer_action(turn, grant.clone(), action, call, cx);
+            }
+            return;
+        }
         cx.spawn(async move |entity, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(120))
