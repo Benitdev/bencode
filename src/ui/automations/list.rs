@@ -407,6 +407,9 @@ impl BenCodeApp {
             CardStatus::PausedUntil(_) | CardStatus::Skipping { .. } => {
                 (Some(IconName::Pause), Status::Attention.color(fg))
             }
+            CardStatus::Scheduled(None) if !crate::schedule::event_triggers(auto).is_empty() => {
+                (Some(IconName::Zap), muted)
+            }
             CardStatus::Scheduled(_) => (Some(IconName::Clock), muted),
         };
         let status = div()

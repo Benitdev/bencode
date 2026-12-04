@@ -407,10 +407,16 @@ impl BenCodeApp {
         let fg = cx.theme().colors.fg;
         let (tz, now) = (TimeZone::system(), now_ms());
         let amber = Status::Attention.color(fg);
+        let has_events = !schedule::event_triggers(draft).is_empty();
+        let has_times = !schedule::time_triggers(draft).is_empty();
         let line = div().flex().items_center().gap_2().min_w_0().child(
-            Icon::new(IconName::Clock)
-                .size(IconSize::Xs)
-                .color(fg.ink(Ink::Muted)),
+            Icon::new(if has_events && !has_times {
+                IconName::Zap
+            } else {
+                IconName::Clock
+            })
+            .size(IconSize::Xs)
+            .color(fg.ink(Ink::Muted)),
         );
         let text = |text: String| div().min_w_0().truncate().child(text);
         let next = |at: Option<i64>| {
@@ -430,8 +436,39 @@ impl BenCodeApp {
         if !draft.enabled {
             return line.child(text("No runs while paused".to_string()));
         }
-        if schedule::time_triggers(draft).is_empty() {
-            return line.child(text("No schedule".to_string()));
+        if !has_times {
+            if !has_events {
+                return line.child(text("No schedule".to_string()));
+            }
+            if let Some(until) = self.automations_paused_until() {
+                return line
+                    .child(text("Watching for events".to_string()))
+                    .child(separator(fg))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_color(amber)
+                            .child(Icon::new(IconName::Pause).size(IconSize::Xs).color(amber))
+                            .child(format!("All paused until {}", when_text(until, now, &tz))),
+                    );
+            }
+            let event_error = (!draft.id.is_empty())
+                .then(|| self.automations.trigger_poller.any_error_for(&draft.id))
+                .flatten();
+            return line
+                .child(text(schedule::schedule_label(draft)))
+                .when_some(event_error, |el, err| {
+                    el.child(separator(fg)).child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(amber)
+                            .child(err.to_string()),
+                    )
+                });
         }
         let skipped = self
             .edited_automation()

@@ -13,14 +13,24 @@ use gpui::Context;
 use jiff::tz::TimeZone;
 
 use super::agent::TurnInput;
+use super::automation_triggers::{event_prompt, linked_work_item};
 use super::automations::{WorkingCopy, draft_is_valid, grace_minutes};
 use super::session_folders::{FolderTarget, place_session};
 use super::{AutomationLink, BenCodeApp, PermissionMode, now_ms, unique_id};
-use crate::db::{AppDb, AutomationRow, AutomationRunRow, RunStatus, RunTrigger};
+use crate::bots::triggers::TriggerEvent;
+use crate::db::{AppDb, AutomationRow, AutomationRunRow, LinkedWorkItem, RunStatus, RunTrigger};
 use crate::git::worktrees::{Worktree, create_worktree};
 use crate::harness::catalog;
-use crate::schedule;
+use crate::schedule::{self, EventTrigger};
 use crate::ui::composer::new_worktree::temporary_branch_name;
+
+/// Per-event overrides when launching an event-triggered automation run.
+#[derive(Clone)]
+struct EventRun {
+    prompt: String,
+    title: String,
+    link: Option<LinkedWorkItem>,
+}
 
 /// MonoCode polls due automations this often.
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -86,6 +96,7 @@ impl BenCodeApp {
         // On the database thread, behind the recovery it should show.
         self.load_recent_automation_runs(cx);
         self.run_due_automations(cx);
+        self.start_automation_trigger_poller(cx);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(POLL_INTERVAL).await;
@@ -123,7 +134,7 @@ impl BenCodeApp {
                 }
                 for (auto, run) in &claimed {
                     if run.status == RunStatus::Pending {
-                        app.launch_automation_run(auto, &run.id, cx);
+                        app.launch_automation_run(auto, &run.id, None, cx);
                     }
                 }
                 app.refresh_automations(cx);
@@ -171,13 +182,14 @@ impl BenCodeApp {
             session_id: None,
             error: None,
             dismissed_at: None,
+            event_summary: None,
         };
         self.db_then(
             cx,
             move |db| db.create_automation_run(&run).map(|()| run.id),
             move |app, created, cx| match created {
                 Ok(run_id) => {
-                    app.launch_automation_run(&auto, &run_id, cx);
+                    app.launch_automation_run(&auto, &run_id, None, cx);
                     // Queued behind the run's own writes, so it shows them.
                     app.refresh_automations(cx);
                 }
@@ -190,18 +202,63 @@ impl BenCodeApp {
         );
     }
 
+    /// Starts an automation run triggered by an external event (Backlog, Jira, GitHub).
+    pub(crate) fn start_event_automation_run(
+        &mut self,
+        auto: AutomationRow,
+        trigger: EventTrigger,
+        event: TriggerEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let now = now_ms();
+        let run = AutomationRunRow {
+            id: unique_id("run"),
+            automation_id: auto.id.clone(),
+            trigger: RunTrigger::Event,
+            scheduled_for: event.at.unwrap_or(now),
+            created_at: now,
+            started_at: None,
+            completed_at: None,
+            status: RunStatus::Pending,
+            session_id: None,
+            error: None,
+            dismissed_at: None,
+            event_summary: Some(event.title.clone()),
+        };
+        let event_run = EventRun {
+            prompt: event_prompt(&auto.prompt, &trigger, &event),
+            title: format!("{} — {}", auto.name, event.title),
+            link: linked_work_item(&event),
+        };
+        self.db_then(
+            cx,
+            move |db| db.create_automation_run(&run).map(|()| run.id),
+            move |app, created, cx| match created {
+                Ok(run_id) => {
+                    app.launch_automation_run(&auto, &run_id, Some(event_run), cx);
+                    app.refresh_automations(cx);
+                }
+                Err(err) => {
+                    log::error!("create_automation_run (event) failed: {err:#}");
+                }
+            },
+        );
+    }
+
     /// Starts the pending run `run_id` of `auto` in a background thread.
     fn launch_automation_run(
         &mut self,
         auto: &AutomationRow,
         run_id: &str,
+        event: Option<EventRun>,
         cx: &mut Context<Self>,
     ) {
         if WorkingCopy::of(auto) == WorkingCopy::Current {
+            let title = event.as_ref().map(|e| e.title.as_str());
             let session_id = self
                 .reusable_automation_thread(auto)
-                .unwrap_or_else(|| self.new_automation_thread(auto, None, cx));
-            self.begin_automation_run(auto, &session_id, run_id, cx);
+                .unwrap_or_else(|| self.new_automation_thread(auto, None, title, cx));
+            self.begin_automation_run(auto, &session_id, run_id, event, cx);
             return;
         }
         // The worktree comes first: a run that cannot have one leaves no
@@ -215,8 +272,9 @@ impl BenCodeApp {
             let created = create.await;
             let landed = this.update(cx, |app, cx| match created {
                 Ok(tree) => {
-                    let session_id = app.new_automation_thread(&auto, Some(tree), cx);
-                    app.begin_automation_run(&auto, &session_id, &run_id, cx);
+                    let title = event.as_ref().map(|e| e.title.as_str());
+                    let session_id = app.new_automation_thread(&auto, Some(tree), title, cx);
+                    app.begin_automation_run(&auto, &session_id, &run_id, event, cx);
                 }
                 Err(err) => {
                     log::warn!("automation {}: no worktree: {err:#}", auto.id);
@@ -254,11 +312,12 @@ impl BenCodeApp {
         &mut self,
         auto: &AutomationRow,
         tree: Option<Worktree>,
+        title: Option<&str>,
         cx: &mut Context<Self>,
     ) -> String {
         let session_id = self.create_session_row(&auto.cwd, cx);
         if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
-            session.title = auto.name.clone();
+            session.title = title.unwrap_or(&auto.name).to_string();
             // The worktree a run uses is the automation's, not the one in view.
             session.worktree_cwd = None;
             if let Some(tree) = tree {
@@ -301,10 +360,24 @@ impl BenCodeApp {
         auto: &AutomationRow,
         session_id: &str,
         run_id: &str,
+        event: Option<EventRun>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(link) = event.as_ref().and_then(|e| e.link.clone()) {
+            let unlinked = self
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .is_some_and(|s| s.linked_work_item.is_none());
+            if unlinked {
+                self.set_session_link(session_id, Some(link), cx);
+            }
+        }
+        let text = event
+            .map(|e| e.prompt)
+            .unwrap_or_else(|| auto.prompt.clone());
         let input = TurnInput {
-            text: auto.prompt.clone(),
+            text,
             unattended: true,
             ..Default::default()
         };

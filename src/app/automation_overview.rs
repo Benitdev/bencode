@@ -569,6 +569,7 @@ mod tests {
             session_id: Some(format!("s-{id}")),
             error: None,
             dismissed_at: None,
+            event_summary: None,
         }
     }
 

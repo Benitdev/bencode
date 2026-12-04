@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 pub mod backlog;
 pub mod github;
+pub mod jira;
 
 /// How often a trigger is polled unless it says otherwise.
 pub const DEFAULT_EVERY_MINUTES: u32 = 5;
@@ -43,6 +44,7 @@ pub const MEMORY_FILE: &str = "habit-triggers.json";
 pub enum Source {
     GitHub,
     Backlog,
+    Jira,
 }
 
 impl Source {
@@ -50,6 +52,7 @@ impl Source {
         match self {
             Self::GitHub => "GitHub",
             Self::Backlog => "Backlog",
+            Self::Jira => "Jira",
         }
     }
 }
@@ -63,19 +66,25 @@ pub enum TriggerKind {
     ChecksFailed,
     /// A comment or new issue mentioning `@<bot>`, or the label `bot:<bot>`.
     GitHubMention,
+    /// An open issue assigned to the owner on GitHub.
+    GitHubAssigned,
     /// An issue assigned to the owner on Backlog.
     BacklogAssigned,
     /// A comment or new issue mentioning `@<bot>` on Backlog.
     BacklogMention,
+    /// An open issue assigned to the owner on Jira.
+    JiraAssigned,
 }
 
 impl TriggerKind {
-    pub const ALL: [TriggerKind; 5] = [
+    pub const ALL: [TriggerKind; 7] = [
         Self::PrOpened,
         Self::ChecksFailed,
         Self::GitHubMention,
+        Self::GitHubAssigned,
         Self::BacklogAssigned,
         Self::BacklogMention,
+        Self::JiraAssigned,
     ];
 
     pub fn id(self) -> &'static str {
@@ -83,8 +92,10 @@ impl TriggerKind {
             Self::PrOpened => "github.prOpened",
             Self::ChecksFailed => "github.checksFailed",
             Self::GitHubMention => "github.mention",
+            Self::GitHubAssigned => "github.assigned",
             Self::BacklogAssigned => "backlog.assigned",
             Self::BacklogMention => "backlog.mention",
+            Self::JiraAssigned => "jira.assigned",
         }
     }
 
@@ -94,8 +105,11 @@ impl TriggerKind {
 
     pub fn source(self) -> Source {
         match self {
-            Self::PrOpened | Self::ChecksFailed | Self::GitHubMention => Source::GitHub,
+            Self::PrOpened | Self::ChecksFailed | Self::GitHubMention | Self::GitHubAssigned => {
+                Source::GitHub
+            }
             Self::BacklogAssigned | Self::BacklogMention => Source::Backlog,
+            Self::JiraAssigned => Source::Jira,
         }
     }
 
@@ -105,8 +119,10 @@ impl TriggerKind {
             Self::PrOpened => "A PR opens",
             Self::ChecksFailed => "My PR's checks fail",
             Self::GitHubMention => "Asked on GitHub",
+            Self::GitHubAssigned => "Assigned on GitHub",
             Self::BacklogAssigned => "Assigned on Backlog",
             Self::BacklogMention => "Asked on Backlog",
+            Self::JiraAssigned => "Assigned on Jira",
         }
     }
 
@@ -114,7 +130,7 @@ impl TriggerKind {
     pub fn target_field(self) -> &'static str {
         match self.source() {
             Source::GitHub => "repo",
-            Source::Backlog => "project",
+            Source::Backlog | Source::Jira => "project",
         }
     }
 
@@ -170,10 +186,16 @@ impl HabitTrigger {
             TriggerKind::PrOpened => format!("When a PR opens{}", place(" in ")),
             TriggerKind::ChecksFailed => format!("When checks fail on my PRs{}", place(" in ")),
             TriggerKind::GitHubMention => format!("When asked on GitHub{}", place(" in ")),
+            TriggerKind::GitHubAssigned => {
+                format!("When assigned an issue on GitHub{}", place(" in "))
+            }
             TriggerKind::BacklogAssigned => {
                 format!("When assigned an issue on Backlog{}", place(" in "))
             }
             TriggerKind::BacklogMention => format!("When asked on Backlog{}", place(" in ")),
+            TriggerKind::JiraAssigned => {
+                format!("When assigned an issue on Jira{}", place(" in "))
+            }
         }
     }
 
@@ -363,8 +385,11 @@ pub fn habit_trigger(value: &Value) -> Result<Option<HabitTrigger>, String> {
         Source::GitHub if !target.is_empty() && !valid_repo(&target) => {
             return Err("trigger.repo must be owner/name".into());
         }
-        Source::Backlog if !target.is_empty() && !valid_project_key(&target) => {
-            return Err("trigger.project must be a Backlog project key, like SHOP".into());
+        Source::Backlog | Source::Jira if !target.is_empty() && !valid_project_key(&target) => {
+            return Err(format!(
+                "trigger.project must be a {} project key, like SHOP",
+                kind.source().label()
+            ));
         }
         _ => {}
     }
@@ -548,8 +573,21 @@ pub struct Sifted {
 pub fn sift(
     watch: Option<&Watch>,
     fingerprint: &str,
+    events: Vec<TriggerEvent>,
+    allow: &[String],
+    now: i64,
+) -> Sifted {
+    sift_with_anyone(watch, fingerprint, events, allow, false, now)
+}
+
+/// Like [`sift`], with `accept_anyone` for triggers (such as assigned-to-me
+/// automations) that act regardless of who assigned or opened the item.
+pub fn sift_with_anyone(
+    watch: Option<&Watch>,
+    fingerprint: &str,
     mut events: Vec<TriggerEvent>,
     allow: &[String],
+    accept_anyone: bool,
     now: i64,
 ) -> Sifted {
     let Some(previous) = watch.filter(|watch| watch.fingerprint == fingerprint) else {
@@ -581,7 +619,7 @@ pub fn sift(
         }
         if event.at.is_some_and(|at| at < previous.armed_at) {
             sifted.watch.remember(&event.key);
-        } else if !allowed(&event, allow) {
+        } else if !accept_anyone && !allowed(&event, allow) {
             sifted.watch.remember(&event.key);
             sifted.refused.push(event);
         } else if sifted.run.len() < EVENTS_PER_POLL {

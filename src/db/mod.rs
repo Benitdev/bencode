@@ -194,6 +194,9 @@ pub struct AutomationRunRow {
     /// When the user dismissed this run from Needs you (BenCode's own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dismissed_at: Option<i64>,
+    /// Short description of the event that started an event-triggered run (BenCode's own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1867,6 +1870,7 @@ mod tests {
             session_id: None,
             error: None,
             dismissed_at: None,
+            event_summary: None,
         };
         db.create_automation_run(&run).unwrap();
         db.conn
@@ -1902,6 +1906,7 @@ mod tests {
             session_id: None,
             error: None,
             dismissed_at: None,
+            event_summary: None,
         };
         for id in ["a", "b"] {
             db.conn

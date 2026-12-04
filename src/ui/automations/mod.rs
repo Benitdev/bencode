@@ -28,7 +28,14 @@ const LIST_WIDTH: f32 = 280.0;
 const PAGE_WIDTH: f32 = 1024.0;
 
 impl BenCodeApp {
-    pub(crate) fn render_automations_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_automations_body(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.automations.page == AutomationPage::Editor && self.automations.draft.is_some() {
+            self.sync_automation_trigger_inputs(window, cx);
+        }
         let main = match self.automations.page {
             AutomationPage::Overview => self.render_automation_overview(cx),
             AutomationPage::Editor if self.automations.draft.is_some() => {

@@ -1,9 +1,9 @@
-//! MonoCode `AutomationEditor`'s Settings page: triggers, instructions
-//! with model and access, session, advanced. Event triggers are shown but
-//! cannot be added: BenCode runs time triggers only.
+//! MonoCode `AutomationEditor`'s Settings page: triggers (time schedules
+//! and Backlog / Jira / GitHub event triggers), instructions with model
+//! and access, session, advanced.
 
 use bencode_ui::buttons::{ButtonVariant, IconButton, Toggles};
-use bencode_ui::forms::{Choice, Select, TimePicker};
+use bencode_ui::forms::{Choice, Input, Select, TimePicker};
 use bencode_ui::menus::{DropdownMenu, Menu, MenuItem};
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
@@ -17,14 +17,17 @@ use super::format::{gmt_offset_at, next_run_preview};
 use crate::app::automation_pauses::active_skip;
 use crate::app::automations::{MAX_TRIGGERS, WorkingCopy, access_mode, grace_minutes};
 use crate::app::{BenCodeApp, now_ms};
+use crate::bots::triggers::Source;
 use crate::db::{AutomationRow, DEFAULT_GRACE_MINUTES};
-use crate::schedule::{self, ScheduleKind, TimeTrigger, Trigger};
+use crate::schedule::{
+    self, EventTrigger, EventTriggerKind, POLL_INTERVAL_MINUTES, ScheduleKind, TimeTrigger, Trigger,
+};
 use crate::ui::app_callback::{app_callback, app_callback_with, on_value};
 use crate::ui::region::Region;
 use crate::ui::scale::px;
 use crate::ui::settings_parts::{SettingsRow, panel, rule, section_title};
 use crate::ui::sidebar_popovers::pretty_path;
-use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, Status, Text, Tone as _};
 
 /// The width a row's control gets in an automation's settings panel.
 const SELECT_WIDTH: f32 = 168.0;
@@ -40,6 +43,8 @@ const GRACE_OPTIONS: [(i64, &str); 5] = [
 /// The Session folder select's value for no folder (a `Select` value
 /// cannot be empty).
 const NO_FOLDER: &str = "none";
+/// Sentinel for "Any project" in Backlog / Jira trigger `Select`s.
+const ANY_PROJECT: &str = "__any__";
 
 /// MonoCode `TimeTriggerSentence`'s opening words. A kind this version
 /// does not know reads as a weekly one, as its label does.
@@ -61,6 +66,7 @@ fn event_trigger_label(trigger: &Trigger) -> String {
     let text = |key: &str| trigger.get(key).and_then(Value::as_str).unwrap_or("");
     let source = match text("kind") {
         "github" => "GitHub",
+        "backlog" => "Backlog",
         "linear" => "Linear",
         "jira" => "Jira",
         "gitlab" => "GitLab",
@@ -70,6 +76,16 @@ fn event_trigger_label(trigger: &Trigger) -> String {
     match text("event") {
         "" => source.to_string(),
         event => format!("{source} · {}", event.replace('_', " ")),
+    }
+}
+
+fn poll_interval_label(minutes: u32) -> String {
+    if minutes == 60 {
+        "1h".to_string()
+    } else if minutes % 60 == 0 {
+        format!("{}h", minutes / 60)
+    } else {
+        format!("{minutes}m")
     }
 }
 
@@ -103,7 +119,7 @@ impl BenCodeApp {
         let rows: Vec<AnyElement> = triggers
             .iter()
             .enumerate()
-            .map(|(ix, trigger)| self.render_automation_trigger(ix, trigger, cx))
+            .map(|(ix, trigger)| self.render_automation_trigger(ix, trigger, &draft.id, cx))
             .collect();
         let add = ScheduleKind::ALL
             .into_iter()
@@ -112,6 +128,20 @@ impl BenCodeApp {
                 menu.item(
                     MenuItem::new(kind.label())
                         .icon(IconName::Clock)
+                        .disabled(full)
+                        .on_click(pick),
+                )
+            })
+            .separator();
+        let add = EventTriggerKind::ALL
+            .into_iter()
+            .fold(add, |menu, kind| {
+                let pick = app_callback(cx, move |this, cx| {
+                    this.add_automation_event_trigger(kind, cx)
+                });
+                menu.item(
+                    MenuItem::new(kind.menu_label())
+                        .icon(IconName::Zap)
                         .disabled(full)
                         .on_click(pick),
                 )
@@ -144,7 +174,7 @@ impl BenCodeApp {
                                             .truncate()
                                             .text_size(Text::Base.px())
                                             .text_color(muted)
-                                            .child("No schedule yet: it runs only when started by hand."),
+                                            .child("No trigger yet: it runs only when started by hand."),
                                     )
                             })
                             .child(
@@ -161,6 +191,7 @@ impl BenCodeApp {
         &self,
         ix: usize,
         trigger: &Trigger,
+        draft_id: &str,
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = &cx.theme().colors;
@@ -175,19 +206,30 @@ impl BenCodeApp {
             .min_w_0()
             .text_size(Text::Md.px())
             .text_color(fg.ink(Ink::Body));
-        let (icon, sentence) = match schedule::time_trigger(trigger) {
-            Some(time) => (
+        let (icon, body) = if let Some(time) = schedule::time_trigger(trigger) {
+            (
                 IconName::Clock,
-                self.render_time_sentence(sentence, ix, &time, cx),
-            ),
-            None => (
+                self.render_time_sentence(sentence, ix, &time, cx)
+                    .into_any_element(),
+            )
+        } else if let Some(event) = schedule::event_trigger(trigger) {
+            (
                 IconName::Zap,
-                sentence.child(event_trigger_label(trigger)).child(
-                    div()
-                        .text_color(fg.ink(Ink::Faint))
-                        .child("Event triggers do not run in BenCode"),
-                ),
-            ),
+                self.render_event_sentence(sentence, ix, &event, draft_id, cx)
+                    .into_any_element(),
+            )
+        } else {
+            (
+                IconName::Zap,
+                sentence
+                    .child(event_trigger_label(trigger))
+                    .child(
+                        div()
+                            .text_color(fg.ink(Ink::Faint))
+                            .child("Event triggers for this source do not run in BenCode"),
+                    )
+                    .into_any_element(),
+            )
         };
         div()
             .group("automation-trigger")
@@ -197,7 +239,7 @@ impl BenCodeApp {
             .min_h(px(40.0))
             .py_1()
             .child(Icon::new(icon).size(IconSize::Sm).color(muted))
-            .child(sentence)
+            .child(body)
             .child(
                 div()
                     .id(("automation-trigger-remove", ix))
@@ -215,6 +257,217 @@ impl BenCodeApp {
                     ),
             )
             .into_any_element()
+    }
+
+    /// Event trigger sentence: source/event, target project or repo, optional
+    /// label filter, poll interval, and connection/validation note if any.
+    fn render_event_sentence(
+        &self,
+        sentence: Div,
+        ix: usize,
+        event: &EventTrigger,
+        draft_id: &str,
+        cx: &Context<Self>,
+    ) -> Div {
+        let colors = &cx.theme().colors;
+        let (fg, danger) = (colors.fg, colors.danger);
+        let amber = Status::Attention.color(fg);
+        let tid = if event.id.is_empty() {
+            format!("ev-{ix}")
+        } else {
+            event.id.clone()
+        };
+        let validation = event.validation_error();
+        let target_control: AnyElement = match event.kind.source() {
+            Source::Backlog => {
+                if let Some(Ok(projects)) = &self.backlog.projects
+                    && !projects.is_empty()
+                {
+                    let mut choices = vec![Choice::new(ANY_PROJECT, "Any project")];
+                    for project in projects {
+                        choices.push(Choice::new(
+                            project.key.clone(),
+                            format!("{} — {}", project.key, project.name),
+                        ));
+                    }
+                    if !event.target.is_empty()
+                        && !projects
+                            .iter()
+                            .any(|p| p.key.eq_ignore_ascii_case(&event.target))
+                    {
+                        choices.push(Choice::new(event.target.clone(), event.target.clone()));
+                    }
+                    let selected = if event.target.is_empty() {
+                        ANY_PROJECT.to_string()
+                    } else {
+                        event.target.clone()
+                    };
+                    div()
+                        .flex_none()
+                        .w(px(164.0))
+                        .child(
+                            Select::new(("automation-event-project", ix), choices)
+                                .label("Backlog project")
+                                .size(ControlSize::Sm)
+                                .selected(selected)
+                                .on_change(on_value(cx, move |this, value, cx| {
+                                    let project = if value == ANY_PROJECT { "" } else { value };
+                                    this.set_automation_trigger(
+                                        ix,
+                                        "project",
+                                        Value::from(project),
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    self.render_event_text_input(&tid, "project", 156.0, validation.is_some())
+                }
+            }
+            Source::Jira => {
+                if let Some(Ok(projects)) = &self.jira.projects
+                    && !projects.is_empty()
+                {
+                    let mut choices = vec![Choice::new(ANY_PROJECT, "Any project")];
+                    for project in projects {
+                        choices.push(Choice::new(
+                            project.key.clone(),
+                            format!("{} — {}", project.key, project.name),
+                        ));
+                    }
+                    if !event.target.is_empty()
+                        && !projects
+                            .iter()
+                            .any(|p| p.key.eq_ignore_ascii_case(&event.target))
+                    {
+                        choices.push(Choice::new(event.target.clone(), event.target.clone()));
+                    }
+                    let selected = if event.target.is_empty() {
+                        ANY_PROJECT.to_string()
+                    } else {
+                        event.target.clone()
+                    };
+                    div()
+                        .flex_none()
+                        .w(px(164.0))
+                        .child(
+                            Select::new(("automation-event-project", ix), choices)
+                                .label("Jira project")
+                                .size(ControlSize::Sm)
+                                .selected(selected)
+                                .on_change(on_value(cx, move |this, value, cx| {
+                                    let project = if value == ANY_PROJECT { "" } else { value };
+                                    this.set_automation_trigger(
+                                        ix,
+                                        "project",
+                                        Value::from(project),
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .into_any_element()
+                } else {
+                    self.render_event_text_input(&tid, "project", 156.0, validation.is_some())
+                }
+            }
+            Source::GitHub => {
+                self.render_event_text_input(&tid, "repo", 176.0, validation.is_some())
+            }
+        };
+
+        let mut intervals: Vec<Choice> = POLL_INTERVAL_MINUTES
+            .into_iter()
+            .map(|m| Choice::new(m.to_string(), poll_interval_label(m)))
+            .collect();
+        if !POLL_INTERVAL_MINUTES.contains(&event.every_minutes) {
+            intervals.insert(
+                0,
+                Choice::new(
+                    event.every_minutes.to_string(),
+                    poll_interval_label(event.every_minutes),
+                ),
+            );
+        }
+        let interval = div().flex_none().w(px(74.0)).child(
+            Select::new(("automation-event-interval", ix), intervals)
+                .label("Poll interval")
+                .size(ControlSize::Sm)
+                .selected(event.every_minutes.to_string())
+                .on_change(on_value(cx, move |this, value, cx| {
+                    let minutes = value.parse::<u64>().unwrap_or(5);
+                    this.set_automation_trigger(ix, "everyMinutes", Value::from(minutes), cx);
+                })),
+        );
+
+        let row = sentence
+            .child(event.kind.sentence_prefix())
+            .child(div().text_color(fg.ink(Ink::Muted)).child("in"))
+            .child(target_control)
+            .when(event.kind.supports_label(), |el| {
+                el.child(div().text_color(fg.ink(Ink::Muted)).child("label"))
+                    .child(self.render_event_text_input(&tid, "label", 112.0, false))
+            })
+            .child(div().text_color(fg.ink(Ink::Muted)).child("every"))
+            .child(interval);
+
+        let note: Option<(gpui::Hsla, String)> = if let Some(err) = validation {
+            Some((danger, err.to_string()))
+        } else if event.kind.source() == Source::Backlog
+            && self.backlog.loaded
+            && self.backlog.account.is_none()
+        {
+            Some((
+                amber,
+                "Connect Backlog in Settings › Integrations to watch it.".to_string(),
+            ))
+        } else if event.kind.source() == Source::Jira
+            && self.jira.loaded
+            && self.jira.account.is_none()
+        {
+            Some((
+                amber,
+                "Connect Jira in Settings › Integrations to watch it.".to_string(),
+            ))
+        } else if !draft_id.is_empty()
+            && let Some(err) = self.automations.trigger_poller.error(draft_id, &tid)
+        {
+            Some((amber, err.to_string()))
+        } else {
+            None
+        };
+
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(row)
+            .when_some(note, |el, (tone, text)| {
+                el.child(
+                    div()
+                        .mt(px(4.0))
+                        .text_size(Text::Sm.px())
+                        .text_color(tone)
+                        .child(text),
+                )
+            })
+    }
+
+    fn render_event_text_input(
+        &self,
+        trigger_id: &str,
+        field: &str,
+        width: f32,
+        invalid: bool,
+    ) -> AnyElement {
+        let key = format!("{trigger_id}:{field}");
+        match self.automations.trigger_inputs.get(&key) {
+            Some((entity, _)) => div()
+                .flex_none()
+                .w(px(width))
+                .child(Input::new(entity).size(ControlSize::Sm).invalid(invalid))
+                .into_any_element(),
+            None => div().flex_none().w(px(width)).into_any_element(),
+        }
     }
 
     /// MonoCode `TimeTriggerSentence`: "Every week on [Mon … Sun] at

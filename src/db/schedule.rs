@@ -76,6 +76,7 @@ impl AppDb {
             session_id: None,
             error: skipped.map(str::to_string),
             dismissed_at: None,
+            event_summary: None,
         };
         tx.execute(
             "INSERT INTO automation_runs (id, automation_id, created_at, run_json)

@@ -9,17 +9,19 @@
 use std::collections::HashMap;
 
 use bencode_ui::forms::{InputEvent, TextInput};
-use gpui::{Context, Entity, ListAlignment, ListState, Window};
+use gpui::{Context, Entity, ListAlignment, ListState, Subscription, Window};
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use super::automation_drafts::Discard;
 use super::automation_overview::NeedsYou;
 use super::automation_pauses::PausePick;
+use super::automation_triggers::AutomationTriggerPoller;
 use super::automation_view_cache::AutomationViewCache;
 use super::{BenCodeApp, PermissionMode, Surface, multiline_input, now_ms, text_input, unique_id};
+use crate::bots::triggers::Source;
 use crate::db::{AutomationRow, AutomationRunRow, DEFAULT_GRACE_MINUTES};
-use crate::schedule::{self, ScheduleKind, Trigger};
+use crate::schedule::{self, EventTriggerKind, ScheduleKind, Trigger};
 use crate::ui::automations::templates::{AutomationTemplate, TemplateCategory};
 
 /// MonoCode allows this many triggers per automation.
@@ -138,6 +140,10 @@ pub struct AutomationsState {
     pub list: ListState,
     pub list_keys: Vec<String>,
     pub list_indices: Vec<usize>,
+    /// Background poller for event triggers (Backlog, Jira, GitHub).
+    pub trigger_poller: AutomationTriggerPoller,
+    /// Per-trigger text inputs for event trigger fields (`<trigger_id>:<field>`).
+    pub trigger_inputs: HashMap<String, (Entity<TextInput>, Subscription)>,
 }
 
 impl AutomationsState {
@@ -173,6 +179,8 @@ impl AutomationsState {
             list: ListState::new(0, ListAlignment::Top, crate::ui::scale::px(240.0)),
             list_keys: Vec::new(),
             list_indices: Vec::new(),
+            trigger_poller: AutomationTriggerPoller::default(),
+            trigger_inputs: HashMap::new(),
         }
     }
 }
@@ -258,12 +266,16 @@ pub(super) fn settings_differ(draft: &AutomationRow, auto: &AutomationRow) -> bo
         || draft.missed_run_grace_minutes != auto.missed_run_grace_minutes
 }
 
-/// MonoCode's `valid`: a name, instructions, a project and a model.
+/// MonoCode's `valid`: a name, instructions, a project, a model, and valid
+/// event trigger targets.
 pub fn draft_is_valid(draft: &AutomationRow) -> bool {
     !draft.name.trim().is_empty()
         && !draft.prompt.trim().is_empty()
         && !draft.cwd.is_empty()
         && !draft.model.is_empty()
+        && schedule::event_triggers(draft)
+            .iter()
+            .all(|trigger| trigger.validation_error().is_none())
 }
 
 /// `query` must already be lower-case.
@@ -283,8 +295,20 @@ impl BenCodeApp {
         if !self.automation_dirty(cx) {
             self.show_automation_overview(cx);
         }
+        self.ensure_tracker_projects_loaded(cx);
         self.refresh_automations(cx);
         cx.notify();
+    }
+
+    /// Loads Backlog and Jira project lists when connected and not yet cached,
+    /// so event trigger project pickers show real project keys.
+    pub(crate) fn ensure_tracker_projects_loaded(&mut self, cx: &mut Context<Self>) {
+        if self.backlog.account.is_some() && self.backlog.projects.is_none() {
+            self.load_backlog_projects(cx);
+        }
+        if self.jira.account.is_some() && self.jira.projects.is_none() {
+            self.load_jira_projects(false, cx);
+        }
     }
 
     /// Reloads the list and the recent runs, and the open run history.
@@ -385,9 +409,11 @@ impl BenCodeApp {
             .prompt_input
             .update(cx, |input, cx| input.set_text(prompt, cx));
         self.automations.draft = Some(draft);
+        self.automations.trigger_inputs.clear();
         self.automations.page = AutomationPage::Editor;
         self.automations.tab = EditorTab::Settings;
         self.automations.advanced_open = false;
+        self.ensure_tracker_projects_loaded(cx);
         cx.notify();
     }
 
@@ -471,6 +497,138 @@ impl BenCodeApp {
                 triggers.push(trigger);
             }
         });
+    }
+
+    pub(crate) fn add_automation_event_trigger(
+        &mut self,
+        kind: EventTriggerKind,
+        cx: &mut Context<Self>,
+    ) {
+        let trigger = schedule::new_event_trigger(unique_id("trigger"), kind);
+        self.edit_automation_triggers(cx, |triggers| {
+            if triggers.len() < MAX_TRIGGERS {
+                triggers.push(trigger);
+            }
+        });
+        match kind.source() {
+            Source::Backlog if self.backlog.account.is_some() && self.backlog.projects.is_none() => {
+                self.load_backlog_projects(cx);
+            }
+            Source::Jira if self.jira.account.is_some() && self.jira.projects.is_none() => {
+                self.load_jira_projects(false, cx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Ensures each event trigger in the open editor draft has `TextInput`
+    /// entities for its free-text fields (`repo`, `project` fallback, `label`).
+    pub(crate) fn sync_automation_trigger_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.automations.draft.as_ref() else {
+            return;
+        };
+        let mut needed: Vec<(String, String, String, String, &'static str)> = Vec::new();
+        for (ix, raw) in schedule::triggers_of(draft).iter().enumerate() {
+            let Some(ev) = schedule::event_trigger(raw) else {
+                continue;
+            };
+            let tid = if ev.id.is_empty() {
+                format!("ev-{ix}")
+            } else {
+                ev.id.clone()
+            };
+            let target_field = ev.kind.target_field();
+            let target_key = format!("{tid}:{target_field}");
+            let target_placeholder = match ev.kind.source() {
+                Source::GitHub if ev.kind.needs_target() => "owner/name",
+                Source::GitHub => "Any repo (owner/name)",
+                Source::Backlog | Source::Jira => "Any project (e.g. SHOP)",
+            };
+            needed.push((
+                target_key,
+                tid.clone(),
+                target_field.to_string(),
+                ev.target.clone(),
+                target_placeholder,
+            ));
+            if ev.kind.supports_label() {
+                needed.push((
+                    format!("{tid}:label"),
+                    tid,
+                    "label".to_string(),
+                    ev.label.clone(),
+                    "Any label",
+                ));
+            }
+        }
+        let valid_keys: std::collections::HashSet<&str> =
+            needed.iter().map(|(k, _, _, _, _)| k.as_str()).collect();
+        self.automations
+            .trigger_inputs
+            .retain(|k, _| valid_keys.contains(k.as_str()));
+        for (input_key, tid, field, value, placeholder) in needed {
+            if self.automations.trigger_inputs.contains_key(&input_key) {
+                continue;
+            }
+            let input = text_input(window, cx, placeholder);
+            if !value.is_empty() {
+                input.update(cx, |input, cx| input.set_text(value, cx));
+            }
+            let sub = cx.subscribe(&input, move |this, entity, event: &InputEvent, cx| {
+                if !matches!(event, InputEvent::Changed) {
+                    return;
+                }
+                let text = entity.read(cx).text().trim().to_string();
+                this.set_automation_event_field(&tid, &field, text, cx);
+            });
+            self.automations.trigger_inputs.insert(input_key, (input, sub));
+        }
+    }
+
+    fn set_automation_event_field(
+        &mut self,
+        trigger_id: &str,
+        field: &str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        if let Some(draft) = self.automations.draft.as_mut() {
+            let mut triggers = schedule::triggers_of(draft);
+            for (ix, trigger) in triggers.iter_mut().enumerate() {
+                let id = trigger
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("ev-{ix}"));
+                if id == trigger_id {
+                    let current = trigger
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if current != value {
+                        if field == "label" && value.is_empty() {
+                            trigger.remove(field);
+                        } else {
+                            trigger.insert(field.to_string(), Value::from(value));
+                        }
+                        changed = true;
+                    }
+                    break;
+                }
+            }
+            if changed {
+                schedule::apply_triggers(draft, triggers);
+            }
+        }
+        if changed {
+            self.redraw_regions(&[crate::ui::region::Region::Surface], cx);
+        }
     }
 
     pub(crate) fn remove_automation_trigger(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -559,6 +717,7 @@ impl BenCodeApp {
         };
         self.automations.saving = true;
         let was_new = self.edited_automation().is_none();
+        let should_arm = saved.enabled && !schedule::event_triggers(&saved).is_empty();
         let (request, id) = (self.next_automation_list(), saved.id.clone());
         self.db_then(
             cx,
@@ -572,6 +731,10 @@ impl BenCodeApp {
                     Ok(items) => {
                         this.show_automations(request, items, cx);
                         this.automation_saved(&id, was_new, cx);
+                        if should_arm {
+                            this.automations.trigger_poller.reset_for(&id);
+                            this.poll_automation_triggers(cx);
+                        }
                     }
                     Err(err) => this.automation_failed("save the automation", &err, cx),
                 }

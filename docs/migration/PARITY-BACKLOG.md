@@ -200,7 +200,7 @@ Notes:
 - [x] P1 M Notes: images dropped into a note (`note-assets/`, drawn in the preview), `@note/slug` bodies sent with the prompt, Backspace removes the last tag; BenCode also takes images pasted with ⌘V — `notes/noteImages.ts`, `notes.ts` `applyNotesToTurn`
 - [ ] P2 Notes: line numbers in Source (needs a wrapping editor with a gutter)
 - [x] P1 M-L Automations: template picker, list cards with switches, editor header/tabs, time-trigger editor, model / access / session settings, run history table, Run now in the background — `automations/ui/AutomationsView.tsx`
-- [ ] P2 Automation event triggers (GitHub, Linear, Jira, GitLab, Azure DevOps) and their four templates; per-automation model settings — `automations/model/automationEvents.ts`
+- [ ] P2 Automation event triggers (Backlog, Jira, GitHub done in `schedule.rs` + `app/automation_triggers.rs`; Linear, GitLab, Azure DevOps, four event templates, and per-automation model settings remain) — `automations/model/automationEvents.ts`
 - [x] P1 S Inbox honest empty state (no fake data)
 - [x] Inbox source: Nulab Backlog (`backlog.rs`; BenCode's own, MonoCode has none)
 - [x] Inbox source: Jira Cloud (`jira.rs`, `jira/adf.rs`, `jira/mcp.rs`, `app/jira.rs`, Settings › Integrations, workflow transitions, and `bencode-jira` MCP server)

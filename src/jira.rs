@@ -421,7 +421,7 @@ pub(crate) fn require_segment<'a>(raw: &'a str, what: &str) -> Result<&'a str, S
 }
 
 /// Jira sends `+0000` offsets; `jiff::Timestamp` accepts RFC 3339 (`+00:00`).
-fn normalize_time(value: &str) -> String {
+pub(crate) fn normalize_time(value: &str) -> String {
     let bytes = value.as_bytes();
     let len = bytes.len();
     if len > 5
@@ -925,6 +925,32 @@ pub fn transition(key: &str, transition_id: &str) -> Result<WorkItem, String> {
         None,
     )?;
     parse_issue(&data, &config.site).ok_or_else(|| "Jira sent an unreadable issue".to_string())
+}
+
+/// The connected site and the token's own Atlassian account id, for
+/// event triggers; `None` while Jira is not connected.
+pub(crate) fn trigger_connection() -> Option<Result<(String, String), String>> {
+    let config = match read_config() {
+        Ok(Some(config)) => config,
+        Ok(None) => return None,
+        Err(err) => return Some(Err(err)),
+    };
+    Some(Ok((config.site, config.account_id)))
+}
+
+/// Runs a JQL search against the connected Jira site, for event triggers.
+pub(crate) fn trigger_search(
+    jql: &str,
+    fields: &[&str],
+    max_results: u32,
+) -> Result<Value, String> {
+    let config = require_config()?;
+    let body = json!({
+        "jql": jql,
+        "maxResults": max_results,
+        "fields": fields,
+    });
+    call_json(&config, Some("POST"), "/rest/api/3/search/jql", Some(&body))
 }
 
 #[cfg(test)]

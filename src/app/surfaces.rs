@@ -83,14 +83,14 @@ impl BenCodeApp {
     /// The open view with its 40px header, or `None` for the workspace.
     pub(crate) fn render_surface(
         &mut self,
-        window: &gpui::Window,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let surface = self.surface?;
         let body = match surface {
             Surface::Inbox => self.render_inbox_body(window, cx),
             Surface::Notes => self.render_notes_body(cx),
-            Surface::Automations => self.render_automations_body(cx),
+            Surface::Automations => self.render_automations_body(window, cx),
         };
         let glass = self.glass(cx);
         let panel_gap = px(crate::ui::tokens::PANEL_GAP);

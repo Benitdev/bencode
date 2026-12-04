@@ -132,6 +132,7 @@ impl BenCodeApp {
     pub(super) fn close_automation_editor(&mut self, page: AutomationPage, cx: &mut Context<Self>) {
         self.automations.page = page;
         self.automations.draft = None;
+        self.automations.trigger_inputs.clear();
         cx.notify();
     }
 

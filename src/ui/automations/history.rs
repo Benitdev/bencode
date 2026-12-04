@@ -54,7 +54,10 @@ fn status_color(status: RunStatus, colors: &Palette) -> Hsla {
 fn trigger_label(run: &AutomationRunRow, auto: &AutomationRow) -> String {
     match run.trigger {
         RunTrigger::Manual => "Test run".to_string(),
-        RunTrigger::Event => "Event".to_string(),
+        RunTrigger::Event => match run.event_summary.as_deref().filter(|s| !s.is_empty()) {
+            Some(summary) => format!("Event · {summary}"),
+            None => "Event".to_string(),
+        },
         RunTrigger::Scheduled => format!("Scheduled · {}", schedule_label(auto)),
     }
 }
@@ -161,9 +164,13 @@ impl BenCodeApp {
             .min_w_0()
             .text_color(fg)
             .child(
-                Icon::new(IconName::Clock)
-                    .size(IconSize::Sm)
-                    .color(fg.ink(Ink::Muted)),
+                Icon::new(if run.trigger == RunTrigger::Event {
+                    IconName::Zap
+                } else {
+                    IconName::Clock
+                })
+                .size(IconSize::Sm)
+                .color(fg.ink(Ink::Muted)),
             )
             .child(div().min_w_0().truncate().child(trigger_label(run, draft)));
         let pill = div()
@@ -267,6 +274,7 @@ mod tests {
             session_id: None,
             error: None,
             dismissed_at: None,
+            event_summary: None,
         }
     }
 
@@ -283,5 +291,11 @@ mod tests {
             "Scheduled · Daily at 09:00"
         );
         assert_eq!(trigger_label(&run(RunTrigger::Event), &auto), "Event");
+        let mut with_event = run(RunTrigger::Event);
+        with_event.event_summary = Some("SHOP-12: Fix cart".into());
+        assert_eq!(
+            trigger_label(&with_event, &auto),
+            "Event · SHOP-12: Fix cart"
+        );
     }
 }

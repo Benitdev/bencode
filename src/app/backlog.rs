@@ -203,7 +203,7 @@ impl BenCodeApp {
         cx.notify();
     }
 
-    fn load_backlog_projects(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load_backlog_projects(&mut self, cx: &mut Context<Self>) {
         if self.backlog.projects_loading {
             return;
         }

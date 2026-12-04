@@ -6,6 +6,10 @@
 use jiff::{Timestamp, ToSpan, Zoned, civil::Weekday, tz::TimeZone};
 use serde_json::Value;
 
+use crate::bots::triggers::{
+    self, DEFAULT_EVERY_MINUTES, HabitTrigger, MAX_EVERY_MINUTES, MIN_EVERY_MINUTES, Source,
+    TriggerKind,
+};
 use crate::db::AutomationRow;
 
 /// MonoCode `nextTriggersRunAt` with no time trigger: a year out.
@@ -195,6 +199,285 @@ impl TimeTrigger {
 /// One entry of an automation's `triggers` (MonoCode `AutomationTrigger`),
 /// kept as JSON so keys BenCode does not model survive.
 pub type Trigger = serde_json::Map<String, Value>;
+
+/// Event triggers BenCode polls for automations (Backlog, Jira, GitHub).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EventTriggerKind {
+    BacklogAssigned,
+    JiraAssigned,
+    GitHubAssigned,
+    GitHubPrOpened,
+    GitHubChecksFailed,
+}
+
+impl EventTriggerKind {
+    pub const ALL: [Self; 5] = [
+        Self::BacklogAssigned,
+        Self::JiraAssigned,
+        Self::GitHubAssigned,
+        Self::GitHubPrOpened,
+        Self::GitHubChecksFailed,
+    ];
+
+    /// Stored `kind` field on `AutomationRow.triggers`.
+    pub fn kind_id(self) -> &'static str {
+        match self {
+            Self::BacklogAssigned => "backlog",
+            Self::JiraAssigned => "jira",
+            Self::GitHubAssigned | Self::GitHubPrOpened | Self::GitHubChecksFailed => "github",
+        }
+    }
+
+    /// Stored `event` field on `AutomationRow.triggers`.
+    pub fn event_id(self) -> &'static str {
+        match self {
+            Self::BacklogAssigned | Self::JiraAssigned | Self::GitHubAssigned => "issue_assigned",
+            Self::GitHubPrOpened => "pull_request_opened",
+            Self::GitHubChecksFailed => "checks_failed",
+        }
+    }
+
+    pub fn parse(kind: &str, event: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|item| item.kind_id() == kind && item.event_id() == event)
+    }
+
+    pub fn source(self) -> Source {
+        match self {
+            Self::BacklogAssigned => Source::Backlog,
+            Self::JiraAssigned => Source::Jira,
+            Self::GitHubAssigned | Self::GitHubPrOpened | Self::GitHubChecksFailed => {
+                Source::GitHub
+            }
+        }
+    }
+
+    pub fn trigger_kind(self) -> TriggerKind {
+        match self {
+            Self::BacklogAssigned => TriggerKind::BacklogAssigned,
+            Self::JiraAssigned => TriggerKind::JiraAssigned,
+            Self::GitHubAssigned => TriggerKind::GitHubAssigned,
+            Self::GitHubPrOpened => TriggerKind::PrOpened,
+            Self::GitHubChecksFailed => TriggerKind::ChecksFailed,
+        }
+    }
+
+    /// The JSON field naming where this trigger looks (`project` or `repo`).
+    pub fn target_field(self) -> &'static str {
+        match self.source() {
+            Source::GitHub => "repo",
+            Source::Backlog | Source::Jira => "project",
+        }
+    }
+
+    /// Whether the trigger requires a non-empty target (watching all PRs
+    /// across all of GitHub is not supported).
+    pub fn needs_target(self) -> bool {
+        matches!(self, Self::GitHubPrOpened)
+    }
+
+    /// Whether this trigger supports an optional label filter.
+    pub fn supports_label(self) -> bool {
+        matches!(self, Self::GitHubAssigned | Self::JiraAssigned)
+    }
+
+    /// The name in Automations' Add Trigger menu.
+    pub fn menu_label(self) -> &'static str {
+        match self {
+            Self::BacklogAssigned => "Backlog · Assigned to me",
+            Self::JiraAssigned => "Jira · Assigned to me",
+            Self::GitHubAssigned => "GitHub · Issue assigned to me",
+            Self::GitHubPrOpened => "GitHub · PR opened",
+            Self::GitHubChecksFailed => "GitHub · My PR's checks fail",
+        }
+    }
+
+    /// Opening words of the trigger sentence in the editor.
+    pub fn sentence_prefix(self) -> &'static str {
+        match self {
+            Self::BacklogAssigned => "When a Backlog issue is assigned to me",
+            Self::JiraAssigned => "When a Jira issue is assigned to me",
+            Self::GitHubAssigned => "When a GitHub issue is assigned to me",
+            Self::GitHubPrOpened => "When a GitHub PR opens",
+            Self::GitHubChecksFailed => "When checks fail on my GitHub PRs",
+        }
+    }
+
+    /// Short label for list cards and summaries.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::BacklogAssigned => "Backlog assigned",
+            Self::JiraAssigned => "Jira assigned",
+            Self::GitHubAssigned => "GitHub issue assigned",
+            Self::GitHubPrOpened => "GitHub PR opened",
+            Self::GitHubChecksFailed => "GitHub checks failed",
+        }
+    }
+}
+
+/// Poll interval choices offered in Automations' event trigger editor.
+pub const POLL_INTERVAL_MINUTES: [u32; 6] = [2, 5, 10, 15, 30, 60];
+
+/// One parsed event trigger on an automation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventTrigger {
+    pub id: String,
+    pub kind: EventTriggerKind,
+    /// GitHub `owner/name` or Backlog / Jira project key; empty for any.
+    pub target: String,
+    /// Optional label filter (GitHub / Jira).
+    pub label: String,
+    /// Poll interval in minutes (clamped to `MIN_EVERY_MINUTES..=MAX_EVERY_MINUTES`).
+    pub every_minutes: u32,
+    /// `"anyone"` (default) or `"me"`.
+    pub actor: String,
+}
+
+impl EventTrigger {
+    pub fn accept_anyone(&self) -> bool {
+        !self.actor.eq_ignore_ascii_case("me")
+    }
+
+    /// What its watch memory tracks: changing kind, target, label or actor
+    /// starts over from what is already there.
+    pub fn fingerprint(&self) -> String {
+        format!(
+            "{}.{}|{}|{}|{}",
+            self.kind.kind_id(),
+            self.kind.event_id(),
+            self.target.to_ascii_lowercase(),
+            self.label.to_ascii_lowercase(),
+            if self.accept_anyone() { "anyone" } else { "me" },
+        )
+    }
+
+    /// Adapts this trigger to the shared poller's [`HabitTrigger`].
+    pub fn to_habit_trigger(&self) -> HabitTrigger {
+        let mut trigger = HabitTrigger::new(self.kind.trigger_kind(), &self.target, Vec::new());
+        trigger.every_minutes = self.every_minutes;
+        trigger
+    }
+
+    /// Compact summary for list cards ("Backlog assigned · SHOP").
+    pub fn summary_label(&self) -> String {
+        if self.target.is_empty() {
+            self.kind.short_label().to_string()
+        } else {
+            format!("{} · {}", self.kind.short_label(), self.target)
+        }
+    }
+
+    /// Validation error for the editor and Save guard.
+    pub fn validation_error(&self) -> Option<&'static str> {
+        let target = self.target.trim();
+        if target.is_empty() {
+            return self
+                .kind
+                .needs_target()
+                .then_some("Enter a repository (owner/name)");
+        }
+        match self.kind.source() {
+            Source::GitHub if !triggers::valid_repo(target) => {
+                Some("Repository must be owner/name")
+            }
+            Source::Backlog | Source::Jira if !triggers::valid_project_key(target) => {
+                Some("Project key must use capitals, digits or _")
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `fields` as an event trigger BenCode can poll; `None` for time triggers
+/// or sources BenCode does not run.
+pub fn event_trigger(fields: &Trigger) -> Option<EventTrigger> {
+    let kind_str = fields.get("kind").and_then(Value::as_str)?;
+    if kind_str == "time" {
+        return None;
+    }
+    let event_str = fields.get("event").and_then(Value::as_str).unwrap_or("");
+    let kind = EventTriggerKind::parse(kind_str, event_str)?;
+    let id = fields
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let target = fields
+        .get(kind.target_field())
+        .and_then(Value::as_str)
+        .or_else(|| {
+            // MonoCode may also keep a repo in `repos[0]`.
+            (kind.source() == Source::GitHub)
+                .then(|| {
+                    fields
+                        .get("repos")
+                        .and_then(Value::as_array)
+                        .and_then(|list| list.first())
+                        .and_then(Value::as_str)
+                })
+                .flatten()
+        })
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let label = fields
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let every_minutes = fields
+        .get("everyMinutes")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_EVERY_MINUTES, |n| {
+            n.clamp(u64::from(MIN_EVERY_MINUTES), u64::from(MAX_EVERY_MINUTES)) as u32
+        });
+    let actor = fields
+        .get("actor")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("anyone")
+        .to_string();
+    Some(EventTrigger {
+        id,
+        kind,
+        target,
+        label,
+        every_minutes,
+        actor,
+    })
+}
+
+/// Supported event triggers of `auto`.
+pub fn event_triggers(auto: &AutomationRow) -> Vec<EventTrigger> {
+    auto.triggers
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(event_trigger)
+        .collect()
+}
+
+/// A fresh event trigger JSON object for `kind`.
+pub fn new_event_trigger(id: String, kind: EventTriggerKind) -> Trigger {
+    let mut trigger = match serde_json::json!({
+        "id": id,
+        "kind": kind.kind_id(),
+        "event": kind.event_id(),
+        "actor": "anyone",
+        "everyMinutes": DEFAULT_EVERY_MINUTES,
+    }) {
+        Value::Object(fields) => fields,
+        _ => Trigger::new(),
+    };
+    trigger.insert(kind.target_field().into(), Value::from(""));
+    if kind.source() == Source::GitHub {
+        trigger.insert("repos".into(), Value::Array(Vec::new()));
+    }
+    trigger
+}
 
 /// `fields` as a time trigger; `None` for an event trigger.
 pub fn time_trigger(fields: &Trigger) -> Option<TimeTrigger> {
@@ -402,12 +685,16 @@ pub fn schedule_label(auto: &AutomationRow) -> String {
     if all == 0 {
         return "No trigger".to_string();
     }
-    let Some(first) = time_triggers(auto).into_iter().next() else {
+    let first = if let Some(time) = time_triggers(auto).into_iter().next() {
+        trigger_label(&time)
+    } else if let Some(event) = event_triggers(auto).into_iter().next() {
+        event.summary_label()
+    } else {
         return "On event".to_string();
     };
     match all {
-        1 => trigger_label(&first),
-        n => format!("{} +{}", trigger_label(&first), n - 1),
+        1 => first,
+        n => format!("{first} +{}", n - 1),
     }
 }
 
@@ -845,5 +1132,44 @@ mod tests {
             trigger_next_run(&daily, now, None, over, &tz),
             Some(tomorrow)
         );
+    }
+
+    #[test]
+    fn event_triggers_parse_validate_and_label() {
+        let mut backlog = new_event_trigger("t1".into(), EventTriggerKind::BacklogAssigned);
+        backlog.insert("project".into(), Value::from("SHOP"));
+        let parsed = event_trigger(&backlog).unwrap();
+        assert_eq!(parsed.kind, EventTriggerKind::BacklogAssigned);
+        assert_eq!(parsed.target, "SHOP");
+        assert_eq!(parsed.every_minutes, DEFAULT_EVERY_MINUTES);
+        assert!(parsed.accept_anyone());
+        assert_eq!(parsed.validation_error(), None);
+        assert_eq!(parsed.summary_label(), "Backlog assigned · SHOP");
+
+        let mut jira = new_event_trigger("t2".into(), EventTriggerKind::JiraAssigned);
+        jira.insert("project".into(), Value::from("ENG"));
+        jira.insert("label".into(), Value::from("urgent"));
+        jira.insert("everyMinutes".into(), Value::from(10));
+        let parsed_jira = event_trigger(&jira).unwrap();
+        assert_eq!(parsed_jira.target, "ENG");
+        assert_eq!(parsed_jira.label, "urgent");
+        assert_eq!(parsed_jira.every_minutes, 10);
+        assert_eq!(parsed_jira.validation_error(), None);
+
+        let gh_assigned = new_event_trigger("t3".into(), EventTriggerKind::GitHubAssigned);
+        assert_eq!(event_trigger(&gh_assigned).unwrap().validation_error(), None);
+
+        let mut gh_pr = new_event_trigger("t4".into(), EventTriggerKind::GitHubPrOpened);
+        assert!(event_trigger(&gh_pr).unwrap().validation_error().is_some());
+        gh_pr.insert("repo".into(), Value::from("not-a-repo"));
+        assert!(event_trigger(&gh_pr).unwrap().validation_error().is_some());
+        gh_pr.insert("repo".into(), Value::from("acme/shop"));
+        assert_eq!(event_trigger(&gh_pr).unwrap().validation_error(), None);
+
+        let auto = AutomationRow {
+            triggers: Some(vec![backlog, jira]),
+            ..Default::default()
+        };
+        assert_eq!(schedule_label(&auto), "Backlog assigned · SHOP +1");
     }
 }

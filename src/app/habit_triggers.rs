@@ -185,6 +185,8 @@ fn poll_all(
                 }
                 Source::Backlog => triggers::backlog::poll(trigger, &handle)
                     .unwrap_or_else(|| Err("Connect Backlog in Settings to watch it".into())),
+                Source::Jira => triggers::jira::poll(trigger, "")
+                    .unwrap_or_else(|| Err("Connect Jira in Settings to watch it".into())),
             };
             state
                 .next_poll

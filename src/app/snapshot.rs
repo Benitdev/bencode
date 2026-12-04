@@ -1050,6 +1050,7 @@ fn stage_automation_runs(app: &mut BenCodeApp, cx: &mut Context<BenCodeApp>) {
             session_id: (status != RunStatus::Skipped).then(|| format!("snapshot-thread-{n}")),
             error: error.map(str::to_string),
             dismissed_at: None,
+            event_summary: None,
         }
     };
     const DAY: i64 = 24 * HOUR;

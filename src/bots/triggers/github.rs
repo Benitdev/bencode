@@ -5,7 +5,7 @@
 //! issues and pull requests. The parsers are pure; `poll` blocks on `gh`,
 //! so it runs on the background executor.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -16,8 +16,8 @@ fn home() -> PathBuf {
     std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
-fn gh(args: &[&str]) -> Result<String, String> {
-    crate::github::gh(&home(), args)
+fn gh(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    crate::github::gh(cwd, args)
 }
 
 fn iso(ms: i64) -> String {
@@ -59,25 +59,41 @@ pub fn poll(
     since: i64,
     known: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<TriggerEvent>, String> {
+    poll_in(&home(), trigger, handle, since, "", known)
+}
+
+/// Like [`poll`], running `gh` in `cwd` so the project's configured GitHub
+/// account is used, and optionally filtering assigned issues by `label`.
+pub fn poll_in(
+    cwd: &Path,
+    trigger: &HabitTrigger,
+    handle: &str,
+    since: i64,
+    label: &str,
+    known: &dyn Fn(&str) -> bool,
+) -> Result<Vec<TriggerEvent>, String> {
     let Some(kind) = trigger.kind else {
         return Ok(Vec::new());
     };
-    let owner = crate::github::viewer_login(&home())?;
+    let owner = crate::github::viewer_login(cwd)?;
     let repo = trigger.target.as_str();
     match kind {
         TriggerKind::PrOpened => {
-            let out = gh(&[
-                "pr",
-                "list",
-                "--repo",
-                repo,
-                "--state",
-                "all",
-                "--limit",
-                "30",
-                "--json",
-                "number,title,url,body,author,createdAt",
-            ])?;
+            let out = gh(
+                cwd,
+                &[
+                    "pr",
+                    "list",
+                    "--repo",
+                    repo,
+                    "--state",
+                    "all",
+                    "--limit",
+                    "30",
+                    "--json",
+                    "number,title,url,body,author,createdAt",
+                ],
+            )?;
             parse_prs(&out, repo, &owner)
         }
         TriggerKind::ChecksFailed => {
@@ -85,31 +101,58 @@ pub fn poll(
             if !repo.is_empty() {
                 search.push_str(&format!(" repo:{repo}"));
             }
-            let out = gh(&[
-                "api",
-                "graphql",
-                "-f",
-                &format!("query={CHECKS_QUERY}"),
-                "-f",
-                &format!("q={search}"),
-            ])?;
+            let out = gh(
+                cwd,
+                &[
+                    "api",
+                    "graphql",
+                    "-f",
+                    &format!("query={CHECKS_QUERY}"),
+                    "-f",
+                    &format!("q={search}"),
+                ],
+            )?;
             parse_failing(&out, &owner)
+        }
+        TriggerKind::GitHubAssigned => {
+            let mut search = format!("is:issue is:open archived:false assignee:{owner}");
+            if !repo.is_empty() {
+                search.push_str(&format!(" repo:{repo}"));
+            }
+            let out = gh(
+                cwd,
+                &[
+                    "api",
+                    "graphql",
+                    "-f",
+                    &format!("query={ASSIGNED_ISSUES_QUERY}"),
+                    "-f",
+                    &format!("q={search}"),
+                ],
+            )?;
+            parse_assigned(&out, &owner, label)
         }
         TriggerKind::GitHubMention => {
             let since = iso(since);
-            let comments = gh(&[
-                "api",
-                &format!(
-                    "repos/{repo}/issues/comments?since={since}&sort=updated&direction=desc&per_page=100"
-                ),
-            ])?;
+            let comments = gh(
+                cwd,
+                &[
+                    "api",
+                    &format!(
+                        "repos/{repo}/issues/comments?since={since}&sort=updated&direction=desc&per_page=100"
+                    ),
+                ],
+            )?;
             let mut events = parse_comments(&comments, repo, handle, &owner)?;
-            let issues = gh(&[
-                "api",
-                &format!(
-                    "repos/{repo}/issues?state=open&since={since}&sort=updated&direction=desc&per_page=100"
-                ),
-            ])?;
+            let issues = gh(
+                cwd,
+                &[
+                    "api",
+                    &format!(
+                        "repos/{repo}/issues?state=open&since={since}&sort=updated&direction=desc&per_page=100"
+                    ),
+                ],
+            )?;
             let (asked, labelled) = parse_issues(&issues, repo, handle, &owner)?;
             events.extend(asked);
             for mut event in labelled {
@@ -117,10 +160,13 @@ pub fn poll(
                     // Whoever added the label asked, not the issue's author.
                     let number = event.key.rsplit('#').next().unwrap_or_default();
                     let number = number.split(':').next().unwrap_or_default();
-                    let trail = gh(&[
-                        "api",
-                        &format!("repos/{repo}/issues/{number}/events?per_page=100"),
-                    ])?;
+                    let trail = gh(
+                        cwd,
+                        &[
+                            "api",
+                            &format!("repos/{repo}/issues/{number}/events?per_page=100"),
+                        ],
+                    )?;
                     if let Some((by, at)) = labeler(&trail, &ask_label(handle)) {
                         event.by_owner = by.eq_ignore_ascii_case(&owner);
                         event.author = by;
@@ -131,9 +177,16 @@ pub fn poll(
             }
             Ok(events)
         }
-        TriggerKind::BacklogAssigned | TriggerKind::BacklogMention => Ok(Vec::new()),
+        TriggerKind::BacklogAssigned | TriggerKind::BacklogMention | TriggerKind::JiraAssigned => {
+            Ok(Vec::new())
+        }
     }
 }
+
+const ASSIGNED_ISSUES_QUERY: &str = "query($q: String!) { search(query: $q, type: ISSUE, first: 50) { \
+    nodes { ... on Issue { number title url body updatedAt createdAt \
+    author { login } repository { nameWithOwner } \
+    labels(first: 20) { nodes { name } } } } } }";
 
 const CHECKS_QUERY: &str = "query($q: String!) { search(query: $q, type: ISSUE, first: 30) { \
     nodes { ... on PullRequest { number title url body headRefOid \
@@ -232,6 +285,59 @@ pub fn parse_failing(json: &str, owner: &str) -> Result<Vec<TriggerEvent>, Strin
                 author: owner.to_string(),
                 by_owner: true,
                 at: None,
+            })
+        })
+        .collect())
+}
+
+/// `ASSIGNED_ISSUES_QUERY`: open issues assigned to `owner`, optionally
+/// filtered by `label`. Uses `updatedAt` as `at` so assigning an older
+/// issue after the trigger is armed still fires once.
+pub fn parse_assigned(
+    json: &str,
+    owner: &str,
+    label: &str,
+) -> Result<Vec<TriggerEvent>, String> {
+    let data: Value = serde_json::from_str(json).map_err(|_| "gh sent an unreadable search")?;
+    if let Some(error) = data
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|errors| errors.first())
+    {
+        return Err(format!("GitHub: {}", text(error, "message")));
+    }
+    let label = label.trim();
+    let nodes = data
+        .pointer("/data/search/nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(nodes
+        .iter()
+        .filter_map(|issue| {
+            let number = issue.get("number")?.as_i64()?;
+            let repo = issue.pointer("/repository/nameWithOwner")?.as_str()?;
+            if !label.is_empty() {
+                let matched = issue
+                    .pointer("/labels/nodes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|l| text(l, "name").trim().eq_ignore_ascii_case(label));
+                if !matched {
+                    return None;
+                }
+            }
+            let author = login(issue, "author");
+            Some(TriggerEvent {
+                key: format!("github:assigned:{}#{number}", repo.to_ascii_lowercase()),
+                kind: TriggerKind::GitHubAssigned,
+                url: text(issue, "url"),
+                title: format!("{repo}#{number}: {}", text(issue, "title")),
+                body: text(issue, "body"),
+                by_owner: author.eq_ignore_ascii_case(owner),
+                author,
+                at: ms(issue, "updatedAt").or_else(|| ms(issue, "createdAt")),
             })
         })
         .collect())
@@ -429,5 +535,29 @@ mod tests {
             Some(("Me".to_string(), Some(1_795_917_600_000)))
         );
         assert_eq!(labeler("[]", "bot:scout"), None);
+    }
+
+    #[test]
+    fn assigned_issues_parse_with_optional_label_filter() {
+        let json = r#"{"data":{"search":{"nodes":[
+            {"number":15,"title":"Fix crash","url":"https://github.com/acme/shop/issues/15","body":"stack trace",
+             "author":{"login":"alice"},"repository":{"nameWithOwner":"acme/shop"},
+             "createdAt":"2026-11-01T01:00:00Z","updatedAt":"2026-11-29T03:00:00Z",
+             "labels":{"nodes":[{"name":"bug"},{"name":"urgent"}]}},
+            {"number":16,"title":"Docs","url":"https://github.com/acme/docs/issues/16","body":"",
+             "author":{"login":"Me"},"repository":{"nameWithOwner":"acme/docs"},
+             "updatedAt":"2026-11-29T04:00:00Z","labels":{"nodes":[]}}
+        ]}}}"#;
+        let all = parse_assigned(json, "me", "").unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].key, "github:assigned:acme/shop#15");
+        assert_eq!(all[0].title, "acme/shop#15: Fix crash");
+        assert!(!all[0].by_owner && all[1].by_owner);
+        assert_eq!(all[0].at, Some(1_795_921_200_000));
+        let bugs = parse_assigned(json, "me", "BUG").unwrap();
+        assert_eq!(bugs.len(), 1);
+        assert_eq!(bugs[0].key, "github:assigned:acme/shop#15");
+        let none = parse_assigned(json, "me", "feature").unwrap();
+        assert!(none.is_empty());
     }
 }
