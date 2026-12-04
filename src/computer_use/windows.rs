@@ -261,6 +261,19 @@ impl Window {
         cache: &mut ax::UiCache,
         grant: &Grant,
     ) -> Result<(ax::Element, ax::Element)> {
+        self.accessibility_with_deadline(turn, cache, grant, None)
+    }
+
+    pub(super) fn accessibility_with_deadline(
+        &self,
+        turn: u64,
+        cache: &mut ax::UiCache,
+        grant: &Grant,
+        deadline_cap: Option<Instant>,
+    ) -> Result<(ax::Element, ax::Element)> {
+        if deadline_cap.is_some_and(|cap| Instant::now() >= cap) {
+            bail!("Timed out matching the native window.");
+        }
         let app = ax::Element::application(self.pid)?;
 
         // Only short-circuit via cache or AXFocusedWindow/AXMainWindow when
@@ -278,6 +291,9 @@ impl Window {
 
             // Fast path 2: check AXFocusedWindow / AXMainWindow before enumerating all AXWindows.
             for attr in ["AXFocusedWindow", "AXMainWindow"] {
+                if deadline_cap.is_some_and(|cap| Instant::now() >= cap) {
+                    bail!("Timed out matching the native window.");
+                }
                 if let Some(win) = app.child(attr) {
                     let (pos_ok, title_ok) = self.matches_ax_window(&win);
                     if pos_ok && (self.title.is_empty() || title_ok) {
@@ -291,7 +307,8 @@ impl Window {
         }
 
         let mut candidates = Vec::new();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let default_deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = deadline_cap.map_or(default_deadline, |cap| default_deadline.min(cap));
         for window in app.windows().into_iter().take(100) {
             grant.check()?;
             if Instant::now() >= deadline {
@@ -678,7 +695,9 @@ impl WaitUi {
             };
             if let Some(target) = target {
                 if let Some(query) = self.query.as_deref() {
-                    if let Ok((app, window)) = target.accessibility(turn, cache, grant) {
+                    if let Ok((app, window)) =
+                        target.accessibility_with_deadline(turn, cache, grant, Some(deadline))
+                    {
                         let opts = ax::OutlineOptions {
                             query: Some(query.to_string()),
                             interactive_only: self.interactive_only,

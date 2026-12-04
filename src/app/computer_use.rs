@@ -322,9 +322,15 @@ impl BenCodeApp {
         cx: &mut Context<Self>,
     ) {
         let desktop = self.computer_use.desktop.clone();
+        // Leave a small margin before the bridge's CALL_TIMEOUT so a batch
+        // cannot continue acting after the caller already timed out.
+        let deadline = call
+            .deadline
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or(call.deadline);
         cx.background_executor()
             .spawn(async move {
-                call.answer(desktop.perform(turn, &grant, action));
+                call.answer(desktop.perform_before(turn, &grant, action, deadline));
             })
             .detach();
     }

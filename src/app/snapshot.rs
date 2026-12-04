@@ -432,6 +432,7 @@ const SCENES: &[(&str, SetUp)] = &[
                     ..Default::default()
                 },
                 reply,
+                deadline: std::time::Instant::now() + crate::mcp::bridge::CALL_TIMEOUT,
             },
             window,
             cx,

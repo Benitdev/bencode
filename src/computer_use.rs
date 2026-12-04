@@ -551,15 +551,25 @@ impl Drop for Grant {
 }
 
 impl Desktop {
+    #[cfg(test)]
     pub fn perform(&self, turn: u64, grant: &Grant, action: Action) -> ToolReply {
-        match self.execute(turn, grant, action) {
+        match self.execute_with_deadline(turn, grant, action, None) {
             Ok(reply) => reply,
             Err(err) => ToolReply::error(format!("{err:#}")),
         }
     }
 
-    fn execute(&self, turn: u64, grant: &Grant, action: Action) -> Result<ToolReply> {
-        self.execute_with_deadline(turn, grant, action, None)
+    pub fn perform_before(
+        &self,
+        turn: u64,
+        grant: &Grant,
+        action: Action,
+        deadline: std::time::Instant,
+    ) -> ToolReply {
+        match self.execute_with_deadline(turn, grant, action, Some(deadline)) {
+            Ok(reply) => reply,
+            Err(err) => ToolReply::error(format!("{err:#}")),
+        }
     }
 
     fn execute_with_deadline(
@@ -567,10 +577,10 @@ impl Desktop {
         turn: u64,
         grant: &Grant,
         action: Action,
-        batch_deadline: Option<std::time::Instant>,
+        deadline: Option<std::time::Instant>,
     ) -> Result<ToolReply> {
-        if batch_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-            bail!("Batch timed out before completing all steps.");
+        if deadline.is_some_and(|cap| std::time::Instant::now() >= cap) {
+            bail!("Tool call timed out before completing all steps.");
         }
         match action {
             // Opening an app and waiting touch no frame and send no input: run outside the lock.
@@ -594,21 +604,21 @@ impl Desktop {
                 }))
             }
             Action::Wait(duration) => {
-                sleep_checked(duration, batch_deadline, grant)?;
+                sleep_checked(duration, deadline, grant)?;
                 Ok(ToolReply::text(format!(
                     "Waited {}ms.",
                     duration.as_millis()
                 )))
             }
-            Action::Batch(steps) => self.execute_batch(turn, grant, steps),
+            Action::Batch(steps) => self.execute_batch(turn, grant, steps, deadline),
             other => {
                 let mut state = self
                     .state
                     .lock()
                     .map_err(|_| anyhow::anyhow!("Computer Use worker failed."))?;
                 grant.check()?;
-                if batch_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-                    bail!("Batch timed out before completing all steps.");
+                if deadline.is_some_and(|cap| std::time::Instant::now() >= cap) {
+                    bail!("Tool call timed out before completing all steps.");
                 }
                 let reply = match other {
                     Action::Displays => screen::displays()?,
@@ -634,7 +644,7 @@ impl Desktop {
                     Action::Window(request) => request.perform(turn, &mut state.ui, grant)?,
                     Action::Ui(request) => request.perform(turn, &mut state.ui, grant)?,
                     Action::WaitUi(request) => {
-                        request.perform(turn, &mut state.ui, grant, batch_deadline)?
+                        request.perform(turn, &mut state.ui, grant, deadline)?
                     }
                     Action::Mouse(mouse) => {
                         grant.input(|held| mouse.perform(turn, &state.frames, held, grant))?;
@@ -658,13 +668,20 @@ impl Desktop {
         }
     }
 
-    fn execute_batch(&self, turn: u64, grant: &Grant, steps: Vec<BatchStep>) -> Result<ToolReply> {
+    fn execute_batch(
+        &self,
+        turn: u64,
+        grant: &Grant,
+        steps: Vec<BatchStep>,
+        call_deadline: Option<std::time::Instant>,
+    ) -> Result<ToolReply> {
         let total = steps.len();
         let mut results = Vec::with_capacity(total);
         let mut last_image: Option<(String, Option<String>)> = None;
-        // Stop well before the MCP bridge's 90s CALL_TIMEOUT so a timed-out
-        // batch never continues sending desktop input after the client gave up.
-        let batch_deadline = std::time::Instant::now() + MAX_BATCH_DURATION;
+        // Stop before both MAX_BATCH_DURATION and the MCP bridge's CALL_TIMEOUT
+        // (even after a long approval wait) so a timed-out batch never keeps acting.
+        let own_deadline = std::time::Instant::now() + MAX_BATCH_DURATION;
+        let batch_deadline = call_deadline.map_or(own_deadline, |cap| own_deadline.min(cap));
         for (idx, step) in steps.into_iter().enumerate() {
             let reply =
                 match self.execute_with_deadline(turn, grant, step.action, Some(batch_deadline)) {
@@ -1065,6 +1082,20 @@ mod tests {
         let start = std::time::Instant::now();
         let reply = Desktop::default().perform(1, &grant, action);
         assert!(!reply.ok);
+        assert!(start.elapsed() < std::time::Duration::from_millis(200));
+
+        // An expired call deadline (e.g. after a long approval wait) aborts immediately.
+        let fresh_grant = Grant::default();
+        let action = Action::parse(
+            "computer_batch",
+            json!({"steps": [{"tool": "wait", "args": {"ms": 5000}}]}),
+        )
+        .unwrap();
+        let expired = std::time::Instant::now() - std::time::Duration::from_millis(1);
+        let start = std::time::Instant::now();
+        let reply = Desktop::default().perform_before(1, &fresh_grant, action, expired);
+        assert!(!reply.ok);
+        assert!(reply.text.contains("timed out"), "{}", reply.text);
         assert!(start.elapsed() < std::time::Duration::from_millis(200));
     }
 }

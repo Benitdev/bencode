@@ -10,7 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -78,6 +78,8 @@ impl ToolReply {
 pub struct ToolCall {
     pub request: ToolRequest,
     pub reply: std::sync::mpsc::Sender<ToolReply>,
+    /// When the bridge stops waiting for this call (`CALL_TIMEOUT` from receipt).
+    pub deadline: Instant,
 }
 
 impl ToolCall {
@@ -251,10 +253,18 @@ fn serve(
             ToolReply::error("Unauthorized MCP tool call.")
         } else {
             let (tx, rx) = std::sync::mpsc::channel();
-            if calls.send(ToolCall { request, reply: tx }).is_err() {
+            let deadline = Instant::now() + CALL_TIMEOUT;
+            if calls
+                .send(ToolCall {
+                    request,
+                    reply: tx,
+                    deadline,
+                })
+                .is_err()
+            {
                 ToolReply::error("BenCode is closing.")
             } else {
-                rx.recv_timeout(CALL_TIMEOUT)
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .unwrap_or_else(|err| match err {
                         RecvTimeoutError::Timeout => {
                             ToolReply::error("BenCode did not answer the tool call in time.")

@@ -591,6 +591,38 @@ fn capture_with_filter(
         .context("Timed out capturing the desktop")?
 }
 
+/// RAII owner for a retained `SCContentFilter` (`+1` from `alloc`/`init`).
+/// Guarantees `release` runs on every path, including when a callback's `send`
+/// succeeds after `recv_timeout` returned and `rx_filter` is subsequently dropped.
+struct OwnedFilter(Id);
+
+// SAFETY: `SCContentFilter` is an immutable Objective-C object transferred from
+// ScreenCaptureKit's completion block to the capture worker thread.
+unsafe impl Send for OwnedFilter {}
+
+impl OwnedFilter {
+    fn raw(&self) -> Id {
+        self.0
+    }
+
+    fn into_raw(self) -> Id {
+        let raw = self.0;
+        std::mem::forget(self);
+        raw
+    }
+}
+
+impl Drop for OwnedFilter {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` holds an owned `+1` retain count from `alloc`/`init`.
+            unsafe {
+                let _: () = msg_send![self.0, release];
+            }
+        }
+    }
+}
+
 fn modern_capture(
     manager: &'static Class,
     source: Source,
@@ -598,14 +630,14 @@ fn modern_capture(
     source_rect: Option<CGRect>,
     format: ImageFormat,
 ) -> Result<(EncodedImage, Option<Id>)> {
-    let (tx_filter, rx_filter) = mpsc::channel::<Result<usize>>();
+    let (tx_filter, rx_filter) = mpsc::channel::<Result<OwnedFilter>>();
     unsafe {
         let content_class =
             Class::get("SCShareableContent").context("Missing SCShareableContent.")?;
         let filter_class = Class::get("SCContentFilter").context("Missing SCContentFilter.")?;
         let completion = ConcreteBlock::new(move |content: Id, error: Id| {
             objc::rc::autoreleasepool(|| {
-                let build = || -> Result<usize> {
+                let build = || -> Result<OwnedFilter> {
                     if content.is_null() {
                         return Err(capture_error(error));
                     }
@@ -644,13 +676,9 @@ fn modern_capture(
                     if filter.is_null() {
                         bail!("ScreenCaptureKit could not create a capture filter.");
                     }
-                    Ok(filter as usize)
+                    Ok(OwnedFilter(filter))
                 };
-                let result = build();
-                if let Err(std::sync::mpsc::SendError(Ok(ptr))) = tx_filter.send(result) {
-                    // Receiver already timed out and dropped; release the retained filter.
-                    let _: () = msg_send![ptr as Id, release];
-                }
+                let _ = tx_filter.send(build());
             });
         })
         .copy();
@@ -675,23 +703,19 @@ fn modern_capture(
 
     let filter = rx_filter
         .recv_timeout(Duration::from_secs(12))
-        .context("Timed out querying ScreenCaptureKit content")?? as Id;
+        .context("Timed out querying ScreenCaptureKit content")??;
     let single_window = matches!(source, Source::Window { .. });
-    let captured = capture_with_filter(manager, filter, size, source_rect, single_window, format);
-    match (captured, source) {
-        (Ok(img), Source::Display(_)) => Ok((img, Some(filter))),
-        (Ok(img), Source::Window { .. }) => {
-            unsafe {
-                let _: () = msg_send![filter, release];
-            }
-            Ok((img, None))
-        }
-        (Err(err), _) => {
-            unsafe {
-                let _: () = msg_send![filter, release];
-            }
-            Err(err)
-        }
+    let img = capture_with_filter(
+        manager,
+        filter.raw(),
+        size,
+        source_rect,
+        single_window,
+        format,
+    )?;
+    match source {
+        Source::Display(_) => Ok((img, Some(filter.into_raw()))),
+        Source::Window { .. } => Ok((img, None)),
     }
 }
 

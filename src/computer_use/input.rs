@@ -264,9 +264,8 @@ impl Mouse {
         // Hover first when moving from elsewhere so tracking areas, menus and
         // web views register pointer entry; check the real system cursor so
         // physical mouse movement by the user never misdirects scrolls/clicks.
-        let already_there = pointer(&source)
-            .ok()
-            .is_some_and(|p| (p.x - position.x).abs() <= 2.0 && (p.y - position.y).abs() <= 2.0);
+        let live_pointer = pointer(&source).ok();
+        let already_there = live_pointer.is_some_and(|p| within_tolerance(p, position, 2.0));
         if held.buttons.is_empty()
             && !already_there
             && matches!(
@@ -312,7 +311,10 @@ impl Mouse {
                 return Ok(());
             }
             MouseAction::Scroll { delta_x, delta_y } => {
-                if !already_there {
+                // Quartz delivers scroll events at the exact current cursor, so
+                // only skip moving when already on the exact requested point.
+                let exact_there = live_pointer.is_some_and(|p| within_tolerance(p, position, 0.25));
+                if !exact_there {
                     post(&move_event(position)?);
                     // Quartz puts the scroll event at the newly moved pointer.
                     std::thread::sleep(Duration::from_millis(15));
@@ -346,7 +348,7 @@ pub fn click_point(position: CGPoint, count: i64, held: &mut Held, grant: &Grant
     grant.check()?;
     let already_there = pointer(&source)
         .ok()
-        .is_some_and(|p| (p.x - position.x).abs() <= 2.0 && (p.y - position.y).abs() <= 2.0);
+        .is_some_and(|p| within_tolerance(p, position, 2.0));
     if held.buttons.is_empty() && !already_there {
         post(&mouse_event(
             &source,
@@ -372,6 +374,10 @@ pub fn click_point(position: CGPoint, count: i64, held: &mut Held, grant: &Grant
     }
     held.last_pointer = Some(position);
     Ok(())
+}
+
+fn within_tolerance(a: CGPoint, b: CGPoint, tol: f64) -> bool {
+    (a.x - b.x).abs() <= tol && (a.y - b.y).abs() <= tol
 }
 
 fn check_button_free(buttons: &[MouseButton], button: MouseButton) -> Result<()> {
@@ -793,5 +799,13 @@ mod tests {
         )
         .unwrap();
         assert!(!command_up.get_flags().contains(Flags::CGEventFlagCommand));
+
+        // 1pt shift across a pane boundary fails scroll tolerance (0.25) even though
+        // it sits within hover tolerance (2.0).
+        let p = CGPoint::new(100.0, 200.0);
+        let across_border = CGPoint::new(101.0, 200.0);
+        assert!(within_tolerance(p, across_border, 2.0));
+        assert!(!within_tolerance(p, across_border, 0.25));
+        assert!(within_tolerance(p, p, 0.25));
     }
 }
