@@ -305,6 +305,13 @@ impl LineParser for ClaudeParser {
             }
             Some("user") => self.on_user(&rec, &mut events),
             Some("control_request") => on_control_request(&rec, &mut events),
+            Some("control_cancel_request") => {
+                if let Some(request_id) = str_field(&rec, "request_id") {
+                    events.push(AgentEvent::PermissionCancelled {
+                        request_id: request_id.to_string(),
+                    });
+                }
+            }
             Some("tool_progress") => self.on_tool_progress(&rec, &mut events),
             // A resumed session whose background tasks died with the last
             // process (Stop, quit) first answers their notifications in a
@@ -1188,6 +1195,14 @@ mod tests {
 
         let deny: Value = serde_json::from_str(&permission_response(req, false)).unwrap();
         assert_eq!(deny["response"]["response"]["behavior"], "deny");
+
+        let cancelled = parse_all(&[r#"{"type":"control_cancel_request","request_id":"r1"}"#]);
+        assert_eq!(
+            cancelled,
+            vec![AgentEvent::PermissionCancelled {
+                request_id: "r1".into(),
+            }]
+        );
     }
 
     #[test]

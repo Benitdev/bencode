@@ -19,7 +19,9 @@ const TRIGGER_FIELDS: [&str; 8] = [
     "created",
     "updated",
 ];
-const MAX_RESULTS: u32 = 50;
+const MAX_RESULTS: u32 = 100;
+/// Cap on pages fetched while seeding a new watch (`5 * 100 = SEEN_KEPT`).
+const SEED_MAX_PAGES: usize = 5;
 
 fn text(value: &Value, key: &str) -> String {
     value
@@ -88,7 +90,14 @@ pub fn assigned_jql(project: &str) -> String {
 }
 
 /// The events `trigger` watches for; `None` while Jira is not connected.
-pub fn poll(trigger: &HabitTrigger, label: &str) -> Option<Result<Vec<TriggerEvent>, String>> {
+/// When `seeding` is true (first poll before arming), paginates up to
+/// `SEED_MAX_PAGES` so existing assigned issues beyond the first page are
+/// remembered and never fire later on unrelated comments.
+pub fn poll(
+    trigger: &HabitTrigger,
+    label: &str,
+    seeding: bool,
+) -> Option<Result<Vec<TriggerEvent>, String>> {
     let (site, me) = match crate::jira::trigger_connection()? {
         Ok(found) => found,
         Err(err) => return Some(Err(err)),
@@ -96,8 +105,42 @@ pub fn poll(trigger: &HabitTrigger, label: &str) -> Option<Result<Vec<TriggerEve
     let result = match trigger.kind? {
         TriggerKind::JiraAssigned => {
             let jql = assigned_jql(&trigger.target);
-            crate::jira::trigger_search(&jql, &TRIGGER_FIELDS, MAX_RESULTS)
-                .map(|data| parse_assigned(&data, &site, &me, &trigger.target, label))
+            let max_pages = if seeding { SEED_MAX_PAGES } else { 1 };
+            let mut events = Vec::new();
+            let mut token: Option<String> = None;
+            let mut err_out = None;
+            for _ in 0..max_pages {
+                match crate::jira::trigger_search(
+                    &jql,
+                    &TRIGGER_FIELDS,
+                    MAX_RESULTS,
+                    token.as_deref(),
+                ) {
+                    Ok(data) => {
+                        events.extend(parse_assigned(&data, &site, &me, &trigger.target, label));
+                        let is_last = data.get("isLast").and_then(Value::as_bool).unwrap_or(false);
+                        token = (!is_last)
+                            .then(|| {
+                                data.get("nextPageToken")
+                                    .and_then(Value::as_str)
+                                    .filter(|t| !t.is_empty())
+                                    .map(str::to_string)
+                            })
+                            .flatten();
+                        if token.is_none() {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        err_out = Some(err);
+                        break;
+                    }
+                }
+            }
+            match err_out {
+                Some(err) => Err(err),
+                None => Ok(events),
+            }
         }
         _ => Ok(Vec::new()),
     };

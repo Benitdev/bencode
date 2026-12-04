@@ -193,31 +193,21 @@ fn load_page(project: &str, db_file: Option<std::path::PathBuf>) -> PageLoad {
             sessions: HashMap::new(),
             activity: HashMap::new(),
         };
-        let active_sessions = db_file
+        let active_sessions: Vec<(String, String, i64)> = db_file
             .map(|file| AppDb::open_reader(&file)?.list_active_session_dirs())
             .transpose()?
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, cwd, updated_at)| {
+                let expanded = crate::db::expand_home(&cwd).to_string_lossy().into_owned();
+                (id, expanded, updated_at)
+            })
+            .collect();
         for tree in trees.iter().filter(|t| !t.is_main) {
             let mut ids = Vec::new();
             let mut last = None;
-            for (id, cwd, updated_at) in &active_sessions {
-                let expanded = if cwd == "~" {
-                    std::env::var_os("HOME")
-                        .map(|h| std::path::PathBuf::from(h).to_string_lossy().into_owned())
-                        .unwrap_or_else(|| cwd.clone())
-                } else if let Some(rest) = cwd.strip_prefix("~/") {
-                    std::env::var_os("HOME")
-                        .map(|h| {
-                            std::path::PathBuf::from(h)
-                                .join(rest)
-                                .to_string_lossy()
-                                .into_owned()
-                        })
-                        .unwrap_or_else(|| cwd.clone())
-                } else {
-                    cwd.clone()
-                };
-                if is_path_in_project(&expanded, &tree.path) {
+            for (id, expanded, updated_at) in &active_sessions {
+                if is_path_in_project(expanded, &tree.path) {
                     ids.push(id.clone());
                     last = Some(last.map_or(*updated_at, |prev: i64| prev.max(*updated_at)));
                 }

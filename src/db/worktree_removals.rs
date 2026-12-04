@@ -43,7 +43,7 @@ pub struct SessionBeforeRemoval {
     pub detached_cwd: String,
 }
 
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     if path == "~" {
         return home().unwrap_or_else(|| PathBuf::from(path));
@@ -68,17 +68,6 @@ impl AppDb {
             .into_iter()
             .map(|(id, _)| id)
             .collect())
-    }
-
-    /// When a thread last worked in the worktree at `path` (ms), archived
-    /// ones included; `None` when none has.
-    #[cfg(test)]
-    pub fn worktree_last_activity(&self, path: &str) -> Result<Option<i64>> {
-        Ok(self
-            .sessions_in_worktree(path)?
-            .into_iter()
-            .map(|(_, at)| at)
-            .max())
     }
 
     /// Every active session's `(id, effective_cwd, updated_at)` where
@@ -413,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn last_activity_is_the_latest_thread_in_the_worktree() {
+    fn list_active_session_dirs_reports_latest_activity_per_worktree() {
         let mut linked = row("linked", "/p", Some("/p-worktrees/a"));
         linked.updated_at = 10;
         let mut nested = row("nested", "/p-worktrees/a/src", None);
@@ -421,11 +410,16 @@ mod tests {
         let mut other = row("other", "/p", None);
         other.updated_at = 99;
         let db = db_with(&[linked, nested, other]);
-        assert_eq!(
-            db.worktree_last_activity("/p-worktrees/a").unwrap(),
-            Some(30)
-        );
-        assert_eq!(db.worktree_last_activity("/p-worktrees/b").unwrap(), None);
+        let active = db.list_active_session_dirs().unwrap();
+        let latest = |wt: &str| {
+            active
+                .iter()
+                .filter(|(_, cwd, _)| contains_working_dir(wt, cwd))
+                .map(|(_, _, at)| *at)
+                .max()
+        };
+        assert_eq!(latest("/p-worktrees/a"), Some(30));
+        assert_eq!(latest("/p-worktrees/b"), None);
     }
 
     #[test]

@@ -990,6 +990,62 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_the_agent_withdraws_is_cancelled() {
+        let ask = |id: u64, call: &str| {
+            json!({
+                "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+                "params": {
+                    "toolCall": { "toolCallId": call, "kind": "execute", "title": "Run it" },
+                    "options": [{ "optionId": "allow_once" }, { "optionId": "reject_once" }],
+                },
+            })
+            .to_string()
+        };
+        let asked = |events: &[AgentEvent]| {
+            events
+                .iter()
+                .find_map(|event| match event {
+                    AgentEvent::PermissionRequest(request) => Some(request.request_id.clone()),
+                    _ => None,
+                })
+                .expect("a permission request")
+        };
+        let cancelled = |events: &[AgentEvent]| -> Vec<String> {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    AgentEvent::PermissionCancelled { request_id } => Some(request_id.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // `$/cancelRequest` withdraws the request it names, only once.
+        let mut parser = bound(PermissionPolicy::Ask);
+        let first = asked(&parser.parse_line(&ask(7, "call-a")));
+        let cancel =
+            json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": 7 } })
+                .to_string();
+        assert_eq!(cancelled(&parser.parse_line(&cancel)), [first]);
+        assert!(cancelled(&parser.parse_line(&cancel)).is_empty());
+
+        // A tool call that finishes while its prompt waits withdraws it.
+        let second = asked(&parser.parse_line(&ask(8, "call-b")));
+        let done = json!({ "jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "ses-1",
+            "update": { "sessionUpdate": "tool_call_update", "toolCallId": "call-b", "status": "failed" } } })
+        .to_string();
+        let events = parser.parse_line(&done);
+        assert_eq!(cancelled(&events), [second]);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ToolCallFinish { .. })),
+            "the call still finishes: {events:?}"
+        );
+    }
+
+    #[test]
     fn access_modes_answer_by_themselves() {
         let options = ["allow-once", "allow-always", "reject-once"];
         assert_eq!(auto_option(PermissionPolicy::Ask, "edit", &options), None);

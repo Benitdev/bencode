@@ -359,7 +359,7 @@ pub fn habit_trigger(value: &Value) -> Result<Option<HabitTrigger>, String> {
     if value.is_null() {
         return Ok(None);
     }
-    let kinds = TriggerKind::ALL.map(TriggerKind::id).join(", ");
+    let kinds = TriggerKind::HABIT_ALL.map(TriggerKind::id).join(", ");
     let input = value
         .as_object()
         .ok_or_else(|| format!("trigger must be an object like {{\"kind\":\"github.prOpened\",\"repo\":\"owner/name\"}}; kind is one of {kinds}"))?;
@@ -367,6 +367,7 @@ pub fn habit_trigger(value: &Value) -> Result<Option<HabitTrigger>, String> {
         .get("kind")
         .and_then(Value::as_str)
         .and_then(TriggerKind::parse)
+        .filter(|kind| TriggerKind::HABIT_ALL.contains(kind))
         .ok_or_else(|| format!("trigger.kind must be one of {kinds}"))?;
     let unknown: Vec<&str> = input
         .keys()
@@ -557,7 +558,7 @@ impl Watch {
         watch.map_or(now, |watch| watch.polled_at) - OVERLAP_MS
     }
 
-    fn remember(&mut self, key: &str) {
+    pub fn remember(&mut self, key: &str) {
         if !self.has_seen(key) {
             self.seen.push_back(key.to_string());
         }
@@ -784,6 +785,9 @@ mod tests {
             json!({ "kind": "github.checksFailed", "everyMinutes": 1 }),
             json!({ "kind": "github.checksFailed", "label": "x" }),
             json!("github.checksFailed"),
+            // Automations' kinds, which a habit does not offer.
+            json!({ "kind": "github.assigned" }),
+            json!({ "kind": "jira.assigned", "project": "SHOP" }),
         ] {
             assert!(habit_trigger(&bad).is_err(), "{bad}");
         }

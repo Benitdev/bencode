@@ -50,6 +50,9 @@ fn login(value: &Value, key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// Cap on pages fetched while seeding a new watch (`5 * 100 = SEEN_KEPT`).
+const SEED_MAX_PAGES: usize = 5;
+
 /// The events `trigger` watches for, since `since` where the source can
 /// say; `known` names event keys already handled, so a label is traced to
 /// whoever added it only once. `handle` is the bot's (`mention_handle`).
@@ -59,17 +62,20 @@ pub fn poll(
     since: i64,
     known: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<TriggerEvent>, String> {
-    poll_in(&home(), trigger, handle, since, "", known)
+    poll_in(&home(), trigger, handle, since, "", false, known)
 }
 
 /// Like [`poll`], running `gh` in `cwd` so the project's configured GitHub
 /// account is used, and optionally filtering assigned issues by `label`.
+/// When `seeding` is true (first poll before arming), `GitHubAssigned`
+/// paginates up to `SEED_MAX_PAGES` so older assigned issues are remembered.
 pub fn poll_in(
     cwd: &Path,
     trigger: &HabitTrigger,
     handle: &str,
     since: i64,
     label: &str,
+    seeding: bool,
     known: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<TriggerEvent>, String> {
     let Some(kind) = trigger.kind else {
@@ -120,18 +126,27 @@ pub fn poll_in(
             if !repo.is_empty() {
                 search.push_str(&format!(" repo:{repo}"));
             }
-            let out = gh(
-                cwd,
-                &[
-                    "api",
-                    "graphql",
-                    "-f",
-                    &format!("query={ASSIGNED_ISSUES_QUERY}"),
-                    "-f",
-                    &format!("q={search}"),
-                ],
-            )?;
-            parse_assigned(&out, &owner, label)
+            let max_pages = if seeding { SEED_MAX_PAGES } else { 1 };
+            let mut all = Vec::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..max_pages {
+                let query_arg = format!("query={ASSIGNED_ISSUES_QUERY}");
+                let q_arg = format!("q={search}");
+                let after_arg = cursor.as_deref().map(|c| format!("after={c}"));
+                let mut args = vec!["api", "graphql", "-f", &query_arg, "-f", &q_arg];
+                if let Some(after) = after_arg.as_deref() {
+                    args.push("-f");
+                    args.push(after);
+                }
+                let out = gh(cwd, &args)?;
+                let (page, next) = parse_assigned_page(&out, &owner, label)?;
+                all.extend(page);
+                cursor = next;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            Ok(all)
         }
         TriggerKind::GitHubMention => {
             let since = iso(since);
@@ -184,10 +199,12 @@ pub fn poll_in(
     }
 }
 
-const ASSIGNED_ISSUES_QUERY: &str = "query($q: String!) { search(query: $q, type: ISSUE, first: 50) { \
+const ASSIGNED_ISSUES_QUERY: &str = "query($q: String!, $after: String) { search(query: $q, type: ISSUE, first: 100, after: $after) { \
+    pageInfo { hasNextPage endCursor } \
     nodes { ... on Issue { number title url body updatedAt createdAt \
     author { login } repository { nameWithOwner } \
-    labels(first: 20) { nodes { name } } } } } }";
+    labels(first: 20) { nodes { name } } \
+    timelineItems(itemTypes: [ASSIGNED_EVENT], last: 1) { nodes { ... on AssignedEvent { createdAt } } } } } } }";
 
 const CHECKS_QUERY: &str = "query($q: String!) { search(query: $q, type: ISSUE, first: 30) { \
     nodes { ... on PullRequest { number title url body headRefOid \
@@ -292,9 +309,19 @@ pub fn parse_failing(json: &str, owner: &str) -> Result<Vec<TriggerEvent>, Strin
 }
 
 /// `ASSIGNED_ISSUES_QUERY`: open issues assigned to `owner`, optionally
-/// filtered by `label`. Uses `updatedAt` as `at` so assigning an older
-/// issue after the trigger is armed still fires once.
+/// filtered by `label`. Uses the latest `AssignedEvent.createdAt` (falling
+/// back to `createdAt`, then `updatedAt`) so unrelated comments on an old
+/// assigned issue never make it look newly assigned.
+#[cfg(test)]
 pub fn parse_assigned(json: &str, owner: &str, label: &str) -> Result<Vec<TriggerEvent>, String> {
+    parse_assigned_page(json, owner, label).map(|(events, _)| events)
+}
+
+fn parse_assigned_page(
+    json: &str,
+    owner: &str,
+    label: &str,
+) -> Result<(Vec<TriggerEvent>, Option<String>), String> {
     let data: Value = serde_json::from_str(json).map_err(|_| "gh sent an unreadable search")?;
     if let Some(error) = data
         .get("errors")
@@ -304,12 +331,20 @@ pub fn parse_assigned(json: &str, owner: &str, label: &str) -> Result<Vec<Trigge
         return Err(format!("GitHub: {}", text(error, "message")));
     }
     let label = label.trim();
+    let next_cursor = data
+        .pointer("/data/search/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        .filter(|has_next| *has_next)
+        .and_then(|_| data.pointer("/data/search/pageInfo/endCursor"))
+        .and_then(Value::as_str)
+        .filter(|cursor| !cursor.is_empty())
+        .map(str::to_string);
     let nodes = data
         .pointer("/data/search/nodes")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    Ok(nodes
+    let events = nodes
         .iter()
         .filter_map(|issue| {
             let number = issue.get("number")?.as_i64()?;
@@ -326,6 +361,9 @@ pub fn parse_assigned(json: &str, owner: &str, label: &str) -> Result<Vec<Trigge
                 }
             }
             let author = login(issue, "author");
+            let assigned_at = issue
+                .pointer("/timelineItems/nodes/0")
+                .and_then(|node| ms(node, "createdAt"));
             Some(TriggerEvent {
                 key: format!("github:assigned:{}#{number}", repo.to_ascii_lowercase()),
                 kind: TriggerKind::GitHubAssigned,
@@ -334,10 +372,13 @@ pub fn parse_assigned(json: &str, owner: &str, label: &str) -> Result<Vec<Trigge
                 body: text(issue, "body"),
                 by_owner: author.eq_ignore_ascii_case(owner),
                 author,
-                at: ms(issue, "updatedAt").or_else(|| ms(issue, "createdAt")),
+                at: assigned_at
+                    .or_else(|| ms(issue, "createdAt"))
+                    .or_else(|| ms(issue, "updatedAt")),
             })
         })
-        .collect())
+        .collect();
+    Ok((events, next_cursor))
 }
 
 /// `GET repos/{repo}/issues/comments`: those that say `@handle`.
@@ -536,21 +577,27 @@ mod tests {
 
     #[test]
     fn assigned_issues_parse_with_optional_label_filter() {
-        let json = r#"{"data":{"search":{"nodes":[
+        let json = r#"{"data":{"search":{"pageInfo":{"hasNextPage":true,"endCursor":"cur-2"},"nodes":[
             {"number":15,"title":"Fix crash","url":"https://github.com/acme/shop/issues/15","body":"stack trace",
              "author":{"login":"alice"},"repository":{"nameWithOwner":"acme/shop"},
-             "createdAt":"2026-11-01T01:00:00Z","updatedAt":"2026-11-29T03:00:00Z",
+             "createdAt":"2026-11-01T01:00:00Z","updatedAt":"2026-11-29T05:00:00Z",
+             "timelineItems":{"nodes":[{"createdAt":"2026-11-29T03:00:00Z"}]},
              "labels":{"nodes":[{"name":"bug"},{"name":"urgent"}]}},
             {"number":16,"title":"Docs","url":"https://github.com/acme/docs/issues/16","body":"",
              "author":{"login":"Me"},"repository":{"nameWithOwner":"acme/docs"},
-             "updatedAt":"2026-11-29T04:00:00Z","labels":{"nodes":[]}}
+             "createdAt":"2026-11-28T04:00:00Z","updatedAt":"2026-11-29T04:00:00Z",
+             "timelineItems":{"nodes":[]},"labels":{"nodes":[]}}
         ]}}}"#;
-        let all = parse_assigned(json, "me", "").unwrap();
+        let (all, cursor) = parse_assigned_page(json, "me", "").unwrap();
+        assert_eq!(cursor.as_deref(), Some("cur-2"));
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].key, "github:assigned:acme/shop#15");
         assert_eq!(all[0].title, "acme/shop#15: Fix crash");
         assert!(!all[0].by_owner && all[1].by_owner);
+        // Uses AssignedEvent.createdAt rather than updatedAt (later comment).
         assert_eq!(all[0].at, Some(1_795_921_200_000));
+        // Falls back to createdAt when no AssignedEvent exists.
+        assert_eq!(all[1].at, Some(1_795_838_400_000));
         let bugs = parse_assigned(json, "me", "BUG").unwrap();
         assert_eq!(bugs.len(), 1);
         assert_eq!(bugs[0].key, "github:assigned:acme/shop#15");

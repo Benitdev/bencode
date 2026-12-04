@@ -34,6 +34,21 @@ tagging (`docs/releasing.md`).
   settlement and proper `Stat` error propagation; `bencode-host` recovers
   cleanly from torn UTF-8/JSONL run journals; and worktree/project SQLite
   queries, diff syntax highlighting, and file tree/Inbox redraws are faster.
+- An event that matches a trigger is remembered only once its run exists:
+  editing or toggling the automation mid-poll, or a failed save, leaves it
+  for the next poll instead of losing it. Turning on an "assigned to me"
+  trigger learns every issue already assigned (up to 500), and a GitHub
+  issue counts from when it was assigned, so a comment on an old one no
+  longer starts a run.
+- A permission or question the agent withdraws (Claude, Grok, Antigravity)
+  or whose tool call ends leaves the queue, so it no longer hides the next
+  one.
+- Text recapped when a thread moves to another agent, and cards, are no
+  longer scanned for `/skill`, `@file` or `@note`: only what you type is.
+- Undo All undoes a turn that grew or created a file past the snapshot
+  limit again; a file it cannot undo is named with the reason.
+- Habits refuse the automation-only trigger kinds; event titles in thread
+  names and run history stay on one line.
 
 ## [0.2.15] - 2026-12-04
 

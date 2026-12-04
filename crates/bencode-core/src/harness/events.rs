@@ -141,6 +141,12 @@ pub enum AgentEvent {
         patch: Option<EditPatch>,
     },
     PermissionRequest(PermissionRequest),
+    /// A previously emitted [`PermissionRequest`] was cancelled by the harness
+    /// (e.g. Claude `control_cancel_request`, ACP `$/cancelRequest`, or the
+    /// tool call finished without waiting for an answer).
+    PermissionCancelled {
+        request_id: String,
+    },
     /// A subagent's step, on the Agent call `call_id` that spawned it
     /// (MonoCode `agent.step`).
     AgentStep {

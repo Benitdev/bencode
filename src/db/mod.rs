@@ -23,6 +23,7 @@ pub use orchestration::{OrchestrationSummary, OrchestrationTask, TaskTone};
 pub use reminders::Reminder;
 pub use work_item::{LinkedWorkItem, WorkItemKind};
 pub use worktree_removals::SessionBeforeRemoval;
+pub(crate) use worktree_removals::expand_home;
 pub use writer::DbWriter;
 
 pub use schedule::{ALL_PAUSED, DEFAULT_GRACE_MINUTES, INTERRUPTED, MISSED, NOT_STARTED};

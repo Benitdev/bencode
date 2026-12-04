@@ -13,7 +13,9 @@ use gpui::Context;
 use jiff::tz::TimeZone;
 
 use super::agent::TurnInput;
-use super::automation_triggers::{event_block, event_prompt, linked_work_item};
+use super::automation_triggers::{
+    event_block, event_prompt, linked_work_item, sanitize_single_line,
+};
 use super::automations::{WorkingCopy, draft_is_valid, grace_minutes};
 use super::session_folders::{FolderTarget, place_session};
 use super::{AutomationLink, BenCodeApp, PermissionMode, now_ms, unique_id};
@@ -211,12 +213,15 @@ impl BenCodeApp {
     /// Starts an automation run triggered by an external event (Backlog, Jira, GitHub).
     pub(crate) fn start_event_automation_run(
         &mut self,
+        trigger_key: String,
         auto: AutomationRow,
         trigger: EventTrigger,
         event: TriggerEvent,
         cx: &mut Context<Self>,
     ) {
         let now = now_ms();
+        let clean_title = sanitize_single_line(&event.title);
+        let event_key = event.key.clone();
         let run = AutomationRunRow {
             id: unique_id("run"),
             automation_id: auto.id.clone(),
@@ -229,12 +234,12 @@ impl BenCodeApp {
             session_id: None,
             error: None,
             dismissed_at: None,
-            event_summary: Some(event.title.clone()),
+            event_summary: Some(clean_title.clone()),
         };
         let event_run = EventRun {
             display_text: event_prompt(&auto.prompt, &trigger, &event),
             event_block: event_block(&trigger, &event),
-            title: format!("{} — {}", auto.name, event.title),
+            title: format!("{} — {clean_title}", auto.name),
             link: linked_work_item(&event),
         };
         self.db_then(
@@ -242,10 +247,12 @@ impl BenCodeApp {
             move |db| db.create_automation_run(&run).map(|()| run.id),
             move |app, created, cx| match created {
                 Ok(run_id) => {
+                    app.finish_automation_trigger_event(trigger_key, event_key, true, cx);
                     app.launch_automation_run(&auto, &run_id, Some(event_run), cx);
                     app.refresh_automations(cx);
                 }
                 Err(err) => {
+                    app.finish_automation_trigger_event(trigger_key, event_key, false, cx);
                     log::error!("create_automation_run (event) failed: {err:#}");
                 }
             },

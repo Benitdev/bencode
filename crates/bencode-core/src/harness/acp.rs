@@ -184,6 +184,10 @@ pub struct AcpParser {
     awaiting_tools: bool,
     /// The end of the running prompt's reply, for `Dialect::usage_limit`.
     reply_tail: String,
+    /// Pending user-prompted JSON-RPC request ids (`id` JSON -> emitted `request_id`).
+    pending_permissions: HashMap<String, String>,
+    /// Pending permission `request_id`s associated with an open tool `call_id`.
+    pending_tool_permissions: HashMap<String, String>,
     replies: Vec<String>,
 }
 
@@ -219,6 +223,8 @@ impl AcpParser {
             finishing: None,
             awaiting_tools: false,
             reply_tail: String::new(),
+            pending_permissions: HashMap::new(),
+            pending_tool_permissions: HashMap::new(),
             replies: Vec::new(),
         }
     }
@@ -514,6 +520,16 @@ impl AcpParser {
     }
 
     fn on_notification(&mut self, method: &str, params: &Value, events: &mut Vec<AgentEvent>) {
+        if method == "$/cancelRequest" {
+            if let Some(id) = params.get("id")
+                && let Some(request_id) = self.pending_permissions.remove(&id.to_string())
+            {
+                self.pending_tool_permissions
+                    .retain(|_, req| req != &request_id);
+                events.push(AgentEvent::PermissionCancelled { request_id });
+            }
+            return;
+        }
         let update = match method {
             "session/update" | "_x.ai/session/update" | "x.ai/session/update" => params,
             "_x.ai/session_notification" | "x.ai/session_notification" => {
@@ -633,6 +649,10 @@ impl AcpParser {
         if let Some(status @ ("completed" | "failed")) = status
             && self.finished_tools.insert(id.clone())
         {
+            if let Some(request_id) = self.pending_tool_permissions.remove(&id) {
+                self.pending_permissions.retain(|_, req| req != &request_id);
+                events.push(AgentEvent::PermissionCancelled { request_id });
+            }
             events.push(AgentEvent::ToolCallFinish {
                 id,
                 output: tool_detail(update, tool),
@@ -676,8 +696,11 @@ impl AcpParser {
                     .and_then(|q| str_field(q, "header").or_else(|| str_field(q, "question")))
                     .unwrap_or("Question")
                     .to_string();
+                let request_id = json!({ "id": id, "question": true }).to_string();
+                self.pending_permissions
+                    .insert(id.to_string(), request_id.clone());
                 events.push(AgentEvent::PermissionRequest(PermissionRequest {
-                    request_id: json!({ "id": id, "question": true }).to_string(),
+                    request_id,
                     tool: QUESTION_TOOL.into(),
                     description,
                     input: json!({ "questions": questions }),
@@ -739,13 +762,20 @@ impl AcpParser {
             return;
         }
         let input = fields.summary_input();
+        let request_id = json!({
+            "id": id,
+            "allow": option_id(true, &options),
+            "deny": option_id(false, &options),
+        })
+        .to_string();
+        self.pending_permissions
+            .insert(id.to_string(), request_id.clone());
+        if let Some(call_id) = fields.call_id.clone().filter(|_| kind != "plan") {
+            self.pending_tool_permissions
+                .insert(call_id, request_id.clone());
+        }
         events.push(AgentEvent::PermissionRequest(PermissionRequest {
-            request_id: json!({
-                "id": id,
-                "allow": option_id(true, &options),
-                "deny": option_id(false, &options),
-            })
-            .to_string(),
+            request_id,
             description: fields
                 .title
                 .clone()
@@ -773,12 +803,15 @@ impl AcpParser {
             .or_else(|| str_field(params, "message"))
             .unwrap_or("Question")
             .to_string();
+        let request_id = json!({
+            "id": id,
+            "elicitation": { "fields": fields },
+        })
+        .to_string();
+        self.pending_permissions
+            .insert(id.to_string(), request_id.clone());
         events.push(AgentEvent::PermissionRequest(PermissionRequest {
-            request_id: json!({
-                "id": id,
-                "elicitation": { "fields": fields },
-            })
-            .to_string(),
+            request_id,
             tool: QUESTION_TOOL.into(),
             description,
             input: json!({

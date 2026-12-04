@@ -29,6 +29,8 @@ const BODY_KEPT_CHARS: usize = 4_000;
 
 #[derive(Default)]
 pub struct AutomationTriggerPoller {
+    /// True while any serialized background job (`poll_all`, `flush`, or `prune`)
+    /// owns `automation-triggers.json`.
     polling: bool,
     /// When each trigger is next polled, by `<automation_id>/<trigger_id>`.
     next_poll: HashMap<String, i64>,
@@ -39,8 +41,14 @@ pub struct AutomationTriggerPoller {
     /// Automation IDs reset while a poll was already in flight, so the landing
     /// snapshot never restores stale timers/errors or launches obsolete runs.
     pending_resets: HashSet<String>,
-    /// Set when a fresh poll was requested while one was already in flight.
+    /// Set when a fresh poll was requested while a background job was in flight.
     repoll_needed: bool,
+    /// `(trigger_key, event_key)` currently waiting on `create_automation_run`,
+    /// so a concurrent repoll never launches duplicates before DB insert lands.
+    in_flight_events: HashSet<(String, String)>,
+    /// `(trigger_key, event_key)` confirmed (run created or skipped by Pause all)
+    /// and queued to be persisted into `automation-triggers.json`.
+    confirmed_seen: Vec<(String, String)>,
 }
 
 impl AutomationTriggerPoller {
@@ -85,8 +93,8 @@ fn home_dir() -> PathBuf {
 }
 
 /// Collapses newlines and neutralizes `<event` / `</event` tags so untrusted
-/// tracker fields cannot break out of the `<event>` fence.
-fn sanitize_single_line(raw: &str) -> String {
+/// tracker fields cannot break out of the `<event>` fence or single-line rows.
+pub(crate) fn sanitize_single_line(raw: &str) -> String {
     let flat: String = raw
         .chars()
         .map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
@@ -165,7 +173,7 @@ pub fn linked_work_item(event: &TriggerEvent) -> Option<LinkedWorkItem> {
 }
 
 struct Polled {
-    runs: Vec<(AutomationRow, EventTrigger, TriggerEvent)>,
+    runs: Vec<(String, AutomationRow, EventTrigger, TriggerEvent)>,
     next_poll: HashMap<String, i64>,
     backoff: HashMap<String, Backoff>,
     errors: BTreeMap<String, String>,
@@ -184,6 +192,72 @@ impl BenCodeApp {
                     return;
                 }
                 cx.background_executor().timer(TICK).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Marks an event as handled (or releases it on DB error) after
+    /// `create_automation_run` completes, persisting confirmed keys through the
+    /// poller's serialized writer.
+    pub(crate) fn finish_automation_trigger_event(
+        &mut self,
+        trigger_key: String,
+        event_key: String,
+        created: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let pair = (trigger_key, event_key);
+        self.automations
+            .trigger_poller
+            .in_flight_events
+            .remove(&pair);
+        if created {
+            self.automations.trigger_poller.confirmed_seen.push(pair);
+            self.flush_automation_trigger_memory(cx);
+        }
+    }
+
+    /// Persists queued `confirmed_seen` keys to `automation-triggers.json`
+    /// while holding `polling = true` so no concurrent poll or prune can race.
+    fn flush_automation_trigger_memory(&mut self, cx: &mut Context<Self>) {
+        if !self.owns_data_folder()
+            || self.automations.trigger_poller.polling
+            || self.automations.trigger_poller.confirmed_seen.is_empty()
+        {
+            return;
+        }
+        let Some(memory) = crate::storage::data_dir().map(|dir| dir.join(MEMORY_FILE)) else {
+            return;
+        };
+        let to_save = std::mem::take(&mut self.automations.trigger_poller.confirmed_seen);
+        self.automations.trigger_poller.polling = true;
+        let task = cx.background_executor().spawn(async move {
+            let mut mem = triggers::load_memory(&memory);
+            let before = mem.clone();
+            for (trigger_key, event_key) in &to_save {
+                if let Some(watch) = mem.get_mut(trigger_key) {
+                    watch.remember(event_key);
+                }
+            }
+            if mem != before
+                && let Err(err) = triggers::save_memory(&memory, &mem)
+            {
+                log::warn!("could not save confirmed automation trigger memory: {err}");
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            task.await;
+            let landed = this.update(cx, |this, cx| {
+                this.automations.trigger_poller.polling = false;
+                if std::mem::take(&mut this.automations.trigger_poller.repoll_needed) {
+                    this.poll_automation_triggers(cx);
+                } else if !this.automations.trigger_poller.confirmed_seen.is_empty() {
+                    this.flush_automation_trigger_memory(cx);
+                }
+            });
+            if let Err(err) = landed {
+                log::debug!("automation trigger memory flush after app drop: {err:#}");
             }
         })
         .detach();
@@ -212,6 +286,8 @@ impl BenCodeApp {
         let paused_until = self.settings.automations_paused_until;
         self.automations.trigger_poller.polling = true;
         self.automations.trigger_poller.repoll_needed = false;
+        let confirmed_seen = std::mem::take(&mut self.automations.trigger_poller.confirmed_seen);
+        let in_flight = self.automations.trigger_poller.in_flight_events.clone();
         let state = Polled {
             runs: Vec::new(),
             next_poll: self.automations.trigger_poller.next_poll.clone(),
@@ -226,7 +302,16 @@ impl BenCodeApp {
                     Ok(items) => items,
                     Err(err) => {
                         app.automations.trigger_poller.polling = false;
+                        app.automations
+                            .trigger_poller
+                            .confirmed_seen
+                            .extend(confirmed_seen);
                         log::warn!("automation triggers: could not list automations: {err:#}");
+                        if std::mem::take(&mut app.automations.trigger_poller.repoll_needed) {
+                            app.poll_automation_triggers(cx);
+                        } else if !app.automations.trigger_poller.confirmed_seen.is_empty() {
+                            app.flush_automation_trigger_memory(cx);
+                        }
                         return;
                     }
                 };
@@ -235,7 +320,6 @@ impl BenCodeApp {
                     .any(|auto| auto.enabled && !schedule::event_triggers(auto).is_empty());
                 if !has_events {
                     let poller = &mut app.automations.trigger_poller;
-                    poller.polling = false;
                     poller.pending_resets.clear();
                     poller.next_poll.clear();
                     poller.backoff.clear();
@@ -244,29 +328,48 @@ impl BenCodeApp {
                     if had_errors {
                         app.redraw_regions(&[Region::Surface], cx);
                     }
-                    if app.automations.trigger_poller.repoll_needed {
-                        app.automations.trigger_poller.repoll_needed = false;
+                    if std::mem::take(&mut app.automations.trigger_poller.repoll_needed) {
+                        app.automations.trigger_poller.polling = false;
                         app.poll_automation_triggers(cx);
-                    } else {
-                        // Prune automation-triggers.json consistently when the last
-                        // event-triggered automation is disabled or deleted.
-                        cx.background_executor()
-                            .spawn(async move {
-                                let existing = triggers::load_memory(&memory);
-                                if !existing.is_empty()
-                                    && let Err(err) =
-                                        triggers::save_memory(&memory, &triggers::Memory::new())
-                                {
-                                    log::warn!("could not prune automation trigger memory: {err}");
-                                }
-                            })
-                            .detach();
+                        return;
                     }
+                    // Keep `polling = true` while pruning `automation-triggers.json`
+                    // so a rapid re-enable waits for the prune before polling.
+                    let prune = cx.background_executor().spawn(async move {
+                        let existing = triggers::load_memory(&memory);
+                        if !existing.is_empty()
+                            && let Err(err) =
+                                triggers::save_memory(&memory, &triggers::Memory::new())
+                        {
+                            log::warn!("could not prune automation trigger memory: {err}");
+                        }
+                    });
+                    cx.spawn(async move |this, cx| {
+                        prune.await;
+                        let landed = this.update(cx, |this, cx| {
+                            this.automations.trigger_poller.polling = false;
+                            if std::mem::take(&mut this.automations.trigger_poller.repoll_needed) {
+                                this.poll_automation_triggers(cx);
+                            }
+                        });
+                        if let Err(err) = landed {
+                            log::debug!("automation trigger prune after app drop: {err:#}");
+                        }
+                    })
+                    .detach();
                     return;
                 }
-                let task = cx
-                    .background_executor()
-                    .spawn(async move { poll_all(items, &memory, state, now_ms(), paused_until) });
+                let task = cx.background_executor().spawn(async move {
+                    poll_all(
+                        items,
+                        &memory,
+                        state,
+                        now_ms(),
+                        paused_until,
+                        &confirmed_seen,
+                        &in_flight,
+                    )
+                });
                 cx.spawn(async move |this, cx| {
                     let mut polled = task.await;
                     let landed = this.update(cx, |this, cx| {
@@ -285,7 +388,7 @@ impl BenCodeApp {
                             polled.errors.retain(|k, _| keep(k));
                             polled
                                 .runs
-                                .retain(|(auto, _, _)| !resets.contains(&auto.id));
+                                .retain(|(_, auto, _, _)| !resets.contains(&auto.id));
                         }
                         poller.next_poll = polled.next_poll;
                         poller.backoff = polled.backoff;
@@ -297,8 +400,15 @@ impl BenCodeApp {
                         if errors_changed {
                             this.redraw_regions(&[Region::Surface], cx);
                         }
-                        if !paused_now {
-                            for (auto, trigger, event) in polled.runs {
+                        if paused_now {
+                            for (key, _, _, event) in polled.runs {
+                                this.automations
+                                    .trigger_poller
+                                    .confirmed_seen
+                                    .push((key, event.key));
+                            }
+                        } else {
+                            for (key, auto, trigger, event) in polled.runs {
                                 let still_enabled = this
                                     .automations
                                     .items
@@ -306,12 +416,18 @@ impl BenCodeApp {
                                     .find(|item| item.id == auto.id)
                                     .is_none_or(|item| item.enabled);
                                 if still_enabled {
-                                    this.start_event_automation_run(auto, trigger, event, cx);
+                                    this.automations
+                                        .trigger_poller
+                                        .in_flight_events
+                                        .insert((key.clone(), event.key.clone()));
+                                    this.start_event_automation_run(key, auto, trigger, event, cx);
                                 }
                             }
                         }
                         if repoll {
                             this.poll_automation_triggers(cx);
+                        } else if !this.automations.trigger_poller.confirmed_seen.is_empty() {
+                            this.flush_automation_trigger_memory(cx);
                         }
                     });
                     if let Err(err) = landed {
@@ -331,9 +447,12 @@ fn poll_all(
     mut state: Polled,
     now: i64,
     paused_until: Option<i64>,
+    confirmed_seen: &[(String, String)],
+    in_flight: &HashSet<(String, String)>,
 ) -> Polled {
     let mut memory = triggers::load_memory(path);
     let before = memory.clone();
+    remember_confirmed(&mut memory, confirmed_seen);
     let mut active = HashSet::new();
     let fallback_cwd = home_dir();
 
@@ -387,6 +506,7 @@ fn poll_all(
             {
                 w.armed_at = w.armed_at.max(until);
             }
+            let seeding = watch.is_none();
             let habit_trigger = trigger.to_habit_trigger();
             let found = match trigger.kind.source() {
                 Source::GitHub => {
@@ -397,12 +517,13 @@ fn poll_all(
                         "",
                         Watch::since(watch.as_ref(), now),
                         &trigger.label,
+                        seeding,
                         &known,
                     )
                 }
                 Source::Backlog => triggers::backlog::poll(&habit_trigger, "")
                     .unwrap_or_else(|| Err("Connect Backlog in Settings to watch it".into())),
-                Source::Jira => triggers::jira::poll(&habit_trigger, &trigger.label)
+                Source::Jira => triggers::jira::poll(&habit_trigger, &trigger.label, seeding)
                     .unwrap_or_else(|| Err("Connect Jira in Settings to watch it".into())),
             };
             state
@@ -421,10 +542,13 @@ fn poll_all(
                         trigger.accept_anyone(),
                         now,
                     );
-                    for event in sifted.run {
-                        state.runs.push((auto.clone(), trigger.clone(), event));
+                    let (next_watch, runs) = defer_runs(&key, sifted, in_flight);
+                    for event in runs {
+                        state
+                            .runs
+                            .push((key.clone(), auto.clone(), trigger.clone(), event));
                     }
-                    memory.insert(key, sifted.watch);
+                    memory.insert(key, next_watch);
                 }
                 Err(err) => {
                     log::warn!(
@@ -460,11 +584,101 @@ fn poll_all(
     state
 }
 
+/// A poll's matches, held back from the watch until each run is created
+/// (or Pause all skips it): an edit, a reset or a DB error mid-way leaves the
+/// event to the next poll instead of losing it. One already being created
+/// is left out, so a poll while it lands never starts it twice.
+fn defer_runs(
+    trigger_key: &str,
+    sifted: triggers::Sifted,
+    in_flight: &HashSet<(String, String)>,
+) -> (Watch, Vec<TriggerEvent>) {
+    let mut watch = sifted.watch;
+    let mut runs = Vec::new();
+    for event in sifted.run {
+        watch.seen.retain(|seen| seen != &event.key);
+        if !in_flight.contains(&(trigger_key.to_string(), event.key.clone())) {
+            runs.push(event);
+        }
+    }
+    (watch, runs)
+}
+
+/// Marks events whose runs were created (or skipped by Pause all) as seen,
+/// for the triggers still watched.
+fn remember_confirmed(memory: &mut triggers::Memory, confirmed: &[(String, String)]) {
+    for (trigger_key, event_key) in confirmed {
+        if let Some(watch) = memory.get_mut(trigger_key) {
+            watch.remember(event_key);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::bots::triggers::TriggerKind;
     use crate::schedule::EventTriggerKind;
+
+    fn issue(key: &str) -> TriggerEvent {
+        TriggerEvent {
+            key: key.into(),
+            kind: TriggerKind::JiraAssigned,
+            url: String::new(),
+            title: key.into(),
+            body: String::new(),
+            author: "alice".into(),
+            by_owner: false,
+            at: Some(2_000),
+        }
+    }
+
+    #[test]
+    fn matches_stay_unseen_until_their_run_is_created() {
+        let armed = triggers::sift_with_anyone(None, "fp", vec![issue("old")], &[], true, 1_000);
+        let polled = triggers::sift_with_anyone(
+            Some(&armed.watch),
+            "fp",
+            vec![issue("old"), issue("new"), issue("landing")],
+            &[],
+            true,
+            3_000,
+        );
+        assert_eq!(polled.run.len(), 2);
+        let in_flight = HashSet::from([("a/t".to_string(), "landing".to_string())]);
+        let (watch, runs) = defer_runs("a/t", polled, &in_flight);
+        // A run being created is not started again; neither is remembered
+        // yet, so a dropped run comes back on the next poll.
+        assert_eq!(
+            runs.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            ["new"]
+        );
+        assert!(watch.has_seen("old"));
+        assert!(!watch.has_seen("new") && !watch.has_seen("landing"));
+
+        let mut memory = triggers::Memory::from([("a/t".to_string(), watch)]);
+        remember_confirmed(
+            &mut memory,
+            &[
+                ("a/t".to_string(), "new".to_string()),
+                ("gone/t".to_string(), "x".to_string()),
+            ],
+        );
+        assert!(memory["a/t"].has_seen("new"));
+        assert!(!memory.contains_key("gone/t"));
+        let again = triggers::sift_with_anyone(
+            Some(&memory["a/t"]),
+            "fp",
+            vec![issue("new"), issue("landing")],
+            &[],
+            true,
+            4_000,
+        );
+        assert_eq!(
+            again.run.iter().map(|e| e.key.as_str()).collect::<Vec<_>>(),
+            ["landing"]
+        );
+    }
 
     #[test]
     fn event_prompt_fences_content_and_preserves_instructions() {

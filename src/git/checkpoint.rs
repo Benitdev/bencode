@@ -90,6 +90,9 @@ enum SnapshotKind {
 enum FileState {
     Contents(Vec<u8>),
     Missing,
+    /// Regular file exceeding `MAX_TEXT_FILE_BYTES`.
+    TooLarge,
+    /// Symlink, non-regular file (FIFO/dir/socket), or unreadable entry.
     Skipped,
 }
 
@@ -329,7 +332,9 @@ impl CheckpointStore {
     ) -> Result<FileDiff, String> {
         self.exclusive(session_id, |store| {
             let (dir, relative, original, current) = store.snapshots(session_id, cwd, relative)?;
-            if matches!(original, FileState::Skipped) || matches!(current, FileState::Skipped) {
+            if matches!(original, FileState::Skipped | FileState::TooLarge)
+                || matches!(current, FileState::Skipped | FileState::TooLarge)
+            {
                 return Ok(FileDiff {
                     too_large: true,
                     ..FileDiff::default()
@@ -363,7 +368,7 @@ impl CheckpointStore {
                 FileState::Contents(bytes) if bytes.len() as u64 > MAX_BLOB_BYTES => Blob::TooLarge,
                 FileState::Contents(bytes) => Blob::Bytes(bytes),
                 FileState::Missing => Blob::Absent,
-                FileState::Skipped => Blob::TooLarge,
+                FileState::Skipped | FileState::TooLarge => Blob::TooLarge,
             };
             Ok((blob(original), blob(current)))
         })
@@ -428,19 +433,15 @@ impl CheckpointStore {
                     return store.status_locked(session_id, cwd);
                 };
                 if !file.undoable {
-                    return Err(format!(
-                        "Cannot safely undo {relative}: it changed outside this session"
-                    ));
+                    return Err(undo_blocked_message(&root, &relative, false));
                 }
                 restore_one(&dir, &root, &manifest, &relative)?;
                 release_path(&mut manifest, &relative);
                 write_manifest(&dir, &manifest)?;
                 return store.status_locked(session_id, cwd);
             }
-            if changed.files.iter().any(|file| !file.undoable) {
-                return Err(
-                    "Cannot safely undo all: one or more files changed outside this session".into(),
-                );
+            if let Some(blocked) = changed.files.iter().find(|file| !file.undoable) {
+                return Err(undo_blocked_message(&root, &blocked.relative, true));
             }
             for file in &changed.files {
                 restore_one(&dir, &root, &manifest, &file.relative)?;
@@ -692,6 +693,25 @@ fn diff_blobs(before: &Path, after: &Path, flags: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+fn undo_blocked_message(root: &Path, relative: &str, all: bool) -> String {
+    let prefix = if all {
+        "Cannot safely undo all".to_string()
+    } else {
+        format!("Cannot safely undo {relative}")
+    };
+    if path_contains_symlink(root, relative) {
+        return format!("{prefix}: {relative} crosses a symbolic link");
+    }
+    if matches!(read_worktree(root, relative), FileState::Skipped) {
+        return format!("{prefix}: {relative} is not a readable regular file");
+    }
+    if all {
+        format!("{prefix}: one or more files changed outside this session")
+    } else {
+        format!("{prefix}: it changed outside this session")
+    }
+}
+
 fn after_matches_worktree(dir: &Path, root: &Path, manifest: &Manifest, relative: &str) -> bool {
     let Some(kind) = manifest.after.get(relative).copied() else {
         return false;
@@ -704,13 +724,6 @@ fn after_matches_worktree(dir: &Path, root: &Path, manifest: &Manifest, relative
     if matches!(current, FileState::Skipped) {
         return false;
     }
-    // Never confuse a lost `after` blob (which `read_snapshot_at` reports as
-    // `Missing`) with a file that was legitimately absent after the turn.
-    match (kind, &after) {
-        (SnapshotKind::Contents, FileState::Contents(_))
-        | (SnapshotKind::Missing, FileState::Missing) => {}
-        _ => return false,
-    }
     if manifest.files.get(relative) == Some(&SnapshotKind::Contents)
         && !matches!(
             read_snapshot(dir, relative, SnapshotKind::Contents),
@@ -719,7 +732,16 @@ fn after_matches_worktree(dir: &Path, root: &Path, manifest: &Manifest, relative
     {
         return false;
     }
-    current == after
+    // Never confuse a lost `after` blob (which `read_snapshot_at` reports as
+    // `Missing`) with a file that was legitimately absent after the turn, while
+    // still allowing Undo of a large regular file (`> MAX_TEXT_FILE_BYTES`)
+    // that the session created or grew.
+    match (kind, &after, &current) {
+        (SnapshotKind::Contents, FileState::Contents(a), FileState::Contents(c)) => a == c,
+        (SnapshotKind::Missing, FileState::Missing, FileState::Missing) => true,
+        (SnapshotKind::Skipped, FileState::Skipped, FileState::TooLarge) => true,
+        _ => false,
+    }
 }
 
 fn release_path(manifest: &mut Manifest, relative: &str) {
@@ -945,8 +967,11 @@ fn read_worktree(root: &Path, relative: &str) -> FileState {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return FileState::Missing,
         Err(_) => return FileState::Skipped,
     };
-    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_TEXT_FILE_BYTES {
+    if !meta.is_file() || meta.file_type().is_symlink() {
         return FileState::Skipped;
+    }
+    if meta.len() > MAX_TEXT_FILE_BYTES {
+        return FileState::TooLarge;
     }
     match std::fs::read(&abs) {
         Ok(bytes) => FileState::Contents(bytes),
@@ -1424,5 +1449,25 @@ mod tests {
         // as safe to recreate the deleted file.
         assert!(fx.store.undo("s1", fx.cwd(), None).is_err());
         assert!(!fx.repo.join("a.txt").exists());
+    }
+
+    #[test]
+    fn undo_all_still_restores_large_regular_file_created_in_session() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.edit("s1", "a.txt", "edited-a\n");
+
+        let big_paths = ["big.lock".to_string()];
+        fx.store.prepare("s1", fx.cwd(), &big_paths).unwrap();
+        std::fs::write(
+            fx.repo.join("big.lock"),
+            vec![b'x'; MAX_TEXT_FILE_BYTES as usize + 16],
+        )
+        .unwrap();
+        fx.store.capture("s1", fx.cwd(), &big_paths).unwrap();
+
+        fx.store.undo("s1", fx.cwd(), None).unwrap();
+        assert_eq!(fx.read("a.txt"), "one\ntwo\n");
+        assert!(!fx.repo.join("big.lock").exists());
     }
 }

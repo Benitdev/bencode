@@ -943,13 +943,19 @@ pub(crate) fn trigger_search(
     jql: &str,
     fields: &[&str],
     max_results: u32,
+    next_page_token: Option<&str>,
 ) -> Result<Value, String> {
     let config = require_config()?;
-    let body = json!({
+    let mut body = json!({
         "jql": jql,
         "maxResults": max_results,
         "fields": fields,
     });
+    if let Some(token) = next_page_token.filter(|t| !t.is_empty())
+        && let Some(map) = body.as_object_mut()
+    {
+        map.insert("nextPageToken".into(), json!(token));
+    }
     call_json(&config, Some("POST"), "/rest/api/3/search/jql", Some(&body))
 }
 

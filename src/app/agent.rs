@@ -191,6 +191,8 @@ enum EventStep {
         request: PermissionRequest,
         focus_question: bool,
     },
+    /// The harness cancelled a pending permission/question request.
+    CancelPermission(String),
     /// Fold into the transcript, after the checkpoint call it needs.
     Apply {
         event: AgentEvent,
@@ -223,6 +225,9 @@ fn plan_event(
                 request,
                 focus_question: question && focused,
             };
+        }
+        AgentEvent::PermissionCancelled { request_id } => {
+            return EventStep::CancelPermission(request_id);
         }
         event => event,
     };
@@ -931,7 +936,7 @@ impl BenCodeApp {
                 &session.blocks,
                 &input.text,
             );
-            Some((transfer, card.agent_prompt(&input.text)))
+            Some((transfer, card))
         });
         let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
             return;
@@ -961,27 +966,29 @@ impl BenCodeApp {
         }
         // MonoCode `dismissNoticesForContinuedSession`.
         self.dismiss_due_reminder(session_id, cx);
-        // Skill bodies are small SKILL.md files; read them as MonoCode does
-        // right before the turn starts.
-        let typed = match (&input.agent_prompt, &input.card, transfer) {
-            (Some(prompt), _, _) => prompt.clone(),
-            (None, Some(card), _) => card.agent_prompt(&input.text),
-            (None, None, Some((_, prompt))) => prompt,
-            (None, None, None) => input.text.clone(),
-        };
-        let agent_prompt = self.apply_skills(&typed);
+        // Expand `/skill`, `@file`, and `@note/<slug>` only on the user's own
+        // typed prompt (never on prior transcript recaps inside `<handoff>`,
+        // card payloads, or untrusted external `<event>` blocks).
+        let typed = input.agent_prompt.as_deref().unwrap_or(&input.text);
+        let expanded = self.apply_skills(typed);
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
         // MonoCode `applyFileMentionsToTurn`, against this thread's folder.
-        let agent_prompt = if self.project_files.root == session.work_dir() {
+        let expanded = if self.project_files.root == session.work_dir() {
             let index = self.project_files.mentions.borrow().clone();
-            crate::ui::composer::mentions::spell_out_mentions(&agent_prompt, &index)
+            crate::ui::composer::mentions::spell_out_mentions(&expanded, &index)
         } else {
-            agent_prompt
+            expanded
         };
         // MonoCode `applyNotesToTurn`: `@note/slug` brings the note along.
-        let agent_prompt = super::notes::apply_notes_to_turn(&agent_prompt, &self.notes.items);
+        let expanded = super::notes::apply_notes_to_turn(&expanded, &self.notes.items);
+        let agent_prompt = match (&input.agent_prompt, &input.card, transfer) {
+            (Some(_), _, _) => expanded,
+            (None, Some(card), _) => card.agent_prompt(&expanded),
+            (None, None, Some((_, card))) => card.agent_prompt(&expanded),
+            (None, None, None) => expanded,
+        };
         // Append untrusted external event payloads only after local directive
         // expansion so external ticket/PR text can never invoke `/skill` or
         // inline private `@note/<slug>` entries.
@@ -1003,7 +1010,7 @@ impl BenCodeApp {
         };
         self.start_run(session_id, request, pinned, cx);
         let link_source = if has_untrusted_suffix {
-            &typed
+            typed
         } else {
             &input.text
         };
@@ -1339,6 +1346,26 @@ impl BenCodeApp {
                 // The user may walk away while the prompt waits.
                 self.persist_session(session_id);
                 return Some(request);
+            }
+            EventStep::CancelPermission(request_id) => {
+                let was_front = run
+                    .pending_permissions
+                    .front()
+                    .is_some_and(|req| req.request_id == request_id);
+                run.pending_permissions
+                    .retain(|req| req.request_id != request_id);
+                let next_is_question = run
+                    .pending_permissions
+                    .front()
+                    .is_some_and(|req| req.tool == QUESTION_TOOL);
+                if was_front {
+                    if let Some(thread) = self.threads.get_mut(session_id) {
+                        thread.question_ui = None;
+                    }
+                    if next_is_question && focused {
+                        self.question_focus_wanted = true;
+                    }
+                }
             }
             EventStep::Apply {
                 event,
@@ -1958,7 +1985,7 @@ pub fn apply_event(session: &mut SessionRow, event: AgentEvent, now: i64) {
             }
         }
         // Held by the app until the user answers; never persisted.
-        AgentEvent::PermissionRequest(_) => {}
+        AgentEvent::PermissionRequest(_) | AgentEvent::PermissionCancelled { .. } => {}
     }
 }
 
