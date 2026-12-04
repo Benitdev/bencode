@@ -77,6 +77,7 @@ pub struct AgentRun {
     /// answers the first, so later prompts must queue rather than overwrite.
     pub pending_permissions: VecDeque<PermissionRequest>,
     pub computer_turn: Option<String>,
+    pub browser_turn: Option<String>,
     /// Started without the user waiting on it (automation, habit, bot report).
     pub unattended: bool,
     /// How the turn ended, once the harness reports `Done`.
@@ -1063,6 +1064,13 @@ impl BenCodeApp {
         #[cfg(not(target_os = "macos"))]
         let computer: Option<(bencode_core::mcp::McpLaunch, String)> = None;
         let computer_turn = computer.as_ref().map(|(_, token)| token.clone());
+        let browser = (request.purpose == RunPurpose::Turn
+            && !remote
+            && !request.unattended
+            && !self.is_habit_run(session_id))
+        .then(|| self.browser_mcp_launch())
+        .flatten();
+        let browser_turn = browser.as_ref().map(|(_, token)| token.clone());
         let spawn = pinned
             .and_then(|()| {
                 spawn_request(session, &request.prompt, mode, self.claude_hooks_disabled)
@@ -1073,9 +1081,8 @@ impl BenCodeApp {
                 compact: request.purpose == RunPurpose::Compact,
                 // The app's tools and connections live on this computer.
                 mcp_servers: if request.purpose == RunPurpose::Turn && !remote {
-                    let allow_browser = !request.unattended && !self.is_habit_run(session_id);
                     [
-                        allow_browser.then(|| self.browser_mcp_launch()).flatten(),
+                        browser.map(|(launch, _)| launch),
                         self.backlog_mcp_launch(),
                         self.jira_mcp_launch(),
                         computer.map(|(launch, _)| launch),
@@ -1087,6 +1094,7 @@ impl BenCodeApp {
                     Vec::new()
                 },
                 computer_turn: computer_turn.clone(),
+                browser_turn: browser_turn.clone(),
                 app,
                 system_prompt,
                 ..spawn
@@ -1125,6 +1133,7 @@ impl BenCodeApp {
                 self.track_run(session_id.to_string(), handle, events, auto_approve, cx);
                 if let Some(run) = self.runs.get_mut(session_id) {
                     run.computer_turn = computer_turn;
+                    run.browser_turn = browser_turn;
                     run.unattended = request.unattended;
                     run.can_steer = steers && request.purpose == RunPurpose::Turn;
                     run.purpose = request.purpose;
@@ -1176,6 +1185,7 @@ impl BenCodeApp {
                 handle,
                 pending_permissions: VecDeque::new(),
                 computer_turn: None,
+                browser_turn: None,
                 unattended: false,
                 outcome: None,
                 automation: None,
@@ -1578,12 +1588,20 @@ impl BenCodeApp {
     pub fn answer_question(
         &mut self,
         session_id: &str,
+        request_id: &str,
         answered: Option<Value>,
         cx: &mut Context<Self>,
     ) {
         let Some(run) = self.runs.get_mut(session_id) else {
             return;
         };
+        if !run
+            .pending_permissions
+            .front()
+            .is_some_and(|req| req.request_id == request_id)
+        {
+            return;
+        }
         let Some(mut request) = run.pending_permissions.pop_front() else {
             return;
         };
@@ -1607,10 +1625,23 @@ impl BenCodeApp {
         cx.notify();
     }
 
-    pub fn answer_permission(&mut self, session_id: &str, allow: bool, cx: &mut Context<Self>) {
+    pub fn answer_permission(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        allow: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(run) = self.runs.get_mut(session_id) else {
             return;
         };
+        if !run
+            .pending_permissions
+            .front()
+            .is_some_and(|req| req.request_id == request_id)
+        {
+            return;
+        }
         let Some(request) = run.pending_permissions.pop_front() else {
             return;
         };
@@ -1686,6 +1717,7 @@ fn spawn_request(
             AccountProfile::resolve(&session.harness, session.provider_account_id.as_deref())
         },
         computer_turn: None,
+        browser_turn: None,
         mcp_servers: Vec::new(),
         app: None,
         system_prompt: None,

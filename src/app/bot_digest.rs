@@ -24,10 +24,13 @@ impl BenCodeApp {
                     if request.tool == crate::app::QUESTION_TOOL {
                         Standing::Question
                     } else {
-                        Standing::Approval(crate::harness::summarize_tool_input(
-                            &request.tool,
-                            &request.input,
-                        ))
+                        Standing::Approval {
+                            label: crate::harness::summarize_tool_input(
+                                &request.tool,
+                                &request.input,
+                            ),
+                            request_id: request.request_id.clone(),
+                        }
                     }
                 };
                 Some(Item {

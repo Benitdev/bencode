@@ -235,11 +235,12 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
     };
     let asker = job.clone();
     let askpass = Askpass::start(move |message, confirm| asker.prompt(message, confirm))?;
-    // Keep the temporary SSH ControlMaster socket inside BenCode's private
-    // 0o700 runtime dir and stop accepting new multiplexed connections on exit
-    // (`-O stop` unlinks the socket immediately without killing the active
-    // `bencode-host connect` channel already established over it).
+    // Create a short, unique 0o700 directory directly under `/tmp` so the
+    // ControlMaster socket path stays well below macOS's 104-byte AF_UNIX
+    // `sun_path` limit even with OpenSSH's 17-byte mux temp suffix, while
+    // never exposing the socket in a world-accessible folder.
     struct MasterGuard {
+        dir: PathBuf,
         path: PathBuf,
         target: String,
     }
@@ -256,13 +257,13 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
                     .status();
                 let _ = std::fs::remove_file(&self.path);
             }
+            let _ = std::fs::remove_dir(&self.dir);
         }
     }
+    let master_dir = create_ssh_mux_dir()?;
     let master_guard = MasterGuard {
-        path: crate::storage::runtime_dir().join(format!(
-            "ssh-{}",
-            random_hex(12).map_err(|e| e.to_string())?
-        )),
+        path: master_dir.join("s"),
+        dir: master_dir,
         target: machine.target.clone(),
     };
     let master = master_guard.path.clone();
@@ -461,6 +462,25 @@ fn capture(mut reader: impl std::io::Read + Send + 'static) -> std::thread::Join
     })
 }
 
+/// Creates a short, owner-only (`0o700`) directory under `/tmp` for a
+/// temporary SSH `ControlMaster` socket so `dir.join("s")` stays well under
+/// macOS's 104-byte `AF_UNIX` `sun_path` limit (even with OpenSSH's 17-byte
+/// mux temp suffix) regardless of `$TMPDIR` length.
+fn create_ssh_mux_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let base = std::path::Path::new("/tmp");
+    for _ in 0..8 {
+        let hex = random_hex(5).map_err(|e| e.to_string())?;
+        let dir = base.join(format!("bc-{hex}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(format!("could not create SSH control dir: {err}")),
+        }
+    }
+    Err("could not allocate a unique SSH control dir".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +525,24 @@ mod tests {
         job.answer(&prompt.id, "yes".into()).unwrap();
         assert_eq!(thread.join().unwrap(), Some("yes".into()));
         assert!(job.answer(&prompt.id, "yes".into()).is_err());
+    }
+
+    #[test]
+    fn ssh_mux_dir_is_private_and_within_macos_unix_socket_limit() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = create_ssh_mux_dir().unwrap();
+        let meta = std::fs::symlink_metadata(&dir).unwrap();
+        assert!(meta.is_dir());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        let socket = dir.join("s");
+        // macOS `sun_path` is 104 bytes (103 + NUL) and OpenSSH appends a
+        // 17-byte `.XXXXXXXXXXXXXXXX` suffix when binding a mux listener.
+        assert!(
+            socket.as_os_str().len() + 17 < 104,
+            "socket path too long for macOS OpenSSH mux: {}",
+            socket.display()
+        );
+        std::fs::remove_dir(&dir).unwrap();
     }
 }
 
@@ -630,6 +668,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"hi","sessi
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,

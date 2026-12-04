@@ -992,13 +992,15 @@ impl BenCodeApp {
     }
 
     /// How a turn's agent reaches the browser: only while a browser tab is
-    /// open, so the tools cost no tokens otherwise.
-    pub(crate) fn browser_mcp_launch(&self) -> Option<McpLaunch> {
+    /// open, so the tools cost no tokens otherwise. Returns the MCP launch
+    /// and a per-turn secret verified on every incoming browser tool call.
+    pub(crate) fn browser_mcp_launch(&self) -> Option<(McpLaunch, String)> {
         if self.browser.tabs.is_empty() {
             return None;
         }
         let socket = self.browser.socket.as_ref()?;
         mcp_launch(socket)
+            .map(|launch| (launch, crate::app_cli::random_hex(32)))
             .map_err(|err| log::warn!("browser tools are off for this turn: {err:#}"))
             .ok()
     }

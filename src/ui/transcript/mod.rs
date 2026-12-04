@@ -881,17 +881,23 @@ impl BenCodeApp {
                             .child(request.description.clone()),
                     )
                 })
-                .child(
+                .child({
+                    let allow_req = request.request_id.clone();
+                    let deny_req = request.request_id.clone();
                     div()
                         .flex()
                         .gap_2()
                         .child(button("perm-allow", "Allow", true).on_click(cx.listener(
-                            move |this, _, _, cx| this.answer_permission(&allow_id, true, cx),
+                            move |this, _, _, cx| {
+                                this.answer_permission(&allow_id, &allow_req, true, cx)
+                            },
                         )))
                         .child(button("perm-deny", "Deny", false).on_click(cx.listener(
-                            move |this, _, _, cx| this.answer_permission(&deny_id, false, cx),
-                        ))),
-                )
+                            move |this, _, _, cx| {
+                                this.answer_permission(&deny_id, &deny_req, false, cx)
+                            },
+                        )))
+                })
                 .into_any_element(),
         )
     }

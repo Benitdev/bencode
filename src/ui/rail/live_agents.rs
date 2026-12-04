@@ -349,9 +349,10 @@ impl BenCodeApp {
         } else {
             terminal_spinner(fg.ink(Ink::Secondary), cx).into_any_element()
         };
-        let actions = request.map(|_| {
+        let actions = request.map(|req| {
             let (allow_id, deny_id, open_id) =
                 (agent.id.clone(), agent.id.clone(), agent.id.clone());
+            let (allow_req, deny_req) = (req.request_id.clone(), req.request_id.clone());
             let button = |kind: &str, label: &'static str, primary: bool| {
                 Button::new(
                     SharedString::from(format!("agent-{kind}-{}", agent.id)),
@@ -383,13 +384,13 @@ impl BenCodeApp {
                 row.child(button("allow", "Allow", true).on_click(cx.listener(
                     move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.answer_permission(&allow_id, true, cx);
+                        this.answer_permission(&allow_id, &allow_req, true, cx);
                     },
                 )))
                 .child(button("deny", "Deny", false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.answer_permission(&deny_id, false, cx);
+                        this.answer_permission(&deny_id, &deny_req, false, cx);
                     },
                 )))
             }

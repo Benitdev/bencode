@@ -120,6 +120,7 @@ impl SpawnWire {
             settings: self.settings,
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,

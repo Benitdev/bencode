@@ -708,6 +708,7 @@ mod tests {
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: vec![crate::mcp::McpLaunch {
                 name: "bencode-backlog".into(),
                 command: "/bin/bencode".into(),
@@ -836,6 +837,7 @@ mod tests {
             resume_id: Some("a60b1698".into()),
             model: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             ..acp_request(PermissionPolicy::Ask)
         };
@@ -1021,6 +1023,7 @@ mod tests {
                 prompt: prompt.into(),
                 resume_id,
                 computer_turn: None,
+                browser_turn: None,
                 mcp_servers: Vec::new(),
                 ..acp_request(PermissionPolicy::AutoApprove)
             };

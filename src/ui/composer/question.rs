@@ -429,7 +429,7 @@ impl BenCodeApp {
             return;
         }
         let answered = allow_input(&input, &questions, &ui);
-        self.answer_question(session_id, Some(answered), cx);
+        self.answer_question(session_id, &request_id, Some(answered), cx);
         if refocus {
             self.refocus_prompt(cx);
         }
@@ -459,7 +459,7 @@ impl BenCodeApp {
         }
         let answered = questions.iter().any(|q| is_complete(q, &ui));
         let reply = answered.then(|| allow_input(&input, &questions, &ui));
-        self.answer_question(session_id, reply, cx);
+        self.answer_question(session_id, &request_id, reply, cx);
         if refocus {
             self.refocus_prompt(cx);
         }

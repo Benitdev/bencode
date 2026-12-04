@@ -138,6 +138,8 @@ pub struct SpawnRequest {
     pub mcp_servers: Vec<crate::mcp::McpLaunch>,
     /// A local Computer Use MCP client proves it belongs to this turn.
     pub computer_turn: Option<String>,
+    /// A local Browser MCP client proves it belongs to this interactive turn.
+    pub browser_turn: Option<String>,
     /// BenCode's `app` CLI for this turn (MonoCode's `MONOCODE_APP_*`):
     /// a Mono's turns reach the app through it (`bencode app …`).
     pub app: Option<AppAccess>,
@@ -183,6 +185,11 @@ pub(crate) fn app_env_with_computer(req: &SpawnRequest) -> Vec<(String, String)>
         req.computer_turn
             .iter()
             .map(|token| (crate::mcp::COMPUTER_TURN_ENV.into(), token.clone())),
+    );
+    env.extend(
+        req.browser_turn
+            .iter()
+            .map(|token| (crate::mcp::BROWSER_TURN_ENV.into(), token.clone())),
     );
     env
 }
@@ -394,6 +401,7 @@ mod tests {
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
@@ -486,6 +494,7 @@ mod tests {
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,

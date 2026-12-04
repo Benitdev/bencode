@@ -80,9 +80,10 @@ struct Inner {
     next_id: u64,
     pending: HashMap<u64, std::sync::mpsc::Sender<Result<serde_json::Value, String>>>,
     runs: HashMap<String, Follower>,
-    /// Runs that already have an in-flight `send_attach` RPC so sequence-gap
-    /// bursts do not spawn unbounded threads.
-    attaching: HashSet<String>,
+    /// `(generation, run)` pairs that already have an in-flight `send_attach`
+    /// RPC so sequence-gap bursts do not spawn unbounded threads, without
+    /// blocking reattach on a newer connection generation.
+    attaching: HashSet<(u64, String)>,
     info: Option<HostInfo>,
     /// The machine was removed; nothing opens the link again.
     closed: bool,
@@ -205,6 +206,7 @@ impl Connection {
                 {
                     inner.link = Link::Up { stdin, child };
                     inner.info = Some(info.clone());
+                    inner.attaching.retain(|(g, _)| *g == generation);
                     Ok(info)
                 }
                 Ok((_, child, _)) => {
@@ -419,6 +421,7 @@ impl Connection {
                 return;
             }
             inner.dead_generation = inner.dead_generation.max(generation);
+            inner.attaching.retain(|(g, _)| *g > generation);
             let machine = self.machine();
             let reason = if stderr.is_empty() {
                 format!("The connection to {} dropped.", machine.name)
@@ -585,9 +588,14 @@ impl Connection {
         let Some(this) = self.self_arc() else {
             return;
         };
-        if !lock(&self.inner).attaching.insert(run.to_string()) {
-            return;
-        }
+        let generation = {
+            let mut inner = lock(&self.inner);
+            let generation = inner.generation;
+            if !inner.attaching.insert((generation, run.to_string())) {
+                return;
+            }
+            generation
+        };
         let run = run.to_string();
         std::thread::spawn(move || {
             let attached: Result<RunAttached, String> = this.call(
@@ -597,7 +605,9 @@ impl Connection {
                 },
                 DEFAULT_TIMEOUT,
             );
-            lock(&this.inner).attaching.remove(&run);
+            lock(&this.inner)
+                .attaching
+                .remove(&(generation, run.clone()));
             match attached {
                 Ok(RunAttached { known: true }) => {}
                 Ok(RunAttached { known: false }) => {

@@ -12,8 +12,8 @@ pub const SHOWN: usize = 4;
 /// Where a thread stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Standing {
-    /// A command waits for Allow or Deny: what it would run.
-    Approval(String),
+    /// A command waits for Allow or Deny: what it would run, and its prompt ID.
+    Approval { label: String, request_id: String },
     /// The agent asked something.
     Question,
     /// Its turn ended while the user was elsewhere.
@@ -36,7 +36,7 @@ impl Item {
     pub fn key(&self) -> String {
         let kind = match self.standing {
             Standing::Finished => "finished",
-            Standing::Approval(_) | Standing::Question => "waiting",
+            Standing::Approval { .. } | Standing::Question => "waiting",
         };
         format!(
             "{kind}:{}:{}",
@@ -85,7 +85,14 @@ mod tests {
         let items = vec![
             item("done", "/app", Standing::Finished),
             item("other", "/site", Standing::Question),
-            item("ask", "/app", Standing::Approval("cargo test".into())),
+            item(
+                "ask",
+                "/app",
+                Standing::Approval {
+                    label: "cargo test".into(),
+                    request_id: "req-1".into(),
+                },
+            ),
         ];
         let same = |a: &str, b: &str| a == b;
         let shown = digest(items.clone(), &["/app".into()], same, None);

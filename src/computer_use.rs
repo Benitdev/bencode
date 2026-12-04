@@ -220,6 +220,7 @@ impl Server for DesktopServer<'_> {
         let request = ToolRequest {
             token: String::new(),
             computer_turn: Some(self.turn.into()),
+            browser_turn: None,
             tool: tool.into(),
             args: args.clone(),
         };

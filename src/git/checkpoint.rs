@@ -696,7 +696,23 @@ fn after_matches_worktree(dir: &Path, root: &Path, manifest: &Manifest, relative
     let Some(kind) = manifest.after.get(relative).copied() else {
         return false;
     };
-    read_worktree(root, relative) == read_after_snapshot(dir, relative, kind)
+    if path_contains_symlink(root, relative) {
+        return false;
+    }
+    let current = read_worktree(root, relative);
+    let after = read_after_snapshot(dir, relative, kind);
+    if matches!(current, FileState::Skipped) || matches!(after, FileState::Skipped) {
+        return false;
+    }
+    if manifest.files.get(relative) == Some(&SnapshotKind::Contents)
+        && !matches!(
+            read_snapshot(dir, relative, SnapshotKind::Contents),
+            FileState::Contents(_)
+        )
+    {
+        return false;
+    }
+    current == after
 }
 
 fn release_path(manifest: &mut Manifest, relative: &str) {
@@ -1358,5 +1374,30 @@ mod tests {
         fx.store.prepare("s1", fx.cwd(), &paths).unwrap();
         assert!(write_worktree(&fx.repo, "linkdir/secret.txt", b"pwned").is_err());
         assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undo_all_preflight_blocks_before_restoring_when_later_file_is_symlink() {
+        let fx = Fixture::new();
+        fx.write("b.txt", "orig-b\n");
+        fx.git(&["add", "b.txt"]);
+        fx.git(&["commit", "-qm", "add b"]);
+        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.edit("s1", "a.txt", "edited-a\n");
+
+        // Prepare b.txt while it is a regular file, then replace it with a symlink
+        // before capture so both `after` and `current` resolve to `Skipped`.
+        let b_paths = ["b.txt".to_string()];
+        fx.store.prepare("s1", fx.cwd(), &b_paths).unwrap();
+        let outside = fx.repo.parent().unwrap().join("outside-target.txt");
+        std::fs::write(&outside, "outside\n").unwrap();
+        std::fs::remove_file(fx.repo.join("b.txt")).unwrap();
+        std::os::unix::fs::symlink(&outside, fx.repo.join("b.txt")).unwrap();
+        fx.store.capture("s1", fx.cwd(), &b_paths).unwrap();
+
+        assert!(fx.store.undo("s1", fx.cwd(), None).is_err());
+        // Preflight must fail before restoring a.txt so Undo All is atomic.
+        assert_eq!(fx.read("a.txt"), "edited-a\n");
     }
 }

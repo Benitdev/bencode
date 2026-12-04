@@ -415,6 +415,7 @@ mod tests {
             settings: [("effort".to_string(), "high".to_string())].into(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
@@ -555,7 +556,7 @@ mod tests {
             command: "/Applications/BenCode.app/Contents/MacOS/bencode".into(),
             args: vec!["--browser-mcp".into(), "/tmp/b.sock".into()],
         };
-        let servers = mcp_servers(std::slice::from_ref(&launch), None);
+        let servers = mcp_servers(std::slice::from_ref(&launch), None, None);
         assert_eq!(
             servers,
             json!([{
@@ -569,14 +570,21 @@ mod tests {
             session_new_params("/repo", PermissionPolicy::Ask, false, &servers)["mcpServers"],
             servers
         );
-        assert_eq!(mcp_servers(&[], None), json!([]));
+        assert_eq!(mcp_servers(&[], None, None), json!([]));
         let computer = crate::mcp::McpLaunch {
             name: crate::mcp::COMPUTER_SERVER.into(),
             args: vec!["--computer-use-mcp".into(), "/tmp/b.sock".into()],
             command: launch.command.clone(),
         };
-        let servers = mcp_servers(&[launch, computer], Some("synthetic-turn"));
-        assert_eq!(servers[0]["env"], json!([]));
+        let servers = mcp_servers(
+            &[launch, computer],
+            Some("synthetic-turn"),
+            Some("browser-tok"),
+        );
+        assert_eq!(
+            servers[0]["env"],
+            json!([{ "name": "BENCODE_BROWSER_TURN", "value": "browser-tok" }])
+        );
         assert_eq!(
             servers[1]["env"],
             json!([{ "name": "BENCODE_COMPUTER_TURN", "value": "synthetic-turn" }])

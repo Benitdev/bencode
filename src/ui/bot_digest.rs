@@ -86,10 +86,10 @@ impl BenCodeApp {
         let rows = items.iter().take(SHOWN).map(|item| {
             let project = self.rail_project_label(&item.cwd);
             let line = match &item.standing {
-                Standing::Approval(what) if what.is_empty() => {
+                Standing::Approval { label, .. } if label.is_empty() => {
                     format!("{project} · Needs approval")
                 }
-                Standing::Approval(what) => format!("{project} · Allow {what}?"),
+                Standing::Approval { label, .. } => format!("{project} · Allow {label}?"),
                 Standing::Question => format!("{project} · Has a question"),
                 Standing::Finished => format!("{project} · Finished"),
             };
@@ -105,21 +105,22 @@ impl BenCodeApp {
             };
             // A button keeps its press: the row's own click opens the thread.
             let trailing: AnyElement = match &item.standing {
-                Standing::Approval(_) => {
+                Standing::Approval { request_id, .. } => {
                     let (allow, deny) = (id.clone(), id.clone());
+                    let (allow_req, deny_req) = (request_id.clone(), request_id.clone());
                     div()
                         .flex()
                         .gap_1()
                         .child(button("allow", "Allow", true).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.answer_permission(&allow, true, cx);
+                                this.answer_permission(&allow, &allow_req, true, cx);
                             },
                         )))
                         .child(button("deny", "Deny", false).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.answer_permission(&deny, false, cx);
+                                this.answer_permission(&deny, &deny_req, false, cx);
                             },
                         )))
                         .into_any_element()

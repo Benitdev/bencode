@@ -28,6 +28,8 @@ pub struct ToolRequest {
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_turn: Option<String>,
     pub tool: String,
     #[serde(default)]
     pub args: Value,
@@ -290,6 +292,7 @@ pub fn call(socket: &Path, request: &ToolRequest) -> Result<ToolReply> {
     let mut authed = ToolRequest {
         token: request.token.clone(),
         computer_turn: request.computer_turn.clone(),
+        browser_turn: request.browser_turn.clone(),
         tool: request.tool.clone(),
         args: request.args.clone(),
     };
@@ -341,6 +344,7 @@ mod tests {
             &ToolRequest {
                 token: "wrong-token".into(),
                 computer_turn: None,
+                browser_turn: None,
                 tool: "browser_snapshot".into(),
                 args: Value::Null,
             },
@@ -355,6 +359,7 @@ mod tests {
             &ToolRequest {
                 token: String::new(),
                 computer_turn: None,
+                browser_turn: None,
                 tool: "browser_evaluate".into(),
                 args: Value::String("x".repeat(MAX_REQUEST + 10)),
             },
@@ -374,6 +379,7 @@ mod tests {
             &ToolRequest {
                 token: String::new(),
                 computer_turn: None,
+                browser_turn: None,
                 tool: "browser_snapshot".into(),
                 args: Value::Null,
             },

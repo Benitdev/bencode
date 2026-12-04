@@ -3,8 +3,9 @@
 //! the harnesses write each into the CLI's own MCP config.
 
 /// The in-app browser's server, as the agents list its tools
-/// (`mcp__bencode-browser__…`).
+/// (`mcp__bencode-browser__…`), scoped to the interactive turn that receives it.
 pub const BROWSER_SERVER: &str = "bencode-browser";
+pub const BROWSER_TURN_ENV: &str = "BENCODE_BROWSER_TURN";
 /// Local desktop control, scoped to the turn that receives it.
 pub const COMPUTER_SERVER: &str = "bencode-computer";
 pub const COMPUTER_TURN_ENV: &str = "BENCODE_COMPUTER_TURN";

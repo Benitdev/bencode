@@ -210,6 +210,7 @@ pub(crate) fn staged_run(id: u64, pending: Option<PermissionRequest>) -> AgentRu
         handle: HarnessProcessHandle::new(stdin_tx, cancel_tx, None, None, Default::default()),
         pending_permissions: pending.into_iter().collect(),
         computer_turn: None,
+        browser_turn: None,
         unattended: false,
         outcome: None,
         automation: None,

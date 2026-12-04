@@ -70,6 +70,9 @@ fn inline_config(req: &SpawnRequest, v2: bool) -> Option<(String, String)> {
                     // Expose screenshot image content directly to the model.
                     server["codemode"] = Value::Bool(false);
                 }
+            } else if launch.name == crate::mcp::BROWSER_SERVER {
+                let name = crate::mcp::BROWSER_TURN_ENV;
+                server["environment"] = serde_json::json!({ (name): format!("{{env:{name}}}") });
             }
             (launch.name.clone(), server)
         })
@@ -272,6 +275,7 @@ mod tests {
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
@@ -287,7 +291,12 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(&value).unwrap();
         assert_eq!(
             config["mcp"]["bencode-browser"],
-            json!({ "type": "local", "command": ["/bin/bencode", "--browser-mcp", "/tmp/b.sock"], "enabled": true })
+            json!({
+                "type": "local",
+                "command": ["/bin/bencode", "--browser-mcp", "/tmp/b.sock"],
+                "enabled": true,
+                "environment": { "BENCODE_BROWSER_TURN": "{env:BENCODE_BROWSER_TURN}" }
+            })
         );
         req.mcp_servers.push(crate::mcp::McpLaunch {
             name: crate::mcp::COMPUTER_SERVER.into(),
@@ -327,6 +336,7 @@ mod tests {
                 .collect(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,

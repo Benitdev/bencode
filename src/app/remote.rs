@@ -393,6 +393,7 @@ impl BenCodeApp {
         }
         self.remote.notice = Some(notice);
         self.load_machine_catalog(&machine.id, cx);
+        self.reconcile_remote_worktrees(&machine.id, cx);
     }
 
     /// The SSH prompt's Continue, Trust host and continue, or Reject.

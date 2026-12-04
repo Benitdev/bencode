@@ -287,6 +287,104 @@ impl BenCodeApp {
         self.load_worktrees_page(cx);
     }
 
+    /// Reconciles any interrupted `worktree_removals` journal entries for a
+    /// remote machine once its connection is live, checking `<path>/.git` on
+    /// the host instead of locally.
+    pub(crate) fn reconcile_remote_worktrees(&mut self, machine_id: &str, cx: &mut Context<Self>) {
+        let Some(db_file) = self.db.file_path() else {
+            return;
+        };
+        let machine = machine_id.to_string();
+        let task = cx.background_executor().spawn(async move {
+            let pending = match AppDb::open_reader(&db_file)
+                .and_then(|db| db.pending_remote_worktree_removals(&machine))
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    log::warn!("could not read remote worktree journal for {machine}: {err:#}");
+                    return Vec::new();
+                }
+            };
+            let mut settled = Vec::new();
+            for (path, json) in pending {
+                let Some(Ok(route)) = crate::remote::route(&path) else {
+                    continue;
+                };
+                let git_path = format!("{}/.git", route.host_path.trim_end_matches('/'));
+                match route.call::<Option<bencode_core::remote::protocol::MetaWire>>(
+                    bencode_core::remote::protocol::Request::Stat { path: git_path },
+                ) {
+                    Ok(meta) => settled.push((path, json, meta.is_some())),
+                    Err(err) => {
+                        log::debug!("deferring remote worktree reconcile for {path}: {err}");
+                    }
+                }
+            }
+            settled
+        });
+        cx.spawn(async move |this, cx| {
+            let settled = task.await;
+            if settled.is_empty() {
+                return;
+            }
+            let updated = this.update(cx, |this, cx| {
+                this.db_then(
+                    cx,
+                    move |db| -> anyhow::Result<Vec<crate::db::SessionRow>> {
+                        let mut restored_ids = Vec::new();
+                        for (path, json, survived) in settled {
+                            match db.settle_remote_worktree_removal(&path, &json, survived) {
+                                Ok(ids) => restored_ids.extend(ids),
+                                Err(err) => {
+                                    log::error!(
+                                        "could not settle remote worktree deletion of {path}: {err:#}"
+                                    );
+                                }
+                            }
+                        }
+                        if restored_ids.is_empty() {
+                            return Ok(Vec::new());
+                        }
+                        db.get_sessions_by_ids(&restored_ids)
+                    },
+                    |this, rows, cx| {
+                        let rows = match rows {
+                            Ok(rows) => rows,
+                            Err(err) => {
+                                log::error!(
+                                    "could not reload sessions after remote worktree reconcile: {err:#}"
+                                );
+                                return;
+                            }
+                        };
+                        let mut changed = false;
+                        for restored in rows {
+                            if let Some(existing) =
+                                this.sessions.iter_mut().find(|s| s.id == restored.id)
+                            {
+                                existing.cwd = restored.cwd;
+                                existing.worktree_cwd = restored.worktree_cwd;
+                                existing.worktree_removed = restored.worktree_removed;
+                                existing.branch = restored.branch;
+                                existing.provider_session_id = restored.provider_session_id;
+                                existing.context_used = restored.context_used;
+                                existing.context_window = restored.context_window;
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                    },
+                );
+            });
+            if let Err(err) = updated {
+                log::debug!("remote worktree reconcile after app drop: {err:#}");
+            }
+        })
+        .detach();
+    }
+
     /// MonoCode `refresh`: reloads the page's project; a superseded load
     /// is dropped.
     pub fn load_worktrees_page(&mut self, cx: &mut Context<Self>) {
@@ -298,6 +396,9 @@ impl BenCodeApp {
         cx.notify();
         if project.is_empty() {
             return;
+        }
+        if let Some(parsed) = bencode_core::remote::path::parse(&project) {
+            self.reconcile_remote_worktrees(parsed.machine, cx);
         }
         let db_file = self.db.file_path();
         let task = cx

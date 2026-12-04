@@ -79,9 +79,16 @@ impl BenCodeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.runs.values().any(|run| !run.unattended) {
+        let credential = call.request.browser_turn.take().unwrap_or_default();
+        let authorized = self.runs.values().any(|run| {
+            !run.unattended
+                && run.browser_turn.as_deref().is_some_and(|expected| {
+                    crate::mcp::bridge::token_matches(expected, &credential)
+                })
+        });
+        if !authorized {
             return call.answer(ToolReply::error(
-                "Browser tools are only active while an interactive agent turn is running.",
+                "Browser tools are only active for the interactive turn that launched them.",
             ));
         }
         let ToolRequest { tool, args, .. } = std::mem::take(&mut call.request);

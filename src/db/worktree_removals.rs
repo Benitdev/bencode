@@ -161,8 +161,26 @@ impl AppDb {
             tx.execute("DELETE FROM in_flight_sessions WHERE session_id = ?1", [id])?;
             saved.push(session);
         }
+        // If an earlier interrupted (e.g. remote) deletion already left a
+        // journal row for `path`, merge its saved pre-detach sessions so a
+        // retry neither hits a primary-key conflict nor loses original state.
+        if let Some(existing_json) = tx
+            .query_row(
+                "SELECT sessions_json FROM worktree_removals WHERE path = ?1",
+                [path],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()?
+            && let Ok(previous) = serde_json::from_str::<Vec<SessionBeforeRemoval>>(&existing_json)
+        {
+            for prev in previous {
+                if !saved.iter().any(|s| s.id == prev.id) {
+                    saved.push(prev);
+                }
+            }
+        }
         tx.execute(
-            "INSERT INTO worktree_removals (path, sessions_json) VALUES (?1, ?2)",
+            "INSERT OR REPLACE INTO worktree_removals (path, sessions_json) VALUES (?1, ?2)",
             params![path, serde_json::to_string(&saved)?],
         )?;
         tx.commit()?;
@@ -243,6 +261,43 @@ impl AppDb {
             anyhow::bail!("{failed} interrupted worktree deletion(s) left for the next launch");
         }
         Ok(())
+    }
+
+    /// Journaled worktree removals waiting for `machine_id` to reconnect.
+    pub fn pending_remote_worktree_removals(
+        &self,
+        machine_id: &str,
+    ) -> Result<Vec<(String, String)>> {
+        let rows = self
+            .conn
+            .prepare("SELECT path, sessions_json FROM worktree_removals")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows
+            .into_iter()
+            .filter(|(path, _)| {
+                bencode_core::remote::path::parse(path)
+                    .is_some_and(|parsed| parsed.machine == machine_id)
+            })
+            .collect())
+    }
+
+    /// Settles one journaled remote worktree removal once the host answers
+    /// whether `<path>/.git` survived. Returns any session IDs restored.
+    pub fn settle_remote_worktree_removal(
+        &self,
+        path: &str,
+        json: &str,
+        survived: bool,
+    ) -> Result<Vec<String>> {
+        let restore = if survived {
+            serde_json::from_str::<Vec<SessionBeforeRemoval>>(json)?
+        } else {
+            Vec::new()
+        };
+        self.finish_worktree_removal(path, &restore)
     }
 
     fn settle_worktree_removal(&self, path: &str, json: &str) -> Result<()> {
@@ -445,6 +500,53 @@ mod tests {
         db.reconcile_worktree_removals().unwrap();
 
         assert_eq!(journal_count(&db), 1);
+        let pending = db.pending_remote_worktree_removals("devbox").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, remote_wt);
+    }
+
+    #[test]
+    fn prepare_merges_existing_journal_on_retry() {
+        let remote_wt = "remote://devbox/repo-worktrees/feat";
+        let db = db_with(&[
+            row("r1", "remote://devbox/repo", Some(remote_wt)),
+            row("r2", "remote://devbox/repo", Some(remote_wt)),
+        ]);
+        db.prepare_worktree_removal(remote_wt, "remote://devbox/repo", &["r1".into()])
+            .unwrap();
+        // Retrying deletion when an earlier journal row still exists must
+        // succeed and preserve r1's original pre-detach metadata alongside r2.
+        let merged = db
+            .prepare_worktree_removal(remote_wt, "remote://devbox/repo", &["r2".into()])
+            .unwrap();
+        assert_eq!(merged.len(), 2);
+        let restored = db.finish_worktree_removal(remote_wt, &merged).unwrap();
+        assert_eq!(restored.len(), 2);
+        assert!(!context(&db, "r1").2);
+        assert!(!context(&db, "r2").2);
+        assert_eq!(journal_count(&db), 0);
+    }
+
+    #[test]
+    fn settle_remote_worktree_removal_restores_or_finalizes() {
+        let alive = "remote://devbox/repo-worktrees/alive";
+        let gone = "remote://devbox/repo-worktrees/gone";
+        let db = db_with(&[
+            row("a", "remote://devbox/repo", Some(alive)),
+            row("g", "remote://devbox/repo", Some(gone)),
+        ]);
+        db.prepare_worktree_removal(alive, "remote://devbox/repo", &["a".into()])
+            .unwrap();
+        db.prepare_worktree_removal(gone, "remote://devbox/repo", &["g".into()])
+            .unwrap();
+        for (path, json) in db.pending_remote_worktree_removals("devbox").unwrap() {
+            let survived = path == alive;
+            db.settle_remote_worktree_removal(&path, &json, survived)
+                .unwrap();
+        }
+        assert!(!context(&db, "a").2);
+        assert!(context(&db, "g").2);
+        assert_eq!(journal_count(&db), 0);
     }
 
     /// MonoCode `interrupted_removal_restores_or_finalizes_on_open`.

@@ -4,17 +4,23 @@
 
 use std::path::Path;
 
+use bencode_core::mcp::BROWSER_TURN_ENV;
 use serde_json::{Value, json};
 
 use crate::mcp::bridge::{self, ToolRequest};
 use crate::mcp::server::{self, Reply, Server};
 
 pub fn run(socket: &Path) -> i32 {
-    server::run(&Browser { socket })
+    let turn = std::env::var(BROWSER_TURN_ENV).unwrap_or_default();
+    server::run(&Browser {
+        socket,
+        turn: &turn,
+    })
 }
 
 struct Browser<'a> {
     socket: &'a Path,
+    turn: &'a str,
 }
 
 impl Server for Browser<'_> {
@@ -39,9 +45,15 @@ impl Server for Browser<'_> {
     }
 
     fn call(&self, tool: &str, args: &Value) -> Reply {
+        if self.turn.is_empty() {
+            return Reply::error(
+                "Browser tools are available only in the interactive BenCode turn that launched them.",
+            );
+        }
         let request = ToolRequest {
             token: String::new(),
             computer_turn: None,
+            browser_turn: Some(self.turn.into()),
             tool: tool.to_string(),
             args: args.clone(),
         };
@@ -321,6 +333,7 @@ mod tests {
     fn ask(line: &str) -> Option<Value> {
         let browser = Browser {
             socket: Path::new("/nonexistent/bencode.sock"),
+            turn: "test-turn",
         };
         server::handle(&browser, line)
     }
@@ -398,6 +411,26 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("not reachable")
+        );
+    }
+
+    #[test]
+    fn a_call_without_turn_credential_is_refused() {
+        let browser = Browser {
+            socket: Path::new("/nonexistent/bencode.sock"),
+            turn: "",
+        };
+        let reply = server::handle(
+            &browser,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"browser_snapshot","arguments":{}}}"#,
+        )
+        .unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("interactive BenCode turn")
         );
     }
 }

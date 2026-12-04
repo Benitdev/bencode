@@ -189,16 +189,24 @@ impl Runs {
         if let Ok(file) = std::fs::File::open(&jpath) {
             let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
             let mut reader = BufReader::new(file);
-            let mut line = String::new();
+            let mut raw = Vec::new();
             let mut valid_len: u64 = 0;
             loop {
-                line.clear();
-                let n = reader.read_line(&mut line)?;
+                raw.clear();
+                let n = reader.read_until(b'\n', &mut raw)?;
                 if n == 0 {
                     break;
                 }
-                // A line cut off by a crash is the journal's last.
-                match serde_json::from_str::<AgentEvent>(line.trim_end_matches(['\r', '\n'])) {
+                // A line cut off by a crash (including mid-UTF-8) is the
+                // journal's last; require a terminating newline so recovery
+                // appends never concatenate onto an incomplete line.
+                if !raw.ends_with(b"\n") {
+                    break;
+                }
+                let Ok(text) = std::str::from_utf8(&raw) else {
+                    break;
+                };
+                match serde_json::from_str::<AgentEvent>(text.trim_end_matches(['\r', '\n'])) {
                     Ok(event) => {
                         events.push(event);
                         valid_len += n as u64;
@@ -572,6 +580,43 @@ mod tests {
         // The journal on disk must have no torn JSON lines after recovery.
         raw = std::fs::read_to_string(journal_path(&runs_dir, id)).unwrap();
         let parsed: Vec<AgentEvent> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(parsed, events);
+    }
+
+    #[test]
+    fn restore_survives_torn_utf8_tail_without_dropping_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs_dir = dir.path().join("runs");
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(&runs_dir).unwrap();
+        std::fs::create_dir_all(&attachments).unwrap();
+
+        let id = "torn-utf8";
+        let meta = RunMeta {
+            cwd: "/tmp".into(),
+            harness: HarnessKind::Claude,
+            started_ms: 1,
+        };
+        std::fs::write(meta_path(&runs_dir, id), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let first = serde_json::to_string(&AgentEvent::TextDelta("ok".into())).unwrap();
+        // Complete first event + trailing line cut mid-UTF-8 (first byte of a 3-byte char) + newline.
+        let mut bytes = format!("{first}\n{{\"TextDelta\":\"").into_bytes();
+        bytes.extend_from_slice(&[0xE2, 0x82, b'\n']);
+        std::fs::write(journal_path(&runs_dir, id), &bytes).unwrap();
+
+        let runs = Runs::load(runs_dir.clone(), attachments);
+        let run = runs.get(id).expect("run must not be dropped on torn UTF-8");
+        let events = run.state().events.clone();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0], AgentEvent::TextDelta("ok".into()));
+        assert!(matches!(events[1], AgentEvent::Error(_)));
+        assert_eq!(events[2], AgentEvent::Done(DoneStatus::Failed));
+
+        let recovered = std::fs::read_to_string(journal_path(&runs_dir, id)).unwrap();
+        let parsed: Vec<AgentEvent> = recovered
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();

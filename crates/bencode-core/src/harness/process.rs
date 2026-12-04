@@ -335,7 +335,6 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
     let mut cancel_open = true;
 
     loop {
-        raw_line.clear();
         tokio::select! {
             () = &mut exit_deadline, if done => {
                 log::debug!("harness still running {EXIT_GRACE:?} after its turn; stopping it");
@@ -372,6 +371,22 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
             }
             read = reader.read_until(b'\n', &mut raw_line) => match read {
                 Ok(0) => {
+                    // If an earlier cancelled `read_until` buffered an unterminated
+                    // final line before EOF, parse it before closing stdin.
+                    if !raw_line.is_empty() {
+                        if raw_line.last() == Some(&b'\r') {
+                            raw_line.pop();
+                        }
+                        let line = String::from_utf8_lossy(&raw_line);
+                        let events = ctx.parser.parse_line(&line);
+                        for reply in ctx.parser.take_replies() {
+                            if !done {
+                                let _ = ctx.stdin_tx.send(StdinMsg::Line(format!("{reply}\n")));
+                            }
+                        }
+                        forward(&ctx.stdin_tx, &ctx.event_tx, events, &mut done, exit_deadline.as_mut());
+                        raw_line.clear();
+                    }
                     // Close stdin so protocol children waiting on EOF do not hang.
                     let _ = ctx.stdin_tx.send(StdinMsg::Close);
                     break;
@@ -392,8 +407,10 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                     }
                     forward(&ctx.stdin_tx, &ctx.event_tx, events, &mut done, exit_deadline.as_mut());
                     quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
+                    raw_line.clear();
                 }
                 Err(err) => {
+                    raw_line.clear();
                     let _ = ctx.event_tx.send(AgentEvent::Error(format!("reading harness output: {err}")));
                     let _ = ctx.stdin_tx.send(StdinMsg::Close);
                     break;
@@ -814,6 +831,44 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(5),
             "cancel hung after stdout EOF: {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn steer_mid_stdout_line_preserves_buffered_prefix() {
+        #[derive(Default)]
+        struct SteerEcho {
+            replies: Vec<String>,
+        }
+        impl LineParser for SteerEcho {
+            fn parse_line(&mut self, line: &str) -> Vec<AgentEvent> {
+                vec![AgentEvent::TextDelta(line.into())]
+            }
+            fn steer(&mut self, prompt: &str, _attachments: &[crate::harness::Attachment]) {
+                self.replies.push(prompt.to_string());
+            }
+            fn take_replies(&mut self) -> Vec<String> {
+                std::mem::take(&mut self.replies)
+            }
+        }
+        // Emit the first half of a line without '\n', wait until steer arrives on
+        // stdin (forcing `tokio::select!` to cancel `read_until` mid-line), then
+        // emit the second half + '\n'.
+        let mut spec = sh("printf 'prefix-'; read ack; printf 'suffix-%s\\n' \"$ack\"");
+        spec.stdin = StdinMode::Protocol {
+            initial: String::new(),
+        };
+        let (launch, handle, rx) = Launch::new(None, true);
+        launch.spawn(spec, SteerEcho::default()).unwrap();
+        // Give the child a moment to write 'prefix-' and block on `read`.
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        assert!(handle.steer("ok", &[]));
+        assert_eq!(
+            collect(rx),
+            vec![
+                AgentEvent::TextDelta("prefix-suffix-ok".into()),
+                AgentEvent::Done(DoneStatus::Completed),
+            ]
         );
     }
 }

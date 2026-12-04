@@ -161,6 +161,9 @@ fn build_args(req: &SpawnRequest) -> Vec<String> {
                 "-c".into(),
                 format!(r#"{key}.default_tools_approval_mode="approve""#),
             ]);
+        } else if launch.name == crate::mcp::BROWSER_SERVER {
+            let name = crate::mcp::BROWSER_TURN_ENV;
+            args.extend(["-c".into(), format!(r#"{key}.env_vars=["{name}"]"#)]);
         }
     }
     if let Some(thread) = &req.resume_id {
@@ -701,6 +704,7 @@ mod tests {
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: vec![crate::mcp::McpLaunch {
                 name: "bencode-browser".into(),
                 command: "/Apps/Ben Code/bencode".into(),
@@ -761,6 +765,7 @@ mod tests {
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
@@ -792,6 +797,7 @@ mod tests {
             settings: Default::default(),
             account: None,
             computer_turn: None,
+            browser_turn: None,
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
