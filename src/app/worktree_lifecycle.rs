@@ -306,7 +306,7 @@ impl BenCodeApp {
                 }
             };
             let mut settled = Vec::new();
-            for (path, json) in pending {
+            for (rowid, path, json) in pending {
                 let Some(Ok(route)) = crate::remote::route(&path) else {
                     continue;
                 };
@@ -314,7 +314,7 @@ impl BenCodeApp {
                 match route.call::<Option<bencode_core::remote::protocol::MetaWire>>(
                     bencode_core::remote::protocol::Request::Stat { path: git_path },
                 ) {
-                    Ok(meta) => settled.push((path, json, meta.is_some())),
+                    Ok(meta) => settled.push((rowid, path, json, meta.is_some())),
                     Err(err) => {
                         log::debug!("deferring remote worktree reconcile for {path}: {err}");
                     }
@@ -328,12 +328,22 @@ impl BenCodeApp {
                 return;
             }
             let updated = this.update(cx, |this, cx| {
+                // Never settle a worktree whose deletion is actively running in this window.
+                let settled: Vec<_> = settled
+                    .into_iter()
+                    .filter(|(_, path, _, _)| {
+                        !this.deleting_worktree(path) && !this.worktree_cleanup_running()
+                    })
+                    .collect();
+                if settled.is_empty() {
+                    return;
+                }
                 this.db_then(
                     cx,
                     move |db| -> anyhow::Result<Vec<crate::db::SessionRow>> {
                         let mut restored_ids = Vec::new();
-                        for (path, json, survived) in settled {
-                            match db.settle_remote_worktree_removal(&path, &json, survived) {
+                        for (rowid, path, json, survived) in settled {
+                            match db.settle_remote_worktree_removal(rowid, &path, &json, survived) {
                                 Ok(ids) => restored_ids.extend(ids),
                                 Err(err) => {
                                     log::error!(

@@ -82,6 +82,7 @@ impl BenCodeApp {
         let credential = call.request.browser_turn.take().unwrap_or_default();
         let authorized = self.runs.values().any(|run| {
             !run.unattended
+                && run.outcome.is_none()
                 && run.browser_turn.as_deref().is_some_and(|expected| {
                     crate::mcp::bridge::token_matches(expected, &credential)
                 })

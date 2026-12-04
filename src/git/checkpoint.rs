@@ -701,8 +701,15 @@ fn after_matches_worktree(dir: &Path, root: &Path, manifest: &Manifest, relative
     }
     let current = read_worktree(root, relative);
     let after = read_after_snapshot(dir, relative, kind);
-    if matches!(current, FileState::Skipped) || matches!(after, FileState::Skipped) {
+    if matches!(current, FileState::Skipped) {
         return false;
+    }
+    // Never confuse a lost `after` blob (which `read_snapshot_at` reports as
+    // `Missing`) with a file that was legitimately absent after the turn.
+    match (kind, &after) {
+        (SnapshotKind::Contents, FileState::Contents(_))
+        | (SnapshotKind::Missing, FileState::Missing) => {}
+        _ => return false,
     }
     if manifest.files.get(relative) == Some(&SnapshotKind::Contents)
         && !matches!(
@@ -1399,5 +1406,22 @@ mod tests {
         assert!(fx.store.undo("s1", fx.cwd(), None).is_err());
         // Preflight must fail before restoring a.txt so Undo All is atomic.
         assert_eq!(fx.read("a.txt"), "edited-a\n");
+    }
+
+    #[test]
+    fn missing_after_blob_blocks_undo_when_user_deleted_file() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.edit("s1", "a.txt", "agent-edit\n");
+
+        // Lose the saved `after` blob, then the user deletes a.txt outside the session.
+        let after_blob = state_blob_path(&fx.store.root.join("s1").join("after"), "a.txt").unwrap();
+        std::fs::remove_file(&after_blob).unwrap();
+        std::fs::remove_file(fx.repo.join("a.txt")).unwrap();
+
+        // Preflight must NOT treat Missing (lost blob) == Missing (user deletion)
+        // as safe to recreate the deleted file.
+        assert!(fx.store.undo("s1", fx.cwd(), None).is_err());
+        assert!(!fx.repo.join("a.txt").exists());
     }
 }

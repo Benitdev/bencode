@@ -237,6 +237,48 @@ impl AppDb {
         Ok(restored)
     }
 
+    fn restore_sessions_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        restore: &[SessionBeforeRemoval],
+    ) -> Result<Vec<String>> {
+        let mut restored = Vec::new();
+        for session in restore {
+            let changed = tx.execute(
+                "UPDATE sessions SET cwd = ?2, worktree_cwd = ?3, branch = ?4,
+                   provider_session_id = ?5, context_used = ?6, context_window = ?7,
+                   worktree_removed = 0
+                 WHERE id = ?1 AND worktree_removed = 1 AND cwd = ?8 AND worktree_cwd = ?9",
+                params![
+                    session.id,
+                    session.cwd,
+                    session.worktree_cwd,
+                    session.branch,
+                    session.provider_session_id,
+                    session.context_used,
+                    session.context_window,
+                    session.detached_cwd,
+                    session
+                        .worktree_cwd
+                        .as_deref()
+                        .filter(|cwd| !cwd.is_empty())
+                        .unwrap_or(&session.cwd)
+                ],
+            )?;
+            if changed > 0 {
+                restored.push(session.id.clone());
+                if let (Some(cwd), Some(index)) =
+                    (&session.in_flight_cwd, session.in_flight_sort_index)
+                {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO in_flight_sessions (session_id, cwd, sort_index) VALUES (?1, ?2, ?3)",
+                        params![session.id, cwd, index],
+                    )?;
+                }
+            }
+        }
+        Ok(restored)
+    }
+
     /// MonoCode `reconcile_removals`: a worktree whose git link survived
     /// was not deleted, so its threads get their context back; otherwise
     /// the detached threads are final. Unlike MonoCode, an entry that cannot
@@ -264,40 +306,59 @@ impl AppDb {
     }
 
     /// Journaled worktree removals waiting for `machine_id` to reconnect.
+    /// Returns `(rowid, path, sessions_json)` so settlement can verify the
+    /// journal row was not superseded by a newer retry while SSH `Stat` ran.
     pub fn pending_remote_worktree_removals(
         &self,
         machine_id: &str,
-    ) -> Result<Vec<(String, String)>> {
+    ) -> Result<Vec<(i64, String, String)>> {
         let rows = self
             .conn
-            .prepare("SELECT path, sessions_json FROM worktree_removals")?
+            .prepare("SELECT rowid, path, sessions_json FROM worktree_removals")?
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows
             .into_iter()
-            .filter(|(path, _)| {
+            .filter(|(_, path, _)| {
                 bencode_core::remote::path::parse(path)
                     .is_some_and(|parsed| parsed.machine == machine_id)
             })
             .collect())
     }
 
-    /// Settles one journaled remote worktree removal once the host answers
-    /// whether `<path>/.git` survived. Returns any session IDs restored.
+    /// Atomically settles one journaled remote worktree removal iff the exact
+    /// `(rowid, path, expected_json)` entry is still current (never deleting a
+    /// newer retry's journal row). Returns any session IDs restored.
     pub fn settle_remote_worktree_removal(
         &self,
+        expected_rowid: i64,
         path: &str,
-        json: &str,
+        expected_json: &str,
         survived: bool,
     ) -> Result<Vec<String>> {
         let restore = if survived {
-            serde_json::from_str::<Vec<SessionBeforeRemoval>>(json)?
+            serde_json::from_str::<Vec<SessionBeforeRemoval>>(expected_json)?
         } else {
             Vec::new()
         };
-        self.finish_worktree_removal(path, &restore)
+        let tx = self.conn.unchecked_transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM worktree_removals WHERE path = ?1 AND rowid = ?2 AND sessions_json = ?3",
+            params![path, expected_rowid, expected_json],
+        )?;
+        if deleted == 0 {
+            tx.commit()?;
+            return Ok(Vec::new());
+        }
+        let restored = Self::restore_sessions_in_tx(&tx, &restore)?;
+        tx.commit()?;
+        Ok(restored)
     }
 
     fn settle_worktree_removal(&self, path: &str, json: &str) -> Result<()> {
@@ -502,7 +563,7 @@ mod tests {
         assert_eq!(journal_count(&db), 1);
         let pending = db.pending_remote_worktree_removals("devbox").unwrap();
         assert_eq!(pending.len(), 1);
-        assert_eq!(pending[0].0, remote_wt);
+        assert_eq!(pending[0].1, remote_wt);
     }
 
     #[test]
@@ -539,14 +600,45 @@ mod tests {
             .unwrap();
         db.prepare_worktree_removal(gone, "remote://devbox/repo", &["g".into()])
             .unwrap();
-        for (path, json) in db.pending_remote_worktree_removals("devbox").unwrap() {
+        for (rowid, path, json) in db.pending_remote_worktree_removals("devbox").unwrap() {
             let survived = path == alive;
-            db.settle_remote_worktree_removal(&path, &json, survived)
+            db.settle_remote_worktree_removal(rowid, &path, &json, survived)
                 .unwrap();
         }
         assert!(!context(&db, "a").2);
         assert!(context(&db, "g").2);
         assert_eq!(journal_count(&db), 0);
+    }
+
+    #[test]
+    fn stale_remote_reconcile_does_not_delete_newer_retry_journal() {
+        let remote_wt = "remote://devbox/repo-worktrees/feat";
+        let db = db_with(&[
+            row("r1", "remote://devbox/repo", Some(remote_wt)),
+            row("r2", "remote://devbox/repo", Some(remote_wt)),
+        ]);
+        db.prepare_worktree_removal(remote_wt, "remote://devbox/repo", &["r1".into()])
+            .unwrap();
+        let (old_rowid, path, old_json) = db
+            .pending_remote_worktree_removals("devbox")
+            .unwrap()
+            .pop()
+            .unwrap();
+
+        // A newer retry replaces the journal row while SSH Stat is in flight.
+        db.prepare_worktree_removal(remote_wt, "remote://devbox/repo", &["r2".into()])
+            .unwrap();
+
+        // Settling with the stale (old_rowid, old_json) must be a no-op and
+        // preserve the newer retry's journal row.
+        let restored = db
+            .settle_remote_worktree_removal(old_rowid, &path, &old_json, false)
+            .unwrap();
+        assert!(restored.is_empty());
+        assert_eq!(journal_count(&db), 1);
+        let latest = db.pending_remote_worktree_removals("devbox").unwrap();
+        assert_eq!(latest.len(), 1);
+        assert_ne!(latest[0].0, old_rowid);
     }
 
     /// MonoCode `interrupted_removal_restores_or_finalizes_on_open`.

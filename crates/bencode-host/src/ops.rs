@@ -196,11 +196,14 @@ fn meta_of(path: &Path, meta: &std::fs::Metadata) -> MetaWire {
     }
 }
 
-pub fn stat(path: &str) -> Option<MetaWire> {
-    let path = absolute(path).ok()?;
-    let path = Path::new(&path);
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    Some(meta_of(path, &meta))
+pub fn stat(path: &str) -> Result<Option<MetaWire>> {
+    let path = absolute(path)?;
+    let path_ref = Path::new(&path);
+    match std::fs::symlink_metadata(path_ref) {
+        Ok(meta) => Ok(Some(meta_of(path_ref, &meta))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("cannot stat {path}")),
+    }
 }
 
 pub fn read_dir(path: &str) -> Result<Vec<EntryWire>> {
@@ -370,7 +373,7 @@ mod tests {
         let read = read_file(&file, 5).unwrap();
         assert_eq!(read.bytes.0, b"hello");
         assert!(read.truncated);
-        assert_eq!(stat(&file).unwrap().kind, EntryKind::File);
+        assert_eq!(stat(&file).unwrap().unwrap().kind, EntryKind::File);
         create_dir(&format!("{root}/d")).unwrap();
         copy(&file, &format!("{root}/d/b.txt")).unwrap();
         copy(&format!("{root}/d"), &format!("{root}/e")).unwrap();
@@ -388,7 +391,10 @@ mod tests {
             b"hello world"
         );
         remove(&format!("{root}/f")).unwrap();
-        assert!(stat(&format!("{root}/f")).is_none());
+        assert!(stat(&format!("{root}/f")).unwrap().is_none());
+        // Non-NotFound errors (invalid path, NotADirectory) must return Err, not Ok(None).
+        assert!(stat("relative/path").is_err());
+        assert!(stat(&format!("{file}/child")).is_err());
     }
 
     #[test]

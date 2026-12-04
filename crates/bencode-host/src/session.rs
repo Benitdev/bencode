@@ -170,7 +170,7 @@ fn handle(host: &Arc<Host>, conn: u64, outbox: &Arc<Outbox>, frame: ClientFrame)
             Request::ReadFile { path, max } => {
                 ServerFrame::ok(id, crate::ops::read_file(&path, max)?)
             }
-            Request::Stat { path } => ServerFrame::ok(id, crate::ops::stat(&path)),
+            Request::Stat { path } => ServerFrame::ok(id, crate::ops::stat(&path)?),
             Request::WriteFile {
                 path,
                 bytes,

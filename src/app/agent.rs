@@ -1328,6 +1328,7 @@ impl BenCodeApp {
             } => {
                 if let Some(status) = done {
                     run.outcome = Some(status);
+                    run.browser_turn = None;
                 }
                 if save {
                     run.last_saved = Instant::now();

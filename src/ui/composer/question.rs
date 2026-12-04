@@ -351,10 +351,17 @@ impl BenCodeApp {
     fn pick_option(
         &mut self,
         session_id: &str,
+        expected_request_id: &str,
         id: &str,
         focus_other: bool,
         cx: &mut Context<Self>,
     ) {
+        let Some((request_id, _, _)) = self.pending_question(session_id) else {
+            return;
+        };
+        if request_id != expected_request_id {
+            return;
+        }
         let is_custom_row = id == CUSTOM;
         self.update_question(session_id, |ui, questions| {
             let Some(question) = questions.get(ui.current) else {
@@ -404,14 +411,23 @@ impl BenCodeApp {
 
     /// Continue: the next question, or the answers to the agent.
     pub fn continue_question(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        self.continue_question_from(session_id, true, cx);
+        self.continue_question_from(session_id, None, true, cx);
     }
 
     /// Continue; `refocus` gives BenCode's prompt the keyboard once answered.
-    fn continue_question_from(&mut self, session_id: &str, refocus: bool, cx: &mut Context<Self>) {
+    fn continue_question_from(
+        &mut self,
+        session_id: &str,
+        expected_request_id: Option<&str>,
+        refocus: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some((request_id, questions, input)) = self.pending_question(session_id) else {
             return;
         };
+        if expected_request_id.is_some_and(|expected| expected != request_id) {
+            return;
+        }
         let mut ui = self.question_state(session_id, &request_id);
         let Some(question) = questions.get(ui.current) else {
             return;
@@ -439,10 +455,19 @@ impl BenCodeApp {
     /// moves on; after the last one the agent gets the questions that were
     /// answered (or a skip when none were).
     /// `refocus` gives BenCode's prompt the keyboard once answered.
-    fn skip_question(&mut self, session_id: &str, refocus: bool, cx: &mut Context<Self>) {
+    fn skip_question(
+        &mut self,
+        session_id: &str,
+        expected_request_id: &str,
+        refocus: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some((request_id, questions, input)) = self.pending_question(session_id) else {
             return;
         };
+        if request_id != expected_request_id {
+            return;
+        }
         let mut ui = self.question_state(session_id, &request_id);
         if let Some(question) = questions.get(ui.current) {
             ui.answers.remove(&question.id);
@@ -503,17 +528,17 @@ impl BenCodeApp {
                             .is_some_and(|picked| picked.contains(&o.id))
                     }) =>
             {
-                self.continue_question(&session_id, cx)
+                self.continue_question_from(&session_id, Some(&request_id), true, cx)
             }
             "enter" | "space" => {
                 if let Some(option) = options.get(ui.active) {
-                    self.pick_option(&session_id, &option.id.clone(), true, cx);
+                    self.pick_option(&session_id, &request_id, &option.id.clone(), true, cx);
                 }
             }
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() && digit != "0" => {
                 let ix = (digit.as_bytes()[0] - b'1') as usize;
                 if let Some(option) = options.get(ix) {
-                    self.pick_option(&session_id, &option.id.clone(), true, cx);
+                    self.pick_option(&session_id, &request_id, &option.id.clone(), true, cx);
                 }
             }
             _ => return false,
@@ -559,10 +584,15 @@ impl BenCodeApp {
             .clone()
             .unwrap_or_else(|| "Question".to_string());
         let (skip_sid, next_sid) = (session_id.to_string(), session_id.to_string());
+        let (skip_req, next_req) = (request_id.clone(), request_id.clone());
         let rows = options.iter().enumerate().map(|(ix, option)| {
             let on = picked.contains(&option.id);
             let highlighted = ix == ui.active;
-            let (sid, id) = (session_id.to_string(), option.id.clone());
+            let (sid, opt_req, id) = (
+                session_id.to_string(),
+                request_id.clone(),
+                option.id.clone(),
+            );
             let hover = fg.fill(Fill::Hover);
             let glyph = div()
                 .mt_0p5()
@@ -609,9 +639,9 @@ impl BenCodeApp {
                             .hover(move |s| s.bg(hover))
                     }
                 })
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.pick_option(&sid, &id, !floating, cx)),
-                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_option(&sid, &opt_req, &id, !floating, cx)
+                }))
                 .child(glyph)
                 .child(
                     div()
@@ -678,7 +708,7 @@ impl BenCodeApp {
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(button_hover))
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.skip_question(&skip_sid, !floating, cx)
+                                            this.skip_question(&skip_sid, &skip_req, !floating, cx)
                                         }))
                                         .child("Skip"),
                                 ),
@@ -742,7 +772,10 @@ impl BenCodeApp {
                                         el.cursor_pointer().on_click(cx.listener(
                                             move |this, _, _, cx| {
                                                 this.continue_question_from(
-                                                    &next_sid, !floating, cx,
+                                                    &next_sid,
+                                                    Some(&next_req),
+                                                    !floating,
+                                                    cx,
                                                 )
                                             },
                                         ))
