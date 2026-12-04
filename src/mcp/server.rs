@@ -142,6 +142,28 @@ fn call_tool(server: &impl Server, params: &Value) -> Value {
     json!({ "content": content, "isError": !reply.ok })
 }
 
+/// Total serialized bytes of `tools` in the `{name, description, parameters}`
+/// shape Antigravity (`agy acp`) writes per tool and counts toward its eager
+/// MCP schema budget.
+#[cfg(test)]
+pub(crate) fn schema_bytes(tools: &Value) -> usize {
+    tools
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .map(|tool| {
+                    let disk = json!({
+                        "name": tool["name"],
+                        "description": tool["description"],
+                        "parameters": tool["inputSchema"],
+                    });
+                    serde_json::to_vec(&disk).map_or(0, |b| b.len())
+                })
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

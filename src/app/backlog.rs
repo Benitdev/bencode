@@ -26,6 +26,8 @@ pub struct BacklogState {
     pub hidden_projects: Vec<String>,
     /// Saved: the folder "Send to agent" starts in, by Backlog project key.
     pub project_folders: BTreeMap<String, String>,
+    /// Saved: expose Backlog's built-in Git & PR MCP tools to agents.
+    pub mcp_git: bool,
     /// Each project's workflow, as the last Inbox fetch found it.
     pub statuses: Statuses,
     /// The issue (by Inbox key) whose status or a field is being changed.
@@ -47,9 +49,17 @@ impl BenCodeApp {
     /// the tools cost no tokens otherwise.
     pub(crate) fn backlog_mcp_launch(&self) -> Option<bencode_core::mcp::McpLaunch> {
         self.backlog.account.as_ref()?;
-        backlog::mcp::launch()
+        backlog::mcp::launch(self.backlog.mcp_git)
             .map_err(|err| log::warn!("Backlog tools are off for this turn: {err:#}"))
             .ok()
+    }
+
+    pub fn set_backlog_mcp_git(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.backlog.mcp_git != on {
+            self.backlog.mcp_git = on;
+            self.save_settings(cx);
+            cx.notify();
+        }
     }
 
     /// Reads the saved connection off the UI thread (once at launch).

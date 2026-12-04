@@ -147,6 +147,7 @@ impl BenCodeApp {
         });
         self.backlog.hidden_projects = saved.backlog_hidden_projects.clone();
         self.backlog.project_folders = saved.backlog_project_folders.clone();
+        self.backlog.mcp_git = saved.backlog_mcp_git;
         self.jira.hidden_projects = saved.jira_hidden_projects.clone();
         self.jira.project_folders = saved.jira_project_folders.clone();
         self.github.choices = saved.github_accounts.clone();
@@ -217,6 +218,7 @@ impl BenCodeApp {
             inbox_list: self.inbox(cx).list_prefs.clone(),
             backlog_hidden_projects: self.backlog.hidden_projects.clone(),
             backlog_project_folders: self.backlog.project_folders.clone(),
+            backlog_mcp_git: self.backlog.mcp_git,
             jira_hidden_projects: self.jira.hidden_projects.clone(),
             jira_project_folders: self.jira.project_folders.clone(),
             github_accounts: self.github.choices.clone(),

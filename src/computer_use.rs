@@ -69,139 +69,133 @@ impl Server for DesktopServer<'_> {
     }
 
     fn tools(&self) -> Value {
+        // Keep schemas concise: Antigravity (`agy acp`) packs eager MCP tools
+        // smallest-first into a ~20 KB total budget and drops the largest ones.
         json!([
             {
                 "name": "computer_displays",
-                "description": "List active displays, their IDs and their desktop bounds in logical points.",
+                "description": "List displays & bounds.",
                 "inputSchema": { "type": "object", "properties": {} }
             },
             {
                 "name": "computer_screenshot",
-                "description": "Capture a display or a single window (default JPEG, maxSize 1280, cursor visible). Both display and on-screen window captures return a screenshotId usable with computer_mouse; prefer windowId when working in one app for sharper, smaller images. Defaults to the main display.",
+                "description": "Capture display/windowId; returns screenshotId.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "displayId": { "type": "integer", "minimum": 1 },
-                        "windowId": { "type": "integer", "minimum": 1, "description": "Capture this window instead of a display (preferred when acting on one window)." },
-                        "maxSize": { "type": "integer", "minimum": 640, "maximum": 2560, "default": 1280,
-                            "description": "Max pixel length of the longest side (default 1280)." },
-                        "format": { "type": "string", "enum": ["jpeg", "png"], "default": "jpeg",
-                            "description": "Image format. JPEG is much faster and smaller; use PNG only when exact lossless pixels are needed." }
+                        "displayId": { "type": "integer" },
+                        "windowId": { "type": "integer" },
+                        "maxSize": { "type": "integer" },
+                        "format": { "type": "string", "enum": ["jpeg", "png"] }
                     }
                 }
             },
             {
                 "name": "computer_mouse",
-                "description": "Move, click, hold (down), release (up), drag, or scroll using pixel coordinates from a display or window screenshotId. Move while a button is held to drag across calls. For a single-call drag, toScreenshotId can target another display or window. Up can omit coordinates and release at the current pointer.",
+                "description": "Mouse action at screenshotId pixel x,y.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["action"],
                     "properties": {
                         "action": { "type": "string", "enum": ["move", "click", "down", "up", "drag", "scroll"] },
                         "screenshotId": { "type": "integer" },
-                        "x": { "type": "number", "minimum": 0 },
-                        "y": { "type": "number", "minimum": 0 },
-                        "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
-                        "count": { "type": "integer", "minimum": 1, "maximum": 3, "default": 1 },
-                        "toScreenshotId": { "type": "integer", "description": "Defaults to screenshotId; capture both displays/windows before dragging between them." },
-                        "toX": { "type": "number", "minimum": 0 },
-                        "toY": { "type": "number", "minimum": 0 },
-                        "deltaX": { "type": "integer", "minimum": -2000, "maximum": 2000, "description": "Positive scrolls right." },
-                        "deltaY": { "type": "integer", "minimum": -2000, "maximum": 2000, "description": "Positive scrolls down." },
-                        "modifiers": { "type": "array",
-                            "items": { "type": "string", "enum": ["Cmd", "Ctrl", "Alt", "Shift"] } }
+                        "x": { "type": "number" },
+                        "y": { "type": "number" },
+                        "button": { "type": "string", "enum": ["left", "right", "middle"] },
+                        "count": { "type": "integer" },
+                        "toScreenshotId": { "type": "integer" },
+                        "toX": { "type": "number" },
+                        "toY": { "type": "number" },
+                        "deltaX": { "type": "integer" },
+                        "deltaY": { "type": "integer" },
+                        "modifiers": { "type": "array", "items": { "type": "string" } }
                     }
                 }
             },
             {
                 "name": "computer_key",
-                "description": "Press a key or chord in the foreground window. Use down/up with one key to hold it across calls (e.g. Shift or Space), or repeat to repeat a held key. Letter and punctuation keys use macOS virtual key codes.",
+                "description": "Key press/hold/release/repeat.",
                 "inputSchema": {
                     "type": "object", "required": ["key"],
                     "properties": {
-                        "key": { "type": "string", "maxLength": 80 },
-                        "action": { "type": "string", "enum": ["press", "down", "up", "repeat"], "default": "press" }
+                        "key": { "type": "string" },
+                        "action": { "type": "string", "enum": ["press", "down", "up", "repeat"] }
                     }
                 }
             },
             {
                 "name": "computer_type",
-                "description": "Type Unicode text into the focused control. Newlines and tabs act as Return and Tab key presses.",
+                "description": "Type text into focused control.",
                 "inputSchema": {
                     "type": "object", "required": ["text"],
-                    "properties": { "text": { "type": "string", "maxLength": 4000 } }
+                    "properties": { "text": { "type": "string" } }
                 }
             },
             {
                 "name": "computer_windows",
-                "description": "List normal windows and their owner, windowId and desktop bounds in points, from front to back.",
-                "inputSchema": { "type": "object", "properties": {
-                    "includeHidden": { "type": "boolean", "default": false },
-                    "pid": { "type": "integer", "minimum": 1 }
-                } }
+                "description": "List windows & bounds.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "includeHidden": { "type": "boolean" },
+                        "pid": { "type": "integer" }
+                    }
+                }
             },
             {
                 "name": "computer_window",
-                "description": "Focus, minimize, restore, move, resize, toggle fullscreen, or close a window. The app and macOS may restrict specific operations.",
+                "description": "Manage window (focus/move/resize/etc).",
                 "inputSchema": {
                     "type": "object", "required": ["windowId", "action"],
                     "properties": {
-                        "windowId": { "type": "integer", "minimum": 1 },
+                        "windowId": { "type": "integer" },
                         "action": { "type": "string", "enum": ["focus", "minimize", "restore", "move", "resize", "fullscreen", "close"] },
                         "x": { "type": "number" }, "y": { "type": "number" },
-                        "width": { "type": "number", "minimum": 1 }, "height": { "type": "number", "minimum": 1 },
-                        "enabled": { "type": "boolean", "description": "Required for fullscreen." }
+                        "width": { "type": "number" }, "height": { "type": "number" },
+                        "enabled": { "type": "boolean" }
                     }
                 }
             },
             {
                 "name": "computer_ui",
-                "description": "Preferred way to inspect and drive native macOS controls via Accessibility. 'outline' returns meaningful elements with refs and [x,y,w,h] bounds (skipping empty layout wrappers); 'control' invokes press, focus, increment, decrement, setText, click, or doubleClick on an element ref without needing a screenshot. Omit windowId on 'outline' to inspect the frontmost external window, then pass the returned windowId back to 'control'.",
+                "description": "Accessibility outline or control element ref.",
                 "inputSchema": {
                     "type": "object", "required": ["action"],
                     "properties": {
-                        "windowId": { "type": "integer", "minimum": 1, "description": "Target window ID. Omit on 'outline' to inspect the frontmost external window; pass the returned windowId to 'control' (omitting it on 'control' requires the target app to already be in front)." },
+                        "windowId": { "type": "integer" },
                         "action": { "type": "string", "enum": ["outline", "control"] },
-                        "query": { "type": "string", "maxLength": 200, "description": "Optional case-insensitive filter on label, role, identifier or value (outline only)." },
-                        "interactiveOnly": { "type": "boolean", "default": false, "description": "Only return actionable controls and list/sidebar item labels (outline only)." },
-                        "limit": { "type": "integer", "minimum": 1, "maximum": 250, "default": 150, "description": "Max elements to return (outline only)." },
-                        "element": { "type": "string", "description": "Element ref from the current outline. Required for control." },
-                        "verb": { "type": "string", "enum": ["press", "focus", "increment", "decrement", "setText", "click", "doubleClick"], "description": "Required for control. Use click/doubleClick when AXPress is unsupported." },
-                        "text": { "type": "string", "maxLength": 4000, "description": "Required for setText." }
+                        "query": { "type": "string" },
+                        "interactiveOnly": { "type": "boolean" },
+                        "limit": { "type": "integer" },
+                        "element": { "type": "string" },
+                        "verb": { "type": "string", "enum": ["press", "focus", "increment", "decrement", "setText", "click", "doubleClick"] },
+                        "text": { "type": "string" }
                     }
                 }
             },
             {
                 "name": "computer_open_app",
-                "description": "Open or bring an installed app to the foreground by its macOS bundle identifier, e.g. com.apple.calculator.",
+                "description": "Open/focus app by bundleId.",
                 "inputSchema": {
                     "type": "object", "required": ["bundleId"],
-                    "properties": { "bundleId": { "type": "string", "maxLength": 255 } }
+                    "properties": { "bundleId": { "type": "string" } }
                 }
             },
             {
                 "name": "computer_batch",
-                "description": "Execute a sequence of 1-20 desktop steps in a single turn (stops on first error and releases any held input). Use this to combine actions like click/ui -> type -> key -> wait -> outline/screenshot without extra round-trips.",
+                "description": "Run 1-20 desktop steps.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["steps"],
                     "properties": {
                         "steps": {
                             "type": "array",
-                            "description": "1 to 20 steps to execute in sequence.",
                             "items": {
                                 "type": "object",
                                 "required": ["tool"],
                                 "properties": {
-                                    "tool": {
-                                        "type": "string",
-                                        "enum": ["mouse", "key", "type", "ui", "window", "open_app", "wait", "screenshot", "windows", "displays"],
-                                        "description": "Step tool name. 'wait' pauses for args.ms (50-5000)."
-                                    },
-                                    "args": {
-                                        "type": "object",
-                                        "description": "Arguments matching the corresponding computer_* tool, or { \"ms\": 300 } for wait."
-                                    }
+                                    "tool": { "type": "string" },
+                                    "args": { "type": "object" }
                                 }
                             }
                         }
@@ -760,6 +754,16 @@ mod tests {
         let reply = Desktop::default().perform(1, &grant, Action::Displays);
         assert!(!reply.ok);
         assert!(reply.text.contains("access has ended"));
+
+        let srv = DesktopServer {
+            socket: Path::new("/nonexistent"),
+            turn: "",
+        };
+        let bytes = server::schema_bytes(&srv.tools());
+        assert!(
+            bytes <= 3_200,
+            "Computer Use MCP schemas grew to {bytes} bytes (budget: 3200)"
+        );
     }
 
     #[test]

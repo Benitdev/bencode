@@ -553,132 +553,125 @@ fn tool_search_users(args: &Value) -> Result<String, String> {
 }
 
 fn schemas() -> Value {
+    let key = json!({ "type": "string", "description": "Issue key or URL." });
     json!([
         {
             "name": "jira_get_myself",
-            "description": "Connected Jira site and current user (display name, email, accountId).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
+            "description": "Connected Jira site and current user.",
+            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "jira_list_projects",
-            "description": "List accessible Jira projects with their keys, names and numeric ids.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
+            "description": "List Jira projects (keys, names, ids).",
+            "inputSchema": { "type": "object", "properties": {} }
         },
         {
             "name": "jira_search_issues",
-            "description": "Search Jira issues using a raw JQL query or simple filters (project, status, assignee, text).",
+            "description": "Search Jira issues by jql or shorthand filters (assignee: \"me\", \"unassigned\", or accountId).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "jql": { "type": "string", "description": "Full JQL query. When set, overrides the shorthand filter fields." },
-                    "project": { "type": "string", "description": "Project key (e.g. ENG)." },
-                    "status": { "type": "string", "description": "Exact status name (e.g. In Progress)." },
-                    "includeDone": { "type": "boolean", "description": "Include Done issues when status is not set (default false)." },
-                    "assignee": { "type": "string", "description": "\"me\", \"unassigned\", or an accountId from jira_search_users (Jira Cloud's JQL matches users by accountId, not reliably by name)." },
-                    "text": { "type": "string", "description": "Full-text search term." },
-                    "limit": { "type": "integer", "description": "Max issues to return (default 20, max 100)." },
-                    "nextPageToken": { "type": "string", "description": "Pagination token from a previous search." }
+                    "jql": { "type": "string" },
+                    "project": { "type": "string" },
+                    "status": { "type": "string" },
+                    "includeDone": { "type": "boolean" },
+                    "assignee": { "type": "string" },
+                    "text": { "type": "string" },
+                    "limit": { "type": "integer" },
+                    "nextPageToken": { "type": "string" }
                 }
             }
         },
         {
             "name": "jira_get_issue",
-            "description": "Read a Jira issue's summary, fields, description (as Markdown), and optionally its comments.",
+            "description": "Read a Jira issue's fields, Markdown description and optional comments.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "description": "Issue key (e.g. ENG-42) or its Jira browse URL." },
-                    "comments": { "type": "boolean", "description": "Include comments (oldest first)." }
+                    "key": key.clone(),
+                    "comments": { "type": "boolean" }
                 },
                 "required": ["key"]
             }
         },
         {
             "name": "jira_list_transitions",
-            "description": "List available workflow status transitions for a Jira issue.",
+            "description": "List available workflow transitions for an issue.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "key": { "type": "string", "description": "Issue key (e.g. ENG-42) or URL." }
-                },
+                "properties": { "key": key.clone() },
                 "required": ["key"]
             }
         },
         {
             "name": "jira_transition_issue",
-            "description": "Transition a Jira issue to another workflow status. Only when the user asked for it.",
+            "description": "Transition an issue by transitionId or status name (only when asked).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "description": "Issue key (e.g. ENG-42) or URL." },
-                    "transitionId": { "type": "string", "description": "Numeric transition id from jira_list_transitions." },
-                    "status": { "type": "string", "description": "Target status or transition name (matched case-insensitively)." }
+                    "key": key.clone(),
+                    "transitionId": { "type": "string" },
+                    "status": { "type": "string" }
                 },
                 "required": ["key"]
             }
         },
         {
             "name": "jira_add_comment",
-            "description": "Post a comment on a Jira issue as the user. Only when the user asked for it.",
+            "description": "Post a plain-text comment on an issue (only when asked).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "description": "Issue key (e.g. ENG-42) or URL." },
-                    "body": { "type": "string", "description": "Plain text comment body." }
+                    "key": key.clone(),
+                    "body": { "type": "string" }
                 },
                 "required": ["key", "body"]
             }
         },
         {
             "name": "jira_create_issue",
-            "description": "Create a new Jira issue in a project. Only when the user asked for it.",
+            "description": "Create a Jira issue (only when asked). Dates YYYY-MM-DD; assigneeAccountId: \"me\" or accountId.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "project": { "type": "string", "description": "Project key (e.g. ENG)." },
-                    "summary": { "type": "string", "description": "Issue summary/title." },
-                    "issueType": { "type": "string", "description": "Issue type name (default Task, e.g. Bug, Story, Sub-task)." },
-                    "description": { "type": "string", "description": "Issue description (plain text)." },
-                    "priority": { "type": "string", "description": "Priority name (e.g. High, Medium)." },
+                    "project": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "issueType": { "type": "string" },
+                    "description": { "type": "string" },
+                    "priority": { "type": "string" },
                     "labels": { "type": "array", "items": { "type": "string" } },
-                    "dueDate": { "type": "string", "description": "Due date YYYY-MM-DD." },
-                    "parent": { "type": "string", "description": "Parent issue key (e.g. ENG-10) for sub-tasks or epics." },
-                    "assigneeAccountId": { "type": "string", "description": "\"me\" or a Jira accountId from jira_search_users." }
+                    "dueDate": { "type": "string" },
+                    "parent": { "type": "string" },
+                    "assigneeAccountId": { "type": "string" }
                 },
                 "required": ["project", "summary"]
             }
         },
         {
             "name": "jira_update_issue",
-            "description": "Update an existing Jira issue's fields. Only when the user asked for it.",
+            "description": "Update a Jira issue's fields (only when asked). null clears dueDate/assigneeAccountId.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "description": "Issue key (e.g. ENG-42) or URL." },
+                    "key": key,
                     "summary": { "type": "string" },
                     "description": { "type": "string" },
                     "priority": { "type": "string" },
                     "labels": { "type": "array", "items": { "type": "string" } },
-                    "dueDate": { "type": ["string", "null"], "description": "YYYY-MM-DD, or null to clear." },
-                    "assigneeAccountId": { "type": ["string", "null"], "description": "\"me\", accountId, or null to unassign." }
+                    "dueDate": { "type": ["string", "null"] },
+                    "assigneeAccountId": { "type": ["string", "null"] }
                 },
                 "required": ["key"]
             }
         },
         {
             "name": "jira_search_users",
-            "description": "Find Jira users (and their accountIds), optionally filtered to users assignable to a project.",
+            "description": "Search Jira users by name/email (optionally assignable to project).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Name or email substring to search for." },
-                    "project": { "type": "string", "description": "Optional project key to limit to assignable users." }
+                    "query": { "type": "string" },
+                    "project": { "type": "string" }
                 }
             }
         }
@@ -726,6 +719,11 @@ mod tests {
         let list = schemas();
         let tools = list.as_array().unwrap();
         assert_eq!(tools.len(), 10);
+        let bytes = server::schema_bytes(&list);
+        assert!(
+            bytes <= 3_200,
+            "Jira MCP schemas grew to {bytes} bytes (budget: 3200)"
+        );
         for tool in tools {
             assert!(tool["name"].as_str().unwrap().starts_with("jira_"));
             assert_eq!(tool["inputSchema"]["type"], "object");

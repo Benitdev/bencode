@@ -28,6 +28,10 @@ use super::{Config, Project, StatusOption, call, require_config, text};
 use crate::mcp::server::{self, Reply, Server};
 
 const MCP_ARG: &str = "--backlog-mcp";
+/// Toolsets enabled for agent turns by default: everything except Backlog's
+/// built-in Git/PR tools, keeping Backlog + Computer Use + Browser inside
+/// Antigravity's eager MCP schema budget so core issue tools never drop.
+const DEFAULT_APP_TOOLSETS: &str = "space,project,issue,wiki,document,notifications";
 /// What a search lists unless asked for more.
 pub(super) const DEFAULT_LIMIT: usize = 20;
 
@@ -123,13 +127,17 @@ pub fn run_from_args() -> Option<i32> {
 }
 
 /// How an agent CLI starts the server.
-pub fn launch() -> anyhow::Result<bencode_core::mcp::McpLaunch> {
+pub fn launch(include_git: bool) -> anyhow::Result<bencode_core::mcp::McpLaunch> {
     use anyhow::Context as _;
     let exe = std::env::current_exe().context("cannot find BenCode's executable")?;
+    let mut args = vec![MCP_ARG.to_string()];
+    if !include_git {
+        args.push(format!("--toolsets={DEFAULT_APP_TOOLSETS}"));
+    }
     Ok(bencode_core::mcp::McpLaunch {
         name: bencode_core::mcp::BACKLOG_SERVER.to_string(),
         command: exe.to_string_lossy().into_owned(),
-        args: vec![MCP_ARG.to_string()],
+        args,
     })
 }
 
@@ -149,9 +157,11 @@ impl Server for Backlog {
         related issues, wikis, documents, Git repositories, pull requests, notifications and \
         watchings. When the user names a Backlog issue (PROJ-123, or a link to …/view/PROJ-123), \
         read it with backlog_get_issue (comments: true for its discussion) before working on it. \
-        Use backlog_get_project to discover a project's members, categories, milestones, issue \
-        types and custom fields. Perform write operations (create, update, delete, comment, \
-        mark read, watch) only when the user asked you to."
+        Use backlog_search_issues to list/filter issues (pass includeClosed: true or statuses to \
+        include resolved/closed ones), backlog_get_space (activities: true, user: \"me\") for \
+        recent user updates, and backlog_get_project to discover a project's members, categories, \
+        milestones, issue types and custom fields. Perform write operations (create, update, \
+        delete, comment, mark read, watch) only when the user asked you to."
     }
 
     fn tools(&self) -> Value {
@@ -341,7 +351,7 @@ pub(super) fn pick_user(users: &[FieldChoice], me: i64, wanted: &Value) -> Resul
 }
 
 /// The id `"me"` or a user id names, needing no member list.
-fn direct_user(me: i64, wanted: &Value) -> Option<i64> {
+pub(super) fn direct_user(me: i64, wanted: &Value) -> Option<i64> {
     match wanted {
         Value::Number(id) => id.as_i64(),
         Value::String(s) if s.trim().eq_ignore_ascii_case("me") => Some(me),
@@ -845,6 +855,27 @@ mod tests {
             );
         }
         assert!(found.is_empty(), "untyped properties: {found:?}");
+        // Antigravity (`agy acp`) drops the largest eager MCP tools once all
+        // attached servers exceed ~20 KB combined; keep Backlog compact so it
+        // fits alongside Computer Use and the in-app Browser.
+        let bytes = server::schema_bytes(&reply["result"]["tools"]);
+        assert!(
+            bytes <= 12_000,
+            "Backlog MCP schemas grew to {bytes} bytes (budget: 12000)"
+        );
+        let default_app = Backlog {
+            enabled: EnabledToolsets::from_spec(DEFAULT_APP_TOOLSETS),
+        };
+        let default_reply = server::handle(
+            &default_app,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        )
+        .unwrap();
+        let default_bytes = server::schema_bytes(&default_reply["result"]["tools"]);
+        assert!(
+            default_bytes <= 9_600,
+            "Default Backlog MCP toolsets grew to {default_bytes} bytes (budget: 9600)"
+        );
     }
 
     #[test]

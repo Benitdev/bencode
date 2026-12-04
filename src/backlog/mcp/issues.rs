@@ -6,10 +6,10 @@ use base64::Engine as _;
 use serde_json::Value;
 
 use super::{
-    DEFAULT_LIMIT, IssueContext, bool_arg, clears, date, format_bytes, hours, i64_arg, key_arg,
-    pick, pick_many, pick_many_users, pick_user, project_categories, project_custom_fields,
-    project_users, resolve_issue_id, resolve_project, short_day, space_users, status_choices,
-    string_arg,
+    DEFAULT_LIMIT, IssueContext, bool_arg, clears, date, direct_user, format_bytes, hours, i64_arg,
+    key_arg, pick, pick_many, pick_many_users, pick_user, project_categories,
+    project_custom_fields, project_users, resolve_issue_id, resolve_project, short_day,
+    space_users, status_choices, string_arg,
 };
 use crate::backlog::fields::{Change, IssueFields, Named as FieldChoice, parse_named};
 use crate::backlog::{
@@ -104,25 +104,48 @@ pub(super) fn search_issues(args: &Value) -> Result<String, String> {
         }
     }
 
-    // Users (assignee / assignedToMe / createdBy)
-    let needs_users = args.get("assignee").is_some() || args.get("createdBy").is_some();
-    let users = if needs_users {
-        match &scoped_project {
-            Some(project) => project_users(&config, &project.id)?,
-            None => space_users(&config)?,
+    // Users (assignee / assignedToMe / createdBy): resolve "me" and numeric ids
+    // directly so non-admins can filter without calling admin-only `GET /users`.
+    let mut cached_users: Option<Vec<FieldChoice>> = None;
+    let mut resolve_users = |wanted: &Value| -> Result<Vec<i64>, String> {
+        let items: Vec<&Value> = match wanted {
+            Value::Array(arr) => arr.iter().collect(),
+            Value::Null => return Ok(Vec::new()),
+            single => vec![single],
+        };
+        let mut ids = Vec::with_capacity(items.len());
+        for item in items {
+            if let Some(id) = direct_user(config.user_id, item) {
+                ids.push(id);
+                continue;
+            }
+            if cached_users.is_none() {
+                cached_users = Some(match &scoped_project {
+                    Some(project) => project_users(&config, &project.id)?,
+                    None => space_users(&config).map_err(|err| {
+                        format!(
+                            "{err}. Listing the space's users needs an admin; pass \"me\", a user id, or specify project"
+                        )
+                    })?,
+                });
+            }
+            ids.push(pick_user(
+                cached_users.as_deref().unwrap_or_default(),
+                config.user_id,
+                item,
+            )?);
         }
-    } else {
-        Vec::new()
+        Ok(ids)
     };
     if let Some(wanted) = args.get("assignee").filter(|v| !v.is_null()) {
-        for id in pick_many_users(&users, config.user_id, wanted)? {
+        for id in resolve_users(wanted)? {
             query.push(("assigneeId[]".into(), id.to_string()));
         }
     } else if bool_arg(args, "assignedToMe").unwrap_or(false) {
         query.push(("assigneeId[]".into(), config.user_id.to_string()));
     }
     if let Some(wanted) = args.get("createdBy").filter(|v| !v.is_null()) {
-        for id in pick_many_users(&users, config.user_id, wanted)? {
+        for id in resolve_users(wanted)? {
             query.push(("createdUserId[]".into(), id.to_string()));
         }
     }

@@ -231,18 +231,34 @@ impl BenCodeApp {
             Some(err) => row.error(format!("{who}\n{err}")),
             None => row.description(who),
         };
-        self.backlog_group().row(
-            row.control(
-                Button::new("backlog-disconnect", "Disconnect")
-                    .variant(ButtonVariant::Outline)
-                    .size(ControlSize::Sm)
-                    .disabled(self.backlog.busy)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.backlog_disconnect_open = true;
-                        cx.notify();
-                    })),
-            ),
-        )
+        self.backlog_group()
+            .row(
+                row.control(
+                    Button::new("backlog-disconnect", "Disconnect")
+                        .variant(ButtonVariant::Outline)
+                        .size(ControlSize::Sm)
+                        .disabled(self.backlog.busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.backlog_disconnect_open = true;
+                            cx.notify();
+                        })),
+                ),
+            )
+            .row(
+                SettingsRow::new("Git & pull request tools")
+                    .description(
+                        "Offer Backlog's built-in Git repository and pull request tools to agents. \
+                         Leave off if your repositories live on GitHub.",
+                    )
+                    .control(
+                        Switch::new("backlog-mcp-git", self.backlog.mcp_git).on_change(
+                            app_callback_with(cx, |this, on, cx| {
+                                this.set_backlog_mcp_git(on, cx);
+                                this.play_cue(crate::sounds::Cue::Switch);
+                            }),
+                        ),
+                    ),
+            )
     }
 
     /// The space's projects, each with a switch for the Inbox.

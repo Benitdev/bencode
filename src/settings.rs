@@ -96,6 +96,9 @@ pub struct AppSettings {
     pub backlog_hidden_projects: Vec<String>,
     /// The folder "Send to agent" starts in, by Backlog project key.
     pub backlog_project_folders: std::collections::BTreeMap<String, String>,
+    /// Also expose Backlog's built-in Git/PR MCP tools (off by default to keep
+    /// the combined MCP schemas under Antigravity's eager tool budget).
+    pub backlog_mcp_git: bool,
     /// Jira project ids left out of the Inbox.
     pub jira_hidden_projects: Vec<String>,
     /// The folder "Send to agent" starts in, by Jira project key.
@@ -325,6 +328,7 @@ mod tests {
                 "WEB".to_string(),
                 "/p".to_string(),
             )]),
+            backlog_mcp_git: true,
             jira_hidden_projects: vec!["10001".to_string()],
             jira_project_folders: std::collections::BTreeMap::from([(
                 "ENG".to_string(),
