@@ -171,11 +171,20 @@ impl AppDb {
                 |row| row.get::<_, String>(0),
             )
             .optional()?
-            && let Ok(previous) = serde_json::from_str::<Vec<SessionBeforeRemoval>>(&existing_json)
         {
-            for prev in previous {
-                if !saved.iter().any(|s| s.id == prev.id) {
-                    saved.push(prev);
+            match serde_json::from_str::<Vec<SessionBeforeRemoval>>(&existing_json) {
+                Ok(previous) => {
+                    // Prefer earlier pre-detach snapshots on ID collision.
+                    let mut merged = previous;
+                    for session in saved {
+                        if !merged.iter().any(|s| s.id == session.id) {
+                            merged.push(session);
+                        }
+                    }
+                    saved = merged;
+                }
+                Err(err) => {
+                    log::warn!("ignoring unreadable worktree_removals journal for {path}: {err}");
                 }
             }
         }
@@ -197,41 +206,7 @@ impl AppDb {
         restore: &[SessionBeforeRemoval],
     ) -> Result<Vec<String>> {
         let tx = self.conn.unchecked_transaction()?;
-        let mut restored = Vec::new();
-        for session in restore {
-            let changed = tx.execute(
-                "UPDATE sessions SET cwd = ?2, worktree_cwd = ?3, branch = ?4,
-                   provider_session_id = ?5, context_used = ?6, context_window = ?7,
-                   worktree_removed = 0
-                 WHERE id = ?1 AND worktree_removed = 1 AND cwd = ?8 AND worktree_cwd = ?9",
-                params![
-                    session.id,
-                    session.cwd,
-                    session.worktree_cwd,
-                    session.branch,
-                    session.provider_session_id,
-                    session.context_used,
-                    session.context_window,
-                    session.detached_cwd,
-                    session
-                        .worktree_cwd
-                        .as_deref()
-                        .filter(|cwd| !cwd.is_empty())
-                        .unwrap_or(&session.cwd)
-                ],
-            )?;
-            if changed > 0 {
-                restored.push(session.id.clone());
-                if let (Some(cwd), Some(index)) =
-                    (&session.in_flight_cwd, session.in_flight_sort_index)
-                {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO in_flight_sessions (session_id, cwd, sort_index) VALUES (?1, ?2, ?3)",
-                        params![session.id, cwd, index],
-                    )?;
-                }
-            }
-        }
+        let restored = Self::restore_sessions_in_tx(&tx, restore)?;
         tx.execute("DELETE FROM worktree_removals WHERE path = ?1", [path])?;
         tx.commit()?;
         Ok(restored)

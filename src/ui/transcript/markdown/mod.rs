@@ -511,8 +511,8 @@ fn open_target(target: &Target, open: &Option<OnOpenFile>, window: &mut Window, 
             Box::new(crate::app::commands::OpenInBrowser(url.clone())),
             cx,
         ),
-        Target::Url(url) if url.starts_with("http://") || url.starts_with("https://") => {
-            cx.open_url(url)
+        Target::Url(url) if crate::browser::is_web_url(url) => {
+            crate::browser::open_web_url(url, cx)
         }
         Target::Url(url) => log::debug!("markdown: ignoring link {url}"),
         Target::File(path, line) => match open {

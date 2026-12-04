@@ -532,7 +532,7 @@ impl BenCodeApp {
                     &content.head,
                 )?;
                 let url = url.trim().to_string();
-                if url.starts_with("https://") || url.starts_with("http://") {
+                if crate::browser::is_web_url(&url) {
                     *slot.lock().map_err(|err| err.to_string())? = Some(url);
                 }
                 Ok(())
@@ -540,7 +540,7 @@ impl BenCodeApp {
             move |app, target, cx| {
                 let url = created.lock().ok().and_then(|mut url| url.take());
                 if let Some(url) = url {
-                    cx.open_url(&url);
+                    crate::browser::open_web_url(&url, cx);
                 }
                 // Another checkout's pull request is read when it is shown.
                 if app.shows(&target.key) {

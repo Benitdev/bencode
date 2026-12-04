@@ -681,7 +681,7 @@ impl BenCodeApp {
         .into_iter()
         .map(|kind| Choice::new(kind.id(), kind.label()))
         .chain(
-            TriggerKind::ALL
+            TriggerKind::HABIT_ALL
                 .into_iter()
                 .map(|kind| Choice::new(kind.id(), kind.label())),
         );

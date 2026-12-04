@@ -127,8 +127,13 @@ pub fn parse_assigned(
             if !has_label(fields, label) {
                 return None;
             }
-            let (author, by_owner) =
-                person(fields.get("reporter").or_else(|| fields.get("creator")), me);
+            let (author, by_owner) = person(
+                fields
+                    .get("reporter")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| fields.get("creator").filter(|v| !v.is_null())),
+                me,
+            );
             let summary = text(fields, "summary");
             let body = adf::rich_text(fields.get("description"));
             Some(TriggerEvent {
@@ -195,7 +200,8 @@ mod tests {
                         "summary": "Rotate key",
                         "description": null,
                         "labels": ["security"],
-                        "reporter": {"accountId": "acc-me", "displayName": "Me"},
+                        "reporter": null,
+                        "creator": {"accountId": "acc-me", "displayName": "Me"},
                         "updated": "2026-11-29T02:00:00.000+0000"
                     }
                 }

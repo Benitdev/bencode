@@ -511,7 +511,9 @@ impl BenCodeApp {
             }
         });
         match kind.source() {
-            Source::Backlog if self.backlog.account.is_some() && self.backlog.projects.is_none() => {
+            Source::Backlog
+                if self.backlog.account.is_some() && self.backlog.projects.is_none() =>
+            {
                 self.load_backlog_projects(cx);
             }
             Source::Jira if self.jira.account.is_some() && self.jira.projects.is_none() => {
@@ -585,7 +587,9 @@ impl BenCodeApp {
                 let text = entity.read(cx).text().trim().to_string();
                 this.set_automation_event_field(&tid, &field, text, cx);
             });
-            self.automations.trigger_inputs.insert(input_key, (input, sub));
+            self.automations
+                .trigger_inputs
+                .insert(input_key, (input, sub));
         }
     }
 
@@ -607,15 +611,20 @@ impl BenCodeApp {
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("ev-{ix}"));
                 if id == trigger_id {
-                    let current = trigger
-                        .get(field)
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let current = trigger.get(field).and_then(Value::as_str).unwrap_or("");
                     if current != value {
                         if field == "label" && value.is_empty() {
                             trigger.remove(field);
                         } else {
-                            trigger.insert(field.to_string(), Value::from(value));
+                            trigger.insert(field.to_string(), Value::from(value.clone()));
+                        }
+                        if field == "repo" {
+                            let repos = if value.is_empty() {
+                                Vec::new()
+                            } else {
+                                vec![Value::from(value)]
+                            };
+                            trigger.insert("repos".to_string(), Value::Array(repos));
                         }
                         changed = true;
                     }
@@ -637,6 +646,7 @@ impl BenCodeApp {
                 triggers.remove(index);
             }
         });
+        self.automations.trigger_inputs.clear();
     }
 
     pub(crate) fn set_automation_trigger(
@@ -646,11 +656,22 @@ impl BenCodeApp {
         value: Value,
         cx: &mut Context<Self>,
     ) {
+        let mut stale_input: Option<String> = None;
         self.edit_automation_triggers(cx, |triggers| {
             if let Some(trigger) = triggers.get_mut(index) {
+                let tid = trigger
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("ev-{index}"));
+                stale_input = Some(format!("{tid}:{key}"));
                 trigger.insert(key.to_string(), value);
             }
         });
+        if let Some(input_key) = stale_input {
+            self.automations.trigger_inputs.remove(&input_key);
+        }
     }
 
     /// A weekly trigger's day toggle: on or off, never the last one off.
@@ -731,8 +752,8 @@ impl BenCodeApp {
                     Ok(items) => {
                         this.show_automations(request, items, cx);
                         this.automation_saved(&id, was_new, cx);
+                        this.automations.trigger_poller.reset_for(&id);
                         if should_arm {
-                            this.automations.trigger_poller.reset_for(&id);
                             this.poll_automation_triggers(cx);
                         }
                     }
@@ -761,6 +782,7 @@ impl BenCodeApp {
                     if this.automations.selected_id.as_deref() == Some(id.as_str()) {
                         this.automations.selected_id = None;
                     }
+                    this.automations.trigger_poller.reset_for(&id);
                     this.show_automations(request, items, cx);
                 }
                 Err(err) => this.automation_failed("delete the automation", &err, cx),
@@ -800,6 +822,18 @@ impl BenCodeApp {
                             this.show_automation_enabled(&id, enabled);
                         }
                         this.automation_failed("update the automation", &err, cx);
+                    } else {
+                        this.automations.trigger_poller.reset_for(&id);
+                        let should_arm = enabled
+                            && this
+                                .automations
+                                .items
+                                .iter()
+                                .find(|a| a.id == id)
+                                .is_some_and(|a| !schedule::event_triggers(a).is_empty());
+                        if should_arm {
+                            this.poll_automation_triggers(cx);
+                        }
                     }
                 }
                 Err(err) => this.automation_failed("update the automation", &err, cx),

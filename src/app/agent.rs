@@ -58,6 +58,9 @@ pub struct TurnInput {
     /// What the agent reads instead of `text`, which the thread shows
     /// (MonoCode `ciRepair`: a one-line ask over the CI evidence).
     pub agent_prompt: Option<String>,
+    /// Untrusted data appended after `/skill`, `@file`, and `@note/<slug>`
+    /// expansion (e.g. external ticket/PR payloads in event-triggered runs).
+    pub untrusted_suffix: Option<String>,
     /// Fields the message's block carries (MonoCode `appRequestId`,
     /// `internal`, `monoSessionCompletion`).
     pub extra: serde_json::Map<String, Value>,
@@ -693,6 +696,7 @@ impl BenCodeApp {
                 || command == Some(ModeCommand::Plan),
             card: card.map(Box::new),
             agent_prompt: None,
+            untrusted_suffix: None,
             extra: Default::default(),
             unattended: false,
         };
@@ -875,6 +879,7 @@ impl BenCodeApp {
             attachments,
             card: None,
             agent_prompt: None,
+            untrusted_suffix: None,
             extra: Default::default(),
             unattended: false,
         })
@@ -977,6 +982,15 @@ impl BenCodeApp {
         };
         // MonoCode `applyNotesToTurn`: `@note/slug` brings the note along.
         let agent_prompt = super::notes::apply_notes_to_turn(&agent_prompt, &self.notes.items);
+        // Append untrusted external event payloads only after local directive
+        // expansion so external ticket/PR text can never invoke `/skill` or
+        // inline private `@note/<slug>` entries.
+        let has_untrusted_suffix = input.untrusted_suffix.is_some();
+        let agent_prompt = match input.untrusted_suffix {
+            Some(suffix) if agent_prompt.trim().is_empty() => suffix,
+            Some(suffix) => format!("{}\n\n{suffix}", agent_prompt.trim_end()),
+            None => agent_prompt,
+        };
         // MonoCode `monoTurn`: a Bot reads who it is ahead of the message.
         let agent_prompt = self.apply_bot_context(session_id, agent_prompt, cx);
         self.persist_session(session_id);
@@ -988,7 +1002,12 @@ impl BenCodeApp {
             unattended: input.unattended,
         };
         self.start_run(session_id, request, pinned, cx);
-        self.link_first_work_item(session_id, &input.text, cx);
+        let link_source = if has_untrusted_suffix {
+            &typed
+        } else {
+            &input.text
+        };
+        self.link_first_work_item(session_id, link_source, cx);
     }
 
     /// MonoCode `onCompactContext`: the agent summarises the older context
@@ -1620,7 +1639,7 @@ impl BenCodeApp {
         if let Some(thread) = self.threads.get_mut(session_id) {
             thread.question_ui = None;
         }
-        if next_is_question {
+        if next_is_question && self.selected_session_id.as_deref() == Some(session_id) {
             self.question_focus_wanted = true;
         }
         cx.notify();
@@ -1652,11 +1671,11 @@ impl BenCodeApp {
                 request.request_id
             );
         }
-        if run
+        let next_is_question = run
             .pending_permissions
             .front()
-            .is_some_and(|next| next.tool == QUESTION_TOOL)
-        {
+            .is_some_and(|next| next.tool == QUESTION_TOOL);
+        if next_is_question && self.selected_session_id.as_deref() == Some(session_id) {
             self.question_focus_wanted = true;
         }
         cx.notify();

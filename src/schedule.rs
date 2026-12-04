@@ -282,6 +282,25 @@ impl EventTriggerKind {
         matches!(self, Self::GitHubAssigned | Self::JiraAssigned)
     }
 
+    /// Safe default actor policy: PR-opened triggers default to `"me"` so
+    /// watching a public repo does not let strangers start local runs until
+    /// explicitly widened; assigned-to-me and my-PR-checks triggers are
+    /// already scoped to the user's own work.
+    pub fn default_actor(self) -> &'static str {
+        match self {
+            Self::GitHubPrOpened => "me",
+            Self::BacklogAssigned
+            | Self::JiraAssigned
+            | Self::GitHubAssigned
+            | Self::GitHubChecksFailed => "anyone",
+        }
+    }
+
+    /// Whether the editor lets the user pick between `"me"` and `"anyone"`.
+    pub fn supports_actor_picker(self) -> bool {
+        matches!(self, Self::GitHubPrOpened)
+    }
+
     /// The name in Automations' Add Trigger menu.
     pub fn menu_label(self) -> &'static str {
         match self {
@@ -406,6 +425,7 @@ pub fn event_trigger(fields: &Trigger) -> Option<EventTrigger> {
     let target = fields
         .get(kind.target_field())
         .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
         .or_else(|| {
             // MonoCode may also keep a repo in `repos[0]`.
             (kind.source() == Source::GitHub)
@@ -438,7 +458,7 @@ pub fn event_trigger(fields: &Trigger) -> Option<EventTrigger> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("anyone")
+        .unwrap_or(kind.default_actor())
         .to_string();
     Some(EventTrigger {
         id,
@@ -466,7 +486,7 @@ pub fn new_event_trigger(id: String, kind: EventTriggerKind) -> Trigger {
         "id": id,
         "kind": kind.kind_id(),
         "event": kind.event_id(),
-        "actor": "anyone",
+        "actor": kind.default_actor(),
         "everyMinutes": DEFAULT_EVERY_MINUTES,
     }) {
         Value::Object(fields) => fields,
@@ -1157,12 +1177,23 @@ mod tests {
         assert_eq!(parsed_jira.validation_error(), None);
 
         let gh_assigned = new_event_trigger("t3".into(), EventTriggerKind::GitHubAssigned);
-        assert_eq!(event_trigger(&gh_assigned).unwrap().validation_error(), None);
+        assert_eq!(
+            event_trigger(&gh_assigned).unwrap().validation_error(),
+            None
+        );
 
         let mut gh_pr = new_event_trigger("t4".into(), EventTriggerKind::GitHubPrOpened);
+        assert!(!event_trigger(&gh_pr).unwrap().accept_anyone());
         assert!(event_trigger(&gh_pr).unwrap().validation_error().is_some());
         gh_pr.insert("repo".into(), Value::from("not-a-repo"));
         assert!(event_trigger(&gh_pr).unwrap().validation_error().is_some());
+        gh_pr.insert("repo".into(), Value::from("-acme/shop"));
+        assert!(event_trigger(&gh_pr).unwrap().validation_error().is_some());
+        gh_pr.insert("repo".into(), Value::from(""));
+        gh_pr.insert("repos".into(), serde_json::json!(["acme/shop"]));
+        let from_repos = event_trigger(&gh_pr).unwrap();
+        assert_eq!(from_repos.target, "acme/shop");
+        assert_eq!(from_repos.validation_error(), None);
         gh_pr.insert("repo".into(), Value::from("acme/shop"));
         assert_eq!(event_trigger(&gh_pr).unwrap().validation_error(), None);
 

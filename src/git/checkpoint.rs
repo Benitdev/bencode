@@ -943,14 +943,15 @@ fn read_worktree(root: &Path, relative: &str) -> FileState {
     let meta = match std::fs::symlink_metadata(&abs) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return FileState::Missing,
-        Err(_) => return FileState::Missing,
+        Err(_) => return FileState::Skipped,
     };
     if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_TEXT_FILE_BYTES {
         return FileState::Skipped;
     }
     match std::fs::read(&abs) {
         Ok(bytes) => FileState::Contents(bytes),
-        Err(_) => FileState::Missing,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => FileState::Missing,
+        Err(_) => FileState::Skipped,
     }
 }
 

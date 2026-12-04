@@ -82,7 +82,7 @@ fn event_trigger_label(trigger: &Trigger) -> String {
 fn poll_interval_label(minutes: u32) -> String {
     if minutes == 60 {
         "1h".to_string()
-    } else if minutes % 60 == 0 {
+    } else if minutes.is_multiple_of(60) {
         format!("{}h", minutes / 60)
     } else {
         format!("{minutes}m")
@@ -133,19 +133,17 @@ impl BenCodeApp {
                 )
             })
             .separator();
-        let add = EventTriggerKind::ALL
-            .into_iter()
-            .fold(add, |menu, kind| {
-                let pick = app_callback(cx, move |this, cx| {
-                    this.add_automation_event_trigger(kind, cx)
-                });
-                menu.item(
-                    MenuItem::new(kind.menu_label())
-                        .icon(IconName::Zap)
-                        .disabled(full)
-                        .on_click(pick),
-                )
+        let add = EventTriggerKind::ALL.into_iter().fold(add, |menu, kind| {
+            let pick = app_callback(cx, move |this, cx| {
+                this.add_automation_event_trigger(kind, cx)
             });
+            menu.item(
+                MenuItem::new(kind.menu_label())
+                    .icon(IconName::Zap)
+                    .disabled(full)
+                    .on_click(pick),
+            )
+        });
         div()
             .flex()
             .flex_col()
@@ -290,11 +288,7 @@ impl BenCodeApp {
                             format!("{} — {}", project.key, project.name),
                         ));
                     }
-                    if !event.target.is_empty()
-                        && !projects
-                            .iter()
-                            .any(|p| p.key.eq_ignore_ascii_case(&event.target))
-                    {
+                    if !event.target.is_empty() && !projects.iter().any(|p| p.key == event.target) {
                         choices.push(Choice::new(event.target.clone(), event.target.clone()));
                     }
                     let selected = if event.target.is_empty() {
@@ -336,11 +330,7 @@ impl BenCodeApp {
                             format!("{} — {}", project.key, project.name),
                         ));
                     }
-                    if !event.target.is_empty()
-                        && !projects
-                            .iter()
-                            .any(|p| p.key.eq_ignore_ascii_case(&event.target))
-                    {
+                    if !event.target.is_empty() && !projects.iter().any(|p| p.key == event.target) {
                         choices.push(Choice::new(event.target.clone(), event.target.clone()));
                     }
                     let selected = if event.target.is_empty() {
@@ -400,10 +390,37 @@ impl BenCodeApp {
                 })),
         );
 
+        let actor_picker = event.kind.supports_actor_picker().then(|| {
+            let selected = if event.accept_anyone() {
+                "anyone"
+            } else {
+                "me"
+            };
+            div().flex_none().w(px(108.0)).child(
+                Select::new(
+                    ("automation-event-actor", ix),
+                    vec![
+                        Choice::new("me", "Only me"),
+                        Choice::new("anyone", "Anyone"),
+                    ],
+                )
+                .label("Author")
+                .size(ControlSize::Sm)
+                .selected(selected)
+                .on_change(on_value(cx, move |this, value, cx| {
+                    this.set_automation_trigger(ix, "actor", Value::from(value), cx);
+                })),
+            )
+        });
+
         let row = sentence
             .child(event.kind.sentence_prefix())
             .child(div().text_color(fg.ink(Ink::Muted)).child("in"))
             .child(target_control)
+            .when_some(actor_picker, |el, picker| {
+                el.child(div().text_color(fg.ink(Ink::Muted)).child("by"))
+                    .child(picker)
+            })
             .when(event.kind.supports_label(), |el| {
                 el.child(div().text_color(fg.ink(Ink::Muted)).child("label"))
                     .child(self.render_event_text_input(&tid, "label", 112.0, false))
@@ -433,6 +450,11 @@ impl BenCodeApp {
             && let Some(err) = self.automations.trigger_poller.error(draft_id, &tid)
         {
             Some((amber, err.to_string()))
+        } else if event.kind.supports_actor_picker() && event.accept_anyone() {
+            Some((
+                amber,
+                "Anyone opening a PR in this repo will run this automation.".to_string(),
+            ))
         } else {
             None
         };

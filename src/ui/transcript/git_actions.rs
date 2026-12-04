@@ -129,7 +129,7 @@ pub fn git_turn_card(block: &Block, cx: &Context<BenCodeApp>) -> Option<AnyEleme
                 el.cursor_pointer()
                     .owns_press()
                     .hover(|s| s.text_color(fg.ink(Ink::Strong)))
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx))
             })
             .child(
                 div()

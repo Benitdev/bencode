@@ -115,7 +115,8 @@ pub fn poll_in(
             parse_failing(&out, &owner)
         }
         TriggerKind::GitHubAssigned => {
-            let mut search = format!("is:issue is:open archived:false assignee:{owner}");
+            let mut search =
+                format!("is:issue is:open archived:false assignee:{owner} sort:updated-desc");
             if !repo.is_empty() {
                 search.push_str(&format!(" repo:{repo}"));
             }
@@ -293,11 +294,7 @@ pub fn parse_failing(json: &str, owner: &str) -> Result<Vec<TriggerEvent>, Strin
 /// `ASSIGNED_ISSUES_QUERY`: open issues assigned to `owner`, optionally
 /// filtered by `label`. Uses `updatedAt` as `at` so assigning an older
 /// issue after the trigger is armed still fires once.
-pub fn parse_assigned(
-    json: &str,
-    owner: &str,
-    label: &str,
-) -> Result<Vec<TriggerEvent>, String> {
+pub fn parse_assigned(json: &str, owner: &str, label: &str) -> Result<Vec<TriggerEvent>, String> {
     let data: Value = serde_json::from_str(json).map_err(|_| "gh sent an unreadable search")?;
     if let Some(error) = data
         .get("errors")

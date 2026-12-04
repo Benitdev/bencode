@@ -87,6 +87,16 @@ impl TriggerKind {
         Self::JiraAssigned,
     ];
 
+    /// Trigger kinds offered in Bot habits (where allowlist checks the actor
+    /// who opened, commented, or assigned the item).
+    pub const HABIT_ALL: [TriggerKind; 5] = [
+        Self::PrOpened,
+        Self::ChecksFailed,
+        Self::GitHubMention,
+        Self::BacklogAssigned,
+        Self::BacklogMention,
+    ];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::PrOpened => "github.prOpened",
@@ -324,6 +334,7 @@ pub fn valid_repo(repo: &str) -> bool {
             !part.is_empty()
                 && part.len() <= 100
                 && !part.starts_with('.')
+                && !part.starts_with('-')
                 && part
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))

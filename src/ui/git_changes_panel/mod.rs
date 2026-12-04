@@ -803,7 +803,7 @@ impl BenCodeApp {
                     format!("View PR #{}: {}", pr.number, pr.title),
                 )
                 .when(busy.is_none(), |el| {
-                    el.on_click(move |_, _, cx| cx.open_url(&url))
+                    el.on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx))
                 })
                 .child(icon(IconName::ExternalLink))
                 .child(

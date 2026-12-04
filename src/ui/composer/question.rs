@@ -446,7 +446,7 @@ impl BenCodeApp {
         }
         let answered = allow_input(&input, &questions, &ui);
         self.answer_question(session_id, &request_id, Some(answered), cx);
-        if refocus {
+        if refocus && !self.question_focus_wanted {
             self.refocus_prompt(cx);
         }
     }
@@ -485,7 +485,7 @@ impl BenCodeApp {
         let answered = questions.iter().any(|q| is_complete(q, &ui));
         let reply = answered.then(|| allow_input(&input, &questions, &ui));
         self.answer_question(session_id, &request_id, reply, cx);
-        if refocus {
+        if refocus && !self.question_focus_wanted {
             self.refocus_prompt(cx);
         }
     }

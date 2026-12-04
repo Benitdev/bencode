@@ -196,6 +196,7 @@ impl Connection {
         };
         (self.on_change)();
         let opened = self.open(generation, askpass, master);
+        let mut stale_child = None;
         let result = {
             let mut inner = lock(&self.inner);
             match opened {
@@ -210,7 +211,7 @@ impl Connection {
                     Ok(info)
                 }
                 Ok((_, child, _)) => {
-                    kill(&child);
+                    stale_child = Some(child);
                     let err = if inner.closed {
                         "This machine was removed.".to_string()
                     } else {
@@ -235,6 +236,9 @@ impl Connection {
                 }
             }
         };
+        if let Some(child) = stale_child {
+            kill(&child);
+        }
         self.changed.notify_all();
         (self.on_change)();
         if result.is_ok() {

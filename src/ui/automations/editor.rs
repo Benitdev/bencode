@@ -458,9 +458,9 @@ impl BenCodeApp {
             let event_error = (!draft.id.is_empty())
                 .then(|| self.automations.trigger_poller.any_error_for(&draft.id))
                 .flatten();
-            return line
-                .child(text(schedule::schedule_label(draft)))
-                .when_some(event_error, |el, err| {
+            return line.child(text(schedule::schedule_label(draft))).when_some(
+                event_error,
+                |el, err| {
                     el.child(separator(fg)).child(
                         div()
                             .min_w_0()
@@ -468,7 +468,8 @@ impl BenCodeApp {
                             .text_color(amber)
                             .child(err.to_string()),
                     )
-                });
+                },
+            );
         }
         let skipped = self
             .edited_automation()

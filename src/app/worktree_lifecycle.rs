@@ -753,13 +753,40 @@ impl BenCodeApp {
         self.db_then(cx, job, move |this, journal, cx| {
             if !this.deleting_worktree(&path) {
                 // Dialog was cancelled while prepare_worktree_removal ran; roll back
-                // the journal so SQLite does not leave sessions detached.
+                // the journal and sync any restored sessions (including earlier merged
+                // journal rows) back into memory.
                 if let Ok(Some(journal)) = journal {
                     let rollback_path = path.clone();
-                    this.db_write("rollback cancelled worktree removal", move |db| {
-                        db.finish_worktree_removal(&rollback_path, &journal)
-                            .map(|_| ())
-                    });
+                    this.db_then(
+                        cx,
+                        move |db| -> anyhow::Result<Vec<SessionRow>> {
+                            let restored_ids =
+                                db.finish_worktree_removal(&rollback_path, &journal)?;
+                            if restored_ids.is_empty() {
+                                return Ok(Vec::new());
+                            }
+                            db.get_sessions_by_ids(&restored_ids)
+                        },
+                        |this, rows, cx| match rows {
+                            Ok(rows) => {
+                                let mut changed = false;
+                                for restored in &rows {
+                                    if let Some(s) =
+                                        this.sessions.iter_mut().find(|s| s.id == restored.id)
+                                    {
+                                        restore_session(s, restored);
+                                        changed = true;
+                                    }
+                                }
+                                if changed {
+                                    cx.notify();
+                                }
+                            }
+                            Err(err) => {
+                                log::error!("rollback cancelled worktree removal failed: {err:#}");
+                            }
+                        },
+                    );
                 }
                 return;
             }
@@ -899,21 +926,24 @@ impl BenCodeApp {
                     let kept_path = path.clone();
                     this.db_then(
                         cx,
-                        move |db| db.finish_worktree_removal(&kept_path, &journal),
+                        move |db| -> anyhow::Result<Vec<SessionRow>> {
+                            let restored_ids = db.finish_worktree_removal(&kept_path, &journal)?;
+                            if restored_ids.is_empty() {
+                                return Ok(Vec::new());
+                            }
+                            db.get_sessions_by_ids(&restored_ids)
+                        },
                         move |this, restored, cx| {
                             let restore_error = match restored {
-                                Ok(restored_ids) => {
-                                    for before in &before {
-                                        if !restored_ids.contains(&before.id) {
-                                            continue;
-                                        }
+                                Ok(rows) => {
+                                    for restored in &rows {
                                         if let Some(s) =
-                                            this.sessions.iter_mut().find(|s| s.id == before.id)
+                                            this.sessions.iter_mut().find(|s| s.id == restored.id)
                                         {
-                                            restore_session(s, before);
+                                            restore_session(s, restored);
                                         }
                                         // As above: what the database holds is this again.
-                                        this.persist_session(&before.id);
+                                        this.persist_session(&restored.id);
                                     }
                                     None
                                 }

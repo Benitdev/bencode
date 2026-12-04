@@ -13,7 +13,7 @@ use gpui::Context;
 use jiff::tz::TimeZone;
 
 use super::agent::TurnInput;
-use super::automation_triggers::{event_prompt, linked_work_item};
+use super::automation_triggers::{event_block, event_prompt, linked_work_item};
 use super::automations::{WorkingCopy, draft_is_valid, grace_minutes};
 use super::session_folders::{FolderTarget, place_session};
 use super::{AutomationLink, BenCodeApp, PermissionMode, now_ms, unique_id};
@@ -27,7 +27,10 @@ use crate::ui::composer::new_worktree::temporary_branch_name;
 /// Per-event overrides when launching an event-triggered automation run.
 #[derive(Clone)]
 struct EventRun {
-    prompt: String,
+    /// Full message displayed in the thread.
+    display_text: String,
+    /// Fenced `<event>…</event>` block appended after local `/skill`/`@note` expansion.
+    event_block: String,
     title: String,
     link: Option<LinkedWorkItem>,
 }
@@ -48,6 +51,9 @@ fn claim_due(
     // Read the table each time: MonoCode may have edited it.
     for auto in db.list_automations()? {
         if !(auto.enabled && auto.next_run_at > 0 && auto.next_run_at <= now) {
+            continue;
+        }
+        if schedule::time_triggers(&auto).is_empty() {
             continue;
         }
         let Some(next) = schedule::next_automation_run_at(&auto, now, &tz) else {
@@ -226,7 +232,8 @@ impl BenCodeApp {
             event_summary: Some(event.title.clone()),
         };
         let event_run = EventRun {
-            prompt: event_prompt(&auto.prompt, &trigger, &event),
+            display_text: event_prompt(&auto.prompt, &trigger, &event),
+            event_block: event_block(&trigger, &event),
             title: format!("{} — {}", auto.name, event.title),
             link: linked_work_item(&event),
         };
@@ -373,13 +380,19 @@ impl BenCodeApp {
                 self.set_session_link(session_id, Some(link), cx);
             }
         }
-        let text = event
-            .map(|e| e.prompt)
-            .unwrap_or_else(|| auto.prompt.clone());
-        let input = TurnInput {
-            text,
-            unattended: true,
-            ..Default::default()
+        let input = match event {
+            Some(event) => TurnInput {
+                text: event.display_text,
+                agent_prompt: Some(auto.prompt.clone()),
+                untrusted_suffix: Some(event.event_block),
+                unattended: true,
+                ..Default::default()
+            },
+            None => TurnInput {
+                text: auto.prompt.clone(),
+                unattended: true,
+                ..Default::default()
+            },
         };
         self.send_turn(session_id, input, cx);
         let (run, thread) = (run_id.to_string(), session_id.to_string());

@@ -4,6 +4,37 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.16] - 2026-12-04
+
+- Automations now support locally polled event triggers alongside time
+  schedules: **Backlog assigned to me**, **Jira assigned to me**, **GitHub
+  issue assigned to me**, **GitHub PR opened** (defaulting to your own PRs,
+  with an optional author selector), and **GitHub PR checks failed**. Each
+  trigger can scope to a project or repository, optional label filter, and
+  poll interval; matched runs record the event summary in history, link the
+  ticket to the thread, respect Pause all without piling up events, and keep
+  external ticket content fenced from local `/skill`, `@file`, and `@note`
+  expansion.
+- Security and isolation hardening across agents, browser tools, and remote
+  hosts: Browser MCP calls are authenticated per interactive turn
+  (`BENCODE_BROWSER_TURN`) and revoked immediately when a turn ends,
+  unattended habit and automation runs cannot reach Browser or Computer Use
+  MCP tools, remote `Exec` restricts forwarded `GIT_*` variables to an
+  explicit allowlist, SSH ControlMaster sockets live in short private
+  `0o700` directories with automatic cleanup, external link opens enforce
+  `http://`/`https://` URLs, Codex TOML config values are quoted, and
+  checkpoints/diffs/file scans reject symlinks and non-regular files.
+- Reliability and performance improvements: concurrent permission and
+  question prompts queue in FIFO order with `request_id`-bound callbacks so
+  stale clicks never affect the next prompt; harness stdout preserves
+  partial lines across cancellations, handles non-UTF-8 bytes lossily, and
+  honors cancel/exit grace after EOF; checkpoint Undo All runs atomic
+  preflight checks against lost blobs and symlinks; interrupted remote
+  worktree removals reconcile safely with compare-and-set journal
+  settlement and proper `Stat` error propagation; `bencode-host` recovers
+  cleanly from torn UTF-8/JSONL run journals; and worktree/project SQLite
+  queries, diff syntax highlighting, and file tree/Inbox redraws are faster.
+
 ## [0.2.15] - 2026-12-04
 
 - Built-in MCP tool schemas (Backlog, Computer Use, Browser, Jira) are

@@ -355,7 +355,7 @@ impl BenCodeApp {
                 cx.stop_propagation();
                 let mods = event.modifiers();
                 if mods.platform || mods.control {
-                    cx.open_url(&url);
+                    crate::browser::open_web_url(&url, cx);
                 } else {
                     this.open_linked_work_item(&sid, &link, cx);
                 }

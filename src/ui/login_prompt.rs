@@ -62,7 +62,9 @@ impl BenCodeApp {
                             Button::new("login-open-link", "Open link")
                                 .size(ControlSize::Sm)
                                 .icon(IconName::ExternalLink)
-                                .on_click(move |_, _, cx| cx.open_url(&open_url)),
+                                .on_click(move |_, _, cx| {
+                                    crate::browser::open_web_url(&open_url, cx)
+                                }),
                         )
                         .child(
                             Button::new("login-copy-link", "Copy link")

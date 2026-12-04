@@ -216,12 +216,41 @@ impl Runs {
             }
             // Truncate any partial trailing line before appending recovery events
             // so LOST_RUN / Done(Failed) are never concatenated onto corrupt JSON.
-            if !ended
-                && valid_len < file_len
-                && let Ok(trunc) = std::fs::OpenOptions::new().write(true).open(&jpath)
-                && let Err(err) = trunc.set_len(valid_len)
-            {
-                log::warn!("run {id}: could not truncate corrupt journal tail: {err}");
+            let mut truncate_ok = true;
+            if !ended && valid_len < file_len {
+                match std::fs::OpenOptions::new().write(true).open(&jpath) {
+                    Ok(trunc) => {
+                        if let Err(err) = trunc.set_len(valid_len) {
+                            log::warn!("run {id}: could not truncate corrupt journal tail: {err}");
+                            truncate_ok = false;
+                        }
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "run {id}: could not open journal to truncate corrupt tail: {err}"
+                        );
+                        truncate_ok = false;
+                    }
+                }
+            }
+            if !truncate_ok {
+                // Skip appending recovery events onto an untruncated corrupt tail.
+                let run = Arc::new(Run {
+                    id: id.to_string(),
+                    meta,
+                    state: Mutex::new(RunState {
+                        events,
+                        ended: false,
+                        handle: None,
+                        followers: Vec::new(),
+                        journal: None,
+                    }),
+                });
+                log::warn!("run {id} was cut off when the host stopped");
+                run.push(AgentEvent::Error(LOST_RUN.into()));
+                run.push(AgentEvent::Done(DoneStatus::Failed));
+                run.end(&self.dir);
+                return Ok(Some(run));
             }
         }
         let run = Arc::new(Run {
@@ -322,13 +351,13 @@ impl Runs {
             .attachments
             .retain(|file| self.is_attachment_path(&file.path));
         let (handle, mut events) = harness::spawn(&request)?;
-        let init = (|| -> Result<(std::fs::File, Arc<Run>)> {
+        let init = (|| -> Result<Arc<Run>> {
             crate::dirs::write_private(&meta_path(&self.dir, &id), &serde_json::to_vec(&meta)?)?;
             let journal = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(journal_path(&self.dir, &id))?;
-            let run = Arc::new(Run {
+            Ok(Arc::new(Run {
                 id: id.clone(),
                 meta,
                 state: Mutex::new(RunState {
@@ -336,15 +365,15 @@ impl Runs {
                     ended: false,
                     handle: Some(handle.clone()),
                     followers: vec![(conn, outbox)],
-                    journal: Some(journal.try_clone()?),
+                    journal: Some(journal),
                 }),
-            });
-            Ok((journal, run))
+            }))
         })();
-        let (_journal, run) = match init {
-            Ok(pair) => pair,
+        let run = match init {
+            Ok(run) => run,
             Err(err) => {
                 handle.cancel();
+                self.delete_files(&id);
                 return Err(err);
             }
         };
@@ -364,6 +393,7 @@ impl Runs {
         {
             self.table().remove(&id);
             handle.cancel();
+            self.delete_files(&id);
             return Err(err.into());
         }
         Ok(())
