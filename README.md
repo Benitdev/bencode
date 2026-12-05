@@ -297,6 +297,19 @@ cargo run
 You need a recent stable **Rust** (2024 edition) and the Xcode Command Line
 Tools. The first build takes a few minutes because GPUI has to compile.
 
+Optionally, [kache](https://github.com/kunobi-ninja/kache) caches compiled
+crates across worktrees and branches (CI uses it too), so a second worktree or
+a `cargo clean` does not rebuild GPUI from scratch:
+
+```bash
+cargo install kache --locked
+kache init                     # sets Cargo's rustc-wrapper; open a new terminal after
+kache doctor --probe
+```
+
+`kache stats --last-build` and `kache explain` show what was reused and why a
+crate missed.
+
 ```bash
 cargo check                  # fast type check
 cargo test                   # unit tests

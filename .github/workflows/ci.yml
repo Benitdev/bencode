@@ -21,7 +21,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      # rust-cache keeps the registry; kache restores compiled crates
+      # (content-addressed, so a Cargo.lock bump reuses what did not change).
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - uses: kunobi-ninja/kache-action@v1
+        with:
+          # Only main writes the store, so PRs don't crowd the 10 GB cache.
+          save-cache: ${{ github.event_name == 'push' }}
+          # The token is read-only: no sticky PR comment, the job summary has the stats.
+          pr-comment: false
       # GPUI compiles its Metal shaders at build time; newer Xcode images
       # ship the Metal toolchain as a separate download.
       - name: Metal toolchain
@@ -48,6 +58,14 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-targets: false
+      - uses: kunobi-ninja/kache-action@v1
+        with:
+          # Only main writes the store, so PRs don't crowd the 10 GB cache.
+          save-cache: ${{ github.event_name == 'push' }}
+          # The token is read-only: no sticky PR comment, the job summary has the stats.
+          pr-comment: false
       - name: Clippy (core + host)
         run: cargo clippy --locked -p bencode-core -p bencode-host --all-targets -- -D warnings
       - name: Test (core + host)

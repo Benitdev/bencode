@@ -54,6 +54,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
+          cache-targets: false
+      # Compiled crates, kept apart from CI's (other profile and targets).
+      - uses: kunobi-ninja/kache-action@v1
+        with:
+          cache-key-prefix: kache-release
+          pr-comment: false
       - name: Metal toolchain
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
 
