@@ -179,6 +179,7 @@ impl BenCodeApp {
                         Item::Activity(_) | Item::Subagents(_) => None,
                     }
                 }
+                Row::ProseBlock { block, part: 0, .. } => Some(*block),
                 _ => None,
             })
             .filter_map(|ix| {

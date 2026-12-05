@@ -6,7 +6,7 @@
 //! for folds behind one status line ("Claude worked for 1m 4s"). Pure data,
 //! so the layout is unit-tested without GPUI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -370,15 +370,39 @@ fn open_phase(
     });
 }
 
+fn work_kind_slot(kind: WorkKind) -> Option<usize> {
+    match kind {
+        WorkKind::Edit => Some(0),
+        WorkKind::Research => Some(1),
+        WorkKind::Run => Some(2),
+        WorkKind::Agent => Some(3),
+        WorkKind::Other => Some(4),
+        WorkKind::Think | WorkKind::Note => None,
+    }
+}
+
+fn dominant_from_counts(counts: &[usize; 5]) -> Option<WorkKind> {
+    let mut best: Option<(WorkKind, usize)> = None;
+    for (slot, &kind) in WORK_KIND_ORDER.iter().enumerate() {
+        let n = counts[slot];
+        if n > 0 && best.is_none_or(|(_, top)| n > top) {
+            best = Some((kind, n));
+        }
+    }
+    best.map(|(kind, _)| kind)
+}
+
 /// MonoCode `buildActivityPhases`: thinking and tool calls group under the
 /// prose that introduced them; each new paragraph after work opens a phase.
 pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
     let mut phases: Vec<Phase> = Vec::new();
+    let mut counts = [0usize; 5];
     for &ix in group {
         let block = &blocks[ix];
         if is_thinking(block) {
             if phases.is_empty() {
                 open_phase(&mut phases, blocks, WorkKind::Think, None, ix);
+                counts = [0; 5];
             }
             phases.last_mut().expect("opened").steps.push(ix);
         } else if is_prose(block) {
@@ -391,7 +415,10 @@ pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
                     phase.kind = WorkKind::Note;
                 }
                 Some(phase) if narrating => phase.steps.push(ix),
-                _ => open_phase(&mut phases, blocks, WorkKind::Note, Some(ix), ix),
+                _ => {
+                    open_phase(&mut phases, blocks, WorkKind::Note, Some(ix), ix);
+                    counts = [0; 5];
+                }
             }
         } else {
             if phases.is_empty() {
@@ -401,32 +428,21 @@ pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
                     WorkKind::Note
                 };
                 open_phase(&mut phases, blocks, kind, None, ix);
+                counts = [0; 5];
             }
             let phase = phases.last_mut().expect("opened");
             phase.steps.push(ix);
-            if let Some(kind) = dominant_kind(blocks, &phase.steps) {
+            if is_tool(block)
+                && let Some(slot) = work_kind_slot(tool_kind(block))
+            {
+                counts[slot] += 1;
+            }
+            if let Some(kind) = dominant_from_counts(&counts) {
                 phase.kind = kind;
             }
         }
     }
     phases
-}
-
-fn dominant_kind(blocks: &[Arc<Block>], steps: &[usize]) -> Option<WorkKind> {
-    let count = |kind| {
-        steps
-            .iter()
-            .filter(|ix| is_tool(&blocks[**ix]) && tool_kind(&blocks[**ix]) == kind)
-            .count()
-    };
-    let mut best: Option<(WorkKind, usize)> = None;
-    for kind in WORK_KIND_ORDER {
-        let n = count(kind);
-        if n > 0 && best.is_none_or(|(_, top)| n > top) {
-            best = Some((kind, n));
-        }
-    }
-    best.map(|(kind, _)| kind)
 }
 
 fn leaf(path: &str) -> &str {
@@ -504,32 +520,28 @@ fn kind_summary(kind: WorkKind, tools: &[&Block], now: bool) -> String {
 /// MonoCode `workSummaryLine`: one clause per kind of work, in the order the
 /// agent first did it; the clause for the call in flight is present tense.
 pub fn work_summary(blocks: &[Arc<Block>], steps: &[usize], live: bool) -> String {
-    let tools: Vec<&Block> = steps
-        .iter()
-        .map(|ix| &*blocks[*ix])
-        .filter(|b| is_tool(b))
-        .collect();
-    if tools.is_empty() {
+    let mut buckets: [Vec<&Block>; 5] = Default::default();
+    let mut order: Vec<usize> = Vec::with_capacity(5);
+    let mut last_slot: Option<usize> = None;
+    for &ix in steps {
+        let block = &*blocks[ix];
+        if !is_tool(block) {
+            continue;
+        }
+        let slot = work_kind_slot(tool_kind(block)).unwrap_or(4);
+        if buckets[slot].is_empty() {
+            order.push(slot);
+        }
+        buckets[slot].push(block);
+        last_slot = Some(slot);
+    }
+    if order.is_empty() {
         return if live { "Thinking" } else { "Thought" }.to_string();
     }
-    let running = live.then(|| tools.last().map(|b| tool_kind(b))).flatten();
-    let mut order: Vec<WorkKind> = Vec::new();
-    for block in &tools {
-        let kind = tool_kind(block);
-        if !order.contains(&kind) {
-            order.push(kind);
-        }
-    }
+    let running = live.then_some(last_slot).flatten();
     order
         .into_iter()
-        .map(|kind| {
-            let of_kind: Vec<&Block> = tools
-                .iter()
-                .copied()
-                .filter(|b| tool_kind(b) == kind)
-                .collect();
-            kind_summary(kind, &of_kind, running == Some(kind))
-        })
+        .map(|slot| kind_summary(WORK_KIND_ORDER[slot], &buckets[slot], running == Some(slot)))
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -643,6 +655,37 @@ pub enum Row {
         item: usize,
         last: bool,
     },
+    /// Header row of an activity phase (collapsible group of steps).
+    ActivityPhase {
+        turn: usize,
+        item: usize,
+        phase: usize,
+        folded: bool,
+        open: bool,
+        top_gap: bool,
+        last_in_fold: bool,
+    },
+    /// One step of an open activity phase, or a lone step with no phase header.
+    ActivityStep {
+        turn: usize,
+        item: usize,
+        phase: usize,
+        step: usize,
+        folded: bool,
+        lone: bool,
+        top_gap: bool,
+        last_in_fold: bool,
+    },
+    /// One top-level markdown block of a settled multi-block prose message.
+    ProseBlock {
+        turn: usize,
+        item: usize,
+        block: usize,
+        part: usize,
+        folded: bool,
+        last_part: bool,
+        last_in_fold: bool,
+    },
     /// MonoCode `data-artifact-results`: the cards of what a Bot's
     /// settled turn wrote.
     Artifacts { turn: usize },
@@ -663,6 +706,8 @@ pub struct RowSource {
     turn: usize,
     /// The row's order within its turn: the first block it draws.
     at: usize,
+    /// Order within a single block (e.g., markdown block index for split prose).
+    sub: usize,
     kind: RowKind,
 }
 
@@ -683,16 +728,48 @@ fn first_block(item: &Item) -> usize {
     }
 }
 
+fn phase_first_block(phase: &Phase) -> usize {
+    phase
+        .headline
+        .or_else(|| phase.steps.first().copied())
+        .unwrap_or(0)
+}
+
 /// The source of `row`; `None` for the rows at the end of the list, which
 /// hold no content of a turn.
 pub fn row_source(row: &Row, turns: &[TurnLayout]) -> Option<RowSource> {
-    let (turn, at, kind) = match *row {
-        Row::Day { turn } => (turn, 0, RowKind::Day),
+    let (turn, at, sub, kind) = match *row {
+        Row::Day { turn } => (turn, 0, 0, RowKind::Day),
         Row::Item { turn, item } | Row::FoldItem { turn, item, .. } => (
             turn,
             first_block(turns.get(turn)?.items.get(item)?),
+            0,
             RowKind::Content,
         ),
+        Row::ActivityPhase {
+            turn, item, phase, ..
+        } => {
+            let p = turns.get(turn)?.phases.get(item)?.get(phase)?;
+            (turn, phase_first_block(p), 0, RowKind::Content)
+        }
+        Row::ActivityStep {
+            turn,
+            item,
+            phase,
+            step,
+            ..
+        } => {
+            let p = turns.get(turn)?.phases.get(item)?.get(phase)?;
+            let at = p
+                .steps
+                .get(step)
+                .copied()
+                .unwrap_or_else(|| phase_first_block(p));
+            (turn, at, 1, RowKind::Content)
+        }
+        Row::ProseBlock {
+            turn, block, part, ..
+        } => (turn, block, part, RowKind::Content),
         // The line stands where its fold starts.
         Row::FoldLine { turn } => {
             let layout = turns.get(turn)?;
@@ -701,13 +778,18 @@ pub fn row_source(row: &Row, turns: &[TurnLayout]) -> Option<RowSource> {
                 .items
                 .get(start)
                 .map_or(layout.range.end, first_block);
-            (turn, at, RowKind::Line)
+            (turn, at, 0, RowKind::Line)
         }
-        Row::Artifacts { turn } => (turn, usize::MAX, RowKind::Close(0)),
-        Row::Footer { turn } => (turn, usize::MAX, RowKind::Close(1)),
+        Row::Artifacts { turn } => (turn, usize::MAX, 0, RowKind::Close(0)),
+        Row::Footer { turn } => (turn, usize::MAX, 0, RowKind::Close(1)),
         Row::Trailer | Row::Spacer => return None,
     };
-    Some(RowSource { turn, at, kind })
+    Some(RowSource {
+        turn,
+        at,
+        sub,
+        kind,
+    })
 }
 
 /// Where the reader on `source` belongs in the new `rows`, and whether it is
@@ -727,7 +809,7 @@ pub fn reader_row(source: &RowSource, rows: &[Row], turns: &[TurnLayout]) -> Opt
     }
     sources
         .iter()
-        .rfind(|(_, row)| row.at <= source.at)
+        .rfind(|(_, row)| (row.at, row.sub) <= (source.at, source.sub))
         .or_else(|| sources.first())
         .map(|(ix, _)| (*ix, false))
 }
@@ -737,6 +819,8 @@ pub fn reader_row(source: &RowSource, rows: &[Row], turns: &[TurnLayout]) -> Opt
 pub struct TurnLayout {
     pub range: Range<usize>,
     pub items: Vec<Item>,
+    /// Precomputed phases for each item in `items` (empty for non-activity items).
+    pub phases: Vec<Vec<Phase>>,
     pub fold: Option<(usize, usize)>,
     /// Whether this turn is the one the agent is working on.
     pub live: bool,
@@ -879,6 +963,8 @@ pub struct LayoutKey {
     running: bool,
     trailer: bool,
     unfolded: bool,
+    phase_rev: u64,
+    collapse_tool_groups: bool,
 }
 
 impl LayoutKey {
@@ -894,6 +980,13 @@ impl LayoutKey {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::hash::DefaultHasher::new();
         bot.hash(&mut hasher);
+        let last_turn_start = if running {
+            blocks.iter().rposition(|b| b.role == "user").unwrap_or(0)
+        } else {
+            blocks.len()
+        };
+        let last_turn_has_prose = running && blocks[last_turn_start..].iter().any(|b| is_prose(b));
+        let mut last_turn_pending = false;
         for (ix, block) in blocks.iter().enumerate() {
             if bot {
                 if block.role == "assistant" {
@@ -916,10 +1009,19 @@ impl LayoutKey {
                 crate::app_cli::cards::has_choices(block).hash(&mut hasher);
             }
             text(block).trim().is_empty().hash(&mut hasher);
-            block.extra.contains_key("notice").hash(&mut hasher);
+            if block.role == "system" {
+                is_notice(block).hash(&mut hasher);
+            }
             block.duration_ms.is_some().hash(&mut hasher);
             // A failed run keeps its own row once the turn settles.
             (is_subagent(block) && tool_state(block) == ToolState::Failed).hash(&mut hasher);
+            if last_turn_has_prose
+                && ix >= last_turn_start
+                && is_tool(block)
+                && tool_state(block) == ToolState::Pending
+            {
+                last_turn_pending = true;
+            }
             if ix == 0 || block.role == "user" {
                 // Turn starts: fold state and prompt identity.
                 block.id.hash(&mut hasher);
@@ -928,18 +1030,32 @@ impl LayoutKey {
                     .hash(&mut hasher);
             }
         }
+        if last_turn_has_prose {
+            last_turn_pending.hash(&mut hasher);
+        }
         Self {
             len: blocks.len(),
             fingerprint: hasher.finish(),
             running,
             trailer,
             unfolded: false,
+            phase_rev: 0,
+            collapse_tool_groups: false,
         }
     }
 
     /// The layout was `unfold`ed (Settings › Chat › Fold finished work off).
     pub fn unfolded(self, unfolded: bool) -> Self {
         Self { unfolded, ..self }
+    }
+
+    /// Phase expand/collapse state that decides which step rows are emitted.
+    pub fn phases(self, phase_rev: u64, collapse_tool_groups: bool) -> Self {
+        Self {
+            phase_rev,
+            collapse_tool_groups,
+            ..self
+        }
     }
 }
 
@@ -978,6 +1094,13 @@ pub fn layout_turns(blocks: &[Arc<Block>], running: bool, bot: bool) -> Vec<Turn
         let items = group_items(blocks, range.clone(), live, |at| {
             shown.as_ref().is_none_or(|shown| shown[at])
         });
+        let phases = items
+            .iter()
+            .map(|item| match item {
+                Item::Activity(group) => build_phases(blocks, group),
+                Item::Block(_) | Item::Subagents(_) => Vec::new(),
+            })
+            .collect();
         let fold = foldable_work(blocks, &items);
         let user = range.clone().find(|i| blocks[*i].role == "user");
         let habit =
@@ -1009,6 +1132,7 @@ pub fn layout_turns(blocks: &[Arc<Block>], running: bool, bot: bool) -> Vec<Turn
             live,
             range,
             items,
+            phases,
             fold,
             user,
             bot,
@@ -1020,7 +1144,134 @@ pub fn layout_turns(blocks: &[Arc<Block>], running: bool, bot: bool) -> Vec<Turn
     layouts
 }
 
-fn turn_rows(blocks: &[Arc<Block>], t: usize, turn: &TurnLayout, open: bool, rows: &mut Vec<Row>) {
+#[allow(clippy::too_many_arguments)]
+fn emit_item_rows(
+    blocks: &[Arc<Block>],
+    t: usize,
+    turn: &TurnLayout,
+    i: usize,
+    folded: bool,
+    last_fold: bool,
+    phase_open: &HashMap<String, bool>,
+    collapse_tool_groups: bool,
+    prose_parts: &mut impl FnMut(usize) -> usize,
+    rows: &mut Vec<Row>,
+) {
+    match &turn.items[i] {
+        Item::Activity(_) => {
+            if !folded && turn.live && is_initial_thinking(blocks, &turn.items, i) {
+                rows.push(Row::Item { turn: t, item: i });
+                return;
+            }
+            let done = if folded {
+                true
+            } else {
+                turn.activity_done(blocks, i)
+            };
+            let phases = &turn.phases[i];
+            let last_phase_ix = phases.len().saturating_sub(1);
+            for (phase_ix, phase) in phases.iter().enumerate() {
+                let active = !done && phase_ix == last_phase_ix;
+                let top_gap = phase_ix > 0;
+                let is_last_phase = phase_ix == last_phase_ix;
+                if phase.headline.is_none() && phase.steps.len() == 1 {
+                    rows.push(Row::ActivityStep {
+                        turn: t,
+                        item: i,
+                        phase: phase_ix,
+                        step: 0,
+                        folded,
+                        lone: true,
+                        top_gap,
+                        last_in_fold: folded && is_last_phase,
+                    });
+                    continue;
+                }
+                let open = phase_open
+                    .get(&phase.id)
+                    .copied()
+                    .unwrap_or(active && !collapse_tool_groups);
+                rows.push(Row::ActivityPhase {
+                    turn: t,
+                    item: i,
+                    phase: phase_ix,
+                    folded,
+                    open,
+                    top_gap,
+                    last_in_fold: folded && is_last_phase && !open,
+                });
+                if open {
+                    let last_step_ix = phase.steps.len().saturating_sub(1);
+                    for step_ix in 0..phase.steps.len() {
+                        rows.push(Row::ActivityStep {
+                            turn: t,
+                            item: i,
+                            phase: phase_ix,
+                            step: step_ix,
+                            folded,
+                            lone: false,
+                            top_gap: false,
+                            last_in_fold: folded && is_last_phase && step_ix == last_step_ix,
+                        });
+                    }
+                }
+            }
+        }
+        Item::Block(ix) => {
+            let live = !folded && turn.live && *ix + 1 == blocks.len();
+            if !live && is_prose(&blocks[*ix]) {
+                let parts = prose_parts(*ix);
+                if parts > 1 {
+                    for part in 0..parts {
+                        let last_part = part + 1 == parts;
+                        rows.push(Row::ProseBlock {
+                            turn: t,
+                            item: i,
+                            block: *ix,
+                            part,
+                            folded,
+                            last_part,
+                            last_in_fold: folded && last_part,
+                        });
+                    }
+                    return;
+                }
+            }
+            if folded {
+                rows.push(Row::FoldItem {
+                    turn: t,
+                    item: i,
+                    last: last_fold,
+                });
+            } else {
+                rows.push(Row::Item { turn: t, item: i });
+            }
+        }
+        Item::Subagents(_) => {
+            if folded {
+                rows.push(Row::FoldItem {
+                    turn: t,
+                    item: i,
+                    last: last_fold,
+                });
+            } else {
+                rows.push(Row::Item { turn: t, item: i });
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn turn_rows(
+    blocks: &[Arc<Block>],
+    t: usize,
+    turn: &TurnLayout,
+    open: bool,
+    phase_open: &HashMap<String, bool>,
+    collapse_tool_groups: bool,
+    prose_parts: &mut impl FnMut(usize) -> usize,
+    rows: &mut Vec<Row>,
+) {
     if turn.stamp.is_some() {
         rows.push(Row::Day { turn: t });
     }
@@ -1053,14 +1304,32 @@ fn turn_rows(blocks: &[Arc<Block>], t: usize, turn: &TurnLayout, open: bool, row
         match turn.fold {
             Some((start, end)) if (start..=end).contains(&i) => {
                 if open {
-                    rows.push(Row::FoldItem {
-                        turn: t,
-                        item: i,
-                        last: i == end,
-                    });
+                    emit_item_rows(
+                        blocks,
+                        t,
+                        turn,
+                        i,
+                        true,
+                        i == end,
+                        phase_open,
+                        collapse_tool_groups,
+                        prose_parts,
+                        rows,
+                    );
                 }
             }
-            _ => rows.push(Row::Item { turn: t, item: i }),
+            _ => emit_item_rows(
+                blocks,
+                t,
+                turn,
+                i,
+                false,
+                false,
+                phase_open,
+                collapse_tool_groups,
+                prose_parts,
+                rows,
+            ),
         }
     }
     if line_at >= turn.items.len() && show_line {
@@ -1081,21 +1350,48 @@ fn turn_rows(blocks: &[Arc<Block>], t: usize, turn: &TurnLayout, open: bool, row
 }
 
 /// The list rows for `turns`; `open` holds the ids of turns whose fold the
-/// user opened. A trailer row follows while a permission prompt waits.
+/// user opened, `phase_open` overrides which activity phases are expanded,
+/// and `prose_parts` reports how many virtualized top-level markdown blocks
+/// a settled prose block splits into.
+pub fn build_rows_with(
+    blocks: &[Arc<Block>],
+    turns: &[TurnLayout],
+    open: &HashSet<String>,
+    phase_open: &HashMap<String, bool>,
+    collapse_tool_groups: bool,
+    mut prose_parts: impl FnMut(usize) -> usize,
+    trailer: bool,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (t, turn) in turns.iter().enumerate() {
+        turn_rows(
+            blocks,
+            t,
+            turn,
+            open.contains(turn.id(blocks)),
+            phase_open,
+            collapse_tool_groups,
+            &mut prose_parts,
+            &mut rows,
+        );
+    }
+    if trailer {
+        rows.push(Row::Trailer);
+    }
+    rows
+}
+
+/// The list rows for `turns` with default phase/prose settings (for tests and
+/// callers that do not track per-phase expansion or split prose).
+#[cfg(test)]
 pub fn build_rows(
     blocks: &[Arc<Block>],
     turns: &[TurnLayout],
     open: &HashSet<String>,
     trailer: bool,
 ) -> Vec<Row> {
-    let mut rows = Vec::new();
-    for (t, turn) in turns.iter().enumerate() {
-        turn_rows(blocks, t, turn, open.contains(turn.id(blocks)), &mut rows);
-    }
-    if trailer {
-        rows.push(Row::Trailer);
-    }
-    rows
+    let phases = HashMap::new();
+    build_rows_with(blocks, turns, open, &phases, false, |_| 1, trailer)
 }
 
 #[cfg(test)]
@@ -1208,10 +1504,14 @@ mod tests {
         );
         let open: HashSet<String> = [blocks[0].id.clone()].into_iter().collect();
         let rows = build_rows(&blocks, &turns, &open, false);
-        assert!(rows.contains(&Row::FoldItem {
+        assert!(rows.contains(&Row::ActivityPhase {
             turn: 0,
             item: 1,
-            last: true
+            phase: 0,
+            folded: true,
+            open: false,
+            top_gap: false,
+            last_in_fold: true,
         }));
     }
 
@@ -1229,11 +1529,145 @@ mod tests {
             vec![
                 Row::Item { turn: 0, item: 0 },
                 Row::FoldLine { turn: 0 },
-                Row::Item { turn: 0, item: 1 },
+                Row::ActivityStep {
+                    turn: 0,
+                    item: 1,
+                    phase: 0,
+                    step: 0,
+                    folded: false,
+                    lone: true,
+                    top_gap: false,
+                    last_in_fold: false,
+                },
                 Row::Trailer,
             ]
         );
         assert!(!turns[0].activity_done(&blocks, 1));
+    }
+
+    #[test]
+    fn open_activity_phase_virtualizes_each_step_as_its_own_row() {
+        let mut blocks = vec![block("user", "audit repo")];
+        for i in 0..500 {
+            let kind = if i % 3 == 0 { "read" } else { "execute" };
+            blocks.push(tool(kind, &format!("cmd-{i}"), "completed"));
+        }
+        let turns = layout_turns(&blocks, true, false);
+        assert_eq!(turns[0].phases[1].len(), 1);
+        assert_eq!(turns[0].phases[1][0].steps.len(), 500);
+        // Live phase opens by default when collapse_tool_groups is false:
+        // 1 user + 1 fold line + 1 phase header + 500 step rows = 503 rows.
+        let rows = build_rows_with(
+            &blocks,
+            &turns,
+            &HashSet::new(),
+            &HashMap::new(),
+            false,
+            |_| 1,
+            false,
+        );
+        assert_eq!(rows.len(), 503);
+        assert!(matches!(
+            rows[2],
+            Row::ActivityPhase {
+                turn: 0,
+                item: 1,
+                phase: 0,
+                open: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            rows[3],
+            Row::ActivityStep {
+                turn: 0,
+                item: 1,
+                phase: 0,
+                step: 0,
+                lone: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            rows[502],
+            Row::ActivityStep {
+                turn: 0,
+                item: 1,
+                phase: 0,
+                step: 499,
+                lone: false,
+                ..
+            }
+        ));
+        // Collapsing the phase drops all 500 step rows, keeping only the header.
+        let closed_rows = build_rows_with(
+            &blocks,
+            &turns,
+            &HashSet::new(),
+            &HashMap::new(),
+            true,
+            |_| 1,
+            false,
+        );
+        assert_eq!(closed_rows.len(), 3);
+        // Reader anchored on step 250 stays on the phase header when collapsed.
+        let src = row_source(&rows[253], &turns).unwrap();
+        let (landed, kept) = reader_row(&src, &closed_rows, &turns).unwrap();
+        assert!(!kept);
+        assert_eq!(landed, 2);
+    }
+
+    #[test]
+    fn settled_multi_block_prose_splits_into_virtual_rows() {
+        let blocks = vec![finished_user("explain"), block("assistant", "a\n\nb\n\nc")];
+        let turns = layout_turns(&blocks, false, false);
+        let rows = build_rows_with(
+            &blocks,
+            &turns,
+            &HashSet::new(),
+            &HashMap::new(),
+            false,
+            |ix| if ix == 1 { 3 } else { 1 },
+            false,
+        );
+        assert_eq!(
+            rows,
+            vec![
+                Row::Item { turn: 0, item: 0 },
+                Row::FoldLine { turn: 0 },
+                Row::ProseBlock {
+                    turn: 0,
+                    item: 1,
+                    block: 1,
+                    part: 0,
+                    folded: false,
+                    last_part: false,
+                    last_in_fold: false,
+                },
+                Row::ProseBlock {
+                    turn: 0,
+                    item: 1,
+                    block: 1,
+                    part: 1,
+                    folded: false,
+                    last_part: false,
+                    last_in_fold: false,
+                },
+                Row::ProseBlock {
+                    turn: 0,
+                    item: 1,
+                    block: 1,
+                    part: 2,
+                    folded: false,
+                    last_part: true,
+                    last_in_fold: false,
+                },
+                Row::Footer { turn: 0 },
+            ]
+        );
+        // Reader anchored on part 1 stays on part 1 across relayouts.
+        let src = row_source(&rows[3], &turns).unwrap();
+        assert_eq!(reader_row(&src, &rows, &turns), Some((3, true)));
     }
 
     #[test]
@@ -1394,6 +1828,7 @@ mod tests {
         let source = RowSource {
             turn: 9,
             at: 0,
+            sub: 0,
             kind: RowKind::Content,
         };
         assert_eq!(reader_row(&source, &rows, &turns), None);

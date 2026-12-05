@@ -122,14 +122,15 @@ fn open_longest_run(app: &mut BenCodeApp, _: &mut Context<BenCodeApp>) {
         return;
     };
     let group = |row: &Row| match *row {
-        Row::Item { turn, item } | Row::FoldItem { turn, item, .. } => {
-            match &view.turns[turn].items[item] {
-                Item::Subagents(group) | Item::Activity(group) => {
-                    Some(group).filter(|group| group.contains(&ix))
-                }
-                Item::Block(_) => None,
+        Row::Item { turn, item }
+        | Row::FoldItem { turn, item, .. }
+        | Row::ActivityPhase { turn, item, .. }
+        | Row::ActivityStep { turn, item, .. } => match &view.turns[turn].items[item] {
+            Item::Subagents(group) | Item::Activity(group) => {
+                Some(group).filter(|group| group.contains(&ix))
             }
-        }
+            Item::Block(_) => None,
+        },
         _ => None,
     };
     let Some((row, group)) = view
@@ -150,12 +151,23 @@ fn open_longest_run(app: &mut BenCodeApp, _: &mut Context<BenCodeApp>) {
     let all: Vec<usize> = (0..steps.len()).collect();
     phases.extend(turns::build_phases(&steps, &all));
     let ui = &mut app.transcript_ui;
-    ui.phase_open
-        .extend(phases.into_iter().map(|phase| (phase.id, true)));
+    ui.open_phases(phases.into_iter().map(|phase| phase.id));
     ui.subagent_open.insert(session.blocks[ix].id.clone(), true);
     ui.reflow += 1;
+    // Opening phases splices new ActivityStep rows into `view.rows`, so sync
+    // first and scroll to the row that actually shows block `ix`.
+    app.sync_transcript_list_for(&id);
+    let row = app
+        .transcripts
+        .get(&id)
+        .and_then(|view| {
+            view.rows
+                .iter()
+                .position(|r| crate::ui::transcript::find::row_shows(r, &view.turns, ix))
+        })
+        .unwrap_or(row);
     BENCH_RUN.with(|cell| cell.set(Some(row)));
-    {
+    if let Some(view) = app.transcripts.get(&id) {
         view.list.scroll_to(ListOffset {
             item_ix: row,
             offset_in_item: px(0.0),

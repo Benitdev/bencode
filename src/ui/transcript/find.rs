@@ -158,12 +158,43 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 
 /// Whether list row `row` draws block `block`.
 pub fn row_shows(row: &Row, turns: &[turns::TurnLayout], block: usize) -> bool {
-    let (Row::Item { turn, item } | Row::FoldItem { turn, item, .. }) = row else {
-        return false;
-    };
-    match &turns[*turn].items[*item] {
-        Item::Block(ix) => *ix == block,
-        Item::Activity(group) | Item::Subagents(group) => group.contains(&block),
+    match row {
+        Row::Item { turn, item } | Row::FoldItem { turn, item, .. } => {
+            match &turns[*turn].items[*item] {
+                Item::Block(ix) => *ix == block,
+                Item::Activity(group) | Item::Subagents(group) => group.contains(&block),
+            }
+        }
+        Row::ActivityPhase {
+            turn,
+            item,
+            phase,
+            open,
+            ..
+        } => {
+            let Some(p) = turns[*turn]
+                .phases
+                .get(*item)
+                .and_then(|phases| phases.get(*phase))
+            else {
+                return false;
+            };
+            p.headline == Some(block) || (!*open && p.steps.contains(&block))
+        }
+        Row::ActivityStep {
+            turn,
+            item,
+            phase,
+            step,
+            ..
+        } => turns[*turn]
+            .phases
+            .get(*item)
+            .and_then(|phases| phases.get(*phase))
+            .and_then(|p| p.steps.get(*step))
+            .is_some_and(|&ix| ix == block),
+        Row::ProseBlock { block: b, .. } => *b == block,
+        _ => false,
     }
 }
 
@@ -335,7 +366,7 @@ impl BenCodeApp {
             if let Some(group) = group {
                 for phase in turns::build_phases(&session.blocks, group) {
                     if phase.steps.contains(&block) || phase.headline == Some(block) {
-                        self.transcript_ui.phase_open.insert(phase.id, true);
+                        self.transcript_ui.set_phase_open(phase.id, true);
                     }
                 }
             }

@@ -14,9 +14,10 @@ use gpui::{
 use crate::ui::scale::px;
 use jiff::Timestamp;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use super::markdown::{AgentMarkdown, Tone};
+use super::markdown::{AgentMarkdown, ParsedMarkdown, Tone};
 use super::selection::{PlainText, SegCtx};
 use super::turns::{self, TurnLayout};
 use crate::app::{BenCodeApp, now_ms};
@@ -37,6 +38,30 @@ const LINE_HEIGHT: f32 = 22.0;
 const COPIED_FOR: Duration = Duration::from_secs(2);
 /// Rough characters per bubble line, to tell when a message needs the clamp.
 const CHARS_PER_LINE: usize = 72;
+
+/// One pre-parsed block of a settled markdown reply.
+pub fn markdown_part(
+    id: SharedString,
+    parsed: Arc<ParsedMarkdown>,
+    part: usize,
+    tone: Tone,
+    select: SegCtx,
+    cx: &Context<BenCodeApp>,
+) -> AnyElement {
+    let app = cx.entity().downgrade();
+    AgentMarkdown::parsed_part(id, parsed, part)
+        .tone(tone)
+        .selectable(select)
+        .on_open_file(Rc::new(move |path, line, window, cx| {
+            let opened = app.update(cx, |this, cx| {
+                this.open_file_reference(path, line, window, cx)
+            });
+            if let Err(err) = opened {
+                log::debug!("markdown file link after app drop: {err:#}");
+            }
+        }))
+        .into_any_element()
+}
 
 /// The agent's markdown in MonoCode's ink for `tone`; the files it names
 /// open in the editor.
@@ -273,6 +298,77 @@ impl BenCodeApp {
                     body
                 }
             }
+        }
+    }
+
+    /// One virtualized top-level markdown block of a settled multi-block prose
+    /// message (`Row::ProseBlock`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_prose_part(
+        &self,
+        session: &SessionRow,
+        turn: &TurnLayout,
+        item: usize,
+        ix: usize,
+        part: usize,
+        folded: bool,
+        last_part: bool,
+        after_line: bool,
+        parsed: Arc<ParsedMarkdown>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if folded {
+            let fg = cx.theme().colors.fg;
+            let id = SharedString::from(format!("{}-fold-{ix}-p{part}", session.id));
+            let body = markdown_part(
+                id,
+                parsed,
+                part,
+                Tone::Fold,
+                self.seg_ctx(&session.id, ix, false, cx),
+                cx,
+            );
+            return div()
+                .px_4()
+                .child(
+                    div()
+                        .ml(px(7.0))
+                        .pl(px(12.0))
+                        .when(part == 0, |el| el.pt_1())
+                        .when(last_part, |el| el.pb_2())
+                        .border_l_1()
+                        .border_color(muted(fg, 0.14))
+                        .child(body),
+                )
+                .into_any_element();
+        }
+        let under_work = after_line
+            || item > 0
+                && matches!(
+                    turn.items.get(item - 1),
+                    Some(turns::Item::Activity(_) | turns::Item::Subagents(_))
+                );
+        let id = SharedString::from(format!("{}-{ix}-p{part}", session.id));
+        let body = div()
+            .px_4()
+            .when(part == 0 && under_work, |el| el.pt_1())
+            .when(part == 0 && !under_work, |el| el.pt_3())
+            .when(last_part, |el| el.pb_1())
+            .child(markdown_part(
+                id,
+                parsed,
+                part,
+                Tone::Answer,
+                self.seg_ctx(&session.id, ix, true, cx),
+                cx,
+            ))
+            .into_any_element();
+        if part == 0
+            && let Some(header) = self.render_room_speaker_header(session, ix, cx)
+        {
+            div().child(header).child(body).into_any_element()
+        } else {
+            body
         }
     }
 

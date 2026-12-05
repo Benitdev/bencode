@@ -27,6 +27,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bencode_ui::buttons::{Button, ButtonVariant};
@@ -74,7 +75,8 @@ struct AnchorProbe {
     heights: RowHeights,
     /// The turn's rows, without the spacer after them.
     turn: Range<usize>,
-    rows: Vec<Row>,
+    /// Shared slice of the turn's rows, rebuilt only when `anchor_rows` changes.
+    rows: Rc<[Row]>,
     /// Where the measured viewport height is kept for the rows (see
     /// `TranscriptView::last_viewport_height`).
     last_viewport_height: Rc<Cell<Pixels>>,
@@ -90,9 +92,27 @@ impl AnchorProbe {
         }
         self.last_viewport_height.set(viewport);
         let heights = self.heights.borrow();
-        let turn: Pixels = self.rows.iter().filter_map(|row| heights.get(row)).sum();
+        let mut turn = px(0.0);
+        for row in self.rows.iter() {
+            if let Some(&h) = heights.get(row) {
+                turn += h;
+                if turn >= viewport {
+                    return px(0.0);
+                }
+            }
+        }
         (viewport - turn).max(px(0.0))
     }
+}
+
+/// Settled prose messages at least this long are parsed once and split into
+/// per-block list rows so scrolling across huge replies only lays out and
+/// paints the visible markdown blocks.
+const SPLIT_MARKDOWN_MIN_BYTES: usize = 1024;
+
+struct CachedMarkdown {
+    text: String,
+    parsed: Arc<markdown::ParsedMarkdown>,
 }
 
 /// Scroll and measurement state for the transcript list.
@@ -102,6 +122,8 @@ pub struct TranscriptView {
     /// The thread laid out as turns, and the list rows drawn from them.
     pub turns: Vec<TurnLayout>,
     pub rows: Vec<Row>,
+    /// Pre-parsed markdown blocks for long settled prose messages, by block id.
+    markdown_cache: HashMap<String, CachedMarkdown>,
     /// The thread's shape the rows were built for.
     pub layout_key: Option<turns::LayoutKey>,
     /// The block of the current find match, worked out once per frame
@@ -120,6 +142,9 @@ pub struct TranscriptView {
     anchored: bool,
     /// The last turn's rows while it is stretched; the spacer comes next.
     anchor_rows: Option<Range<usize>>,
+    /// Cached slice of `rows[anchor_rows]` so scroll frames clone an `Rc`
+    /// instead of a `Vec<Row>`.
+    anchor_snapshot: Option<Rc<[Row]>>,
     /// The spacer's height.
     gap: Pixels,
     /// Whether the spacer fills the viewport this frame. `gap` comes from
@@ -159,6 +184,7 @@ impl Default for TranscriptView {
             session_id: None,
             turns: Vec::new(),
             rows: Vec::new(),
+            markdown_cache: HashMap::new(),
             layout_key: None,
             find_block: None,
             find_count: 0,
@@ -166,6 +192,7 @@ impl Default for TranscriptView {
             prompt: None,
             anchored: false,
             anchor_rows: None,
+            anchor_snapshot: None,
             gap: px(0.0),
             slack: false,
             reflow: 0,
@@ -182,10 +209,11 @@ impl Default for TranscriptView {
 impl TranscriptView {
     fn anchor_probe(&self) -> Option<AnchorProbe> {
         let turn = self.anchor_rows.clone()?;
+        let rows = self.anchor_snapshot.clone()?;
         Some(AnchorProbe {
             list: self.list.clone(),
             heights: self.heights.clone(),
-            rows: self.rows.get(turn.clone())?.to_vec(),
+            rows,
             turn,
             last_viewport_height: self.last_viewport_height.clone(),
         })
@@ -323,6 +351,9 @@ pub(super) fn row_turn(row: &Row) -> Option<usize> {
         | Row::Item { turn, .. }
         | Row::FoldLine { turn }
         | Row::FoldItem { turn, .. }
+        | Row::ActivityPhase { turn, .. }
+        | Row::ActivityStep { turn, .. }
+        | Row::ProseBlock { turn, .. }
         | Row::Artifacts { turn }
         | Row::Footer { turn } => Some(*turn),
         Row::Trailer | Row::Spacer => None,
@@ -336,6 +367,9 @@ pub(super) fn row_turn(row: &Row) -> Option<usize> {
 pub struct TranscriptUiState {
     pub open_folds: HashSet<String>,
     pub phase_open: HashMap<String, bool>,
+    /// Bumped whenever `phase_open` changes so `LayoutKey` notices phase
+    /// expand/collapse in O(1) without hashing `phase_open` per block.
+    pub phase_rev: u64,
     pub open_tool_errors: HashSet<String>,
     /// Edits whose whole patch the reader opened, by block id.
     pub open_patches: HashSet<String>,
@@ -349,6 +383,27 @@ pub struct TranscriptUiState {
     pub reflow: u64,
     /// Copy buttons showing their check.
     pub copied: HashSet<String>,
+}
+
+impl TranscriptUiState {
+    pub fn set_phase_open(&mut self, id: String, open: bool) {
+        self.phase_open.insert(id, open);
+        self.phase_rev += 1;
+        self.reflow += 1;
+    }
+
+    pub fn open_phases(&mut self, ids: impl IntoIterator<Item = String>) {
+        let mut changed = false;
+        for id in ids {
+            if self.phase_open.insert(id, true) != Some(true) {
+                changed = true;
+            }
+        }
+        if changed {
+            self.phase_rev += 1;
+            self.reflow += 1;
+        }
+    }
 }
 
 /// The fold line's clock ticks once a second while an agent runs.
@@ -555,12 +610,17 @@ impl BenCodeApp {
         let bot = self.is_bot_session(session_id);
         let session = self.sessions.iter().find(|s| s.id == session_id);
         let open = &self.transcript_ui.open_folds;
+        let phase_open = &self.transcript_ui.phase_open;
+        let phase_rev = self.transcript_ui.phase_rev;
+        let collapse_tool_groups = self.collapse_tool_groups;
         let reflow = self.transcript_ui.reflow;
         let trailer = waiting || review || git_pill || is_room;
         // A Bot's chat keeps its shape; the setting is the threads'.
         let unfolded = self.finished_work_unfolded && !bot;
         let key = session.map(|s| {
-            turns::LayoutKey::new(&s.blocks, running, trailer, open, bot).unfolded(unfolded)
+            turns::LayoutKey::new(&s.blocks, running, trailer, open, bot)
+                .unfolded(unfolded)
+                .phases(phase_rev, collapse_tool_groups)
         });
         let view = self.transcripts.entry(session_id.to_string()).or_default();
         let fresh = view.session_id.as_deref() != Some(session_id);
@@ -582,7 +642,39 @@ impl BenCodeApp {
                     if unfolded {
                         turns::unfold(&mut turns);
                     }
-                    let rows = turns::build_rows(&s.blocks, &turns, open, trailer);
+                    let cache = &mut view.markdown_cache;
+                    let rows = turns::build_rows_with(
+                        &s.blocks,
+                        &turns,
+                        open,
+                        phase_open,
+                        collapse_tool_groups,
+                        |ix| {
+                            let block = &s.blocks[ix];
+                            let text = turns::text(block);
+                            if text.len() < SPLIT_MARKDOWN_MIN_BYTES
+                                || crate::bots::bot_reaction(text).is_some()
+                            {
+                                return 1;
+                            }
+                            if let Some(entry) = cache.get(&block.id)
+                                && entry.text == text
+                            {
+                                return entry.parsed.blocks.len().max(1);
+                            }
+                            let parsed = Arc::new(markdown::ParsedMarkdown::parse(text));
+                            let parts = parsed.blocks.len().max(1);
+                            cache.insert(
+                                block.id.clone(),
+                                CachedMarkdown {
+                                    text: text.to_string(),
+                                    parsed,
+                                },
+                            );
+                            parts
+                        },
+                        trailer,
+                    );
                     (turns, rows)
                 }
                 None => (Vec::new(), Vec::new()),
@@ -599,6 +691,11 @@ impl BenCodeApp {
             view.anchor_rows = last_turn_start(&rows, last)
                 .filter(|_| view.anchored && prompt.is_some())
                 .map(|start| start..rows.len());
+            view.anchor_snapshot = view
+                .anchor_rows
+                .as_ref()
+                .and_then(|range| rows.get(range.clone()))
+                .map(Rc::from);
             if view.anchor_rows.is_some() {
                 rows.push(Row::Spacer);
             }
@@ -647,9 +744,16 @@ impl BenCodeApp {
             }
             view.anchored |= sent;
             let last = view.turns.len().saturating_sub(1);
-            view.anchor_rows = last_turn_start(&view.rows, last)
+            let next_anchor = last_turn_start(&view.rows, last)
                 .filter(|_| view.anchored && prompt.is_some())
                 .map(|start| start..view.rows.len());
+            if next_anchor != view.anchor_rows || view.anchor_snapshot.is_none() {
+                view.anchor_snapshot = next_anchor
+                    .as_ref()
+                    .and_then(|range| view.rows.get(range.clone()))
+                    .map(Rc::from);
+                view.anchor_rows = next_anchor;
+            }
             let want_spacer = view.anchor_rows.is_some();
             if want_spacer {
                 view.rows.push(Row::Spacer);
@@ -738,6 +842,81 @@ impl BenCodeApp {
             Row::FoldLine { turn } => self.render_fold_line(session, turn_of(*turn), cx),
             Row::FoldItem { turn, item, .. } => {
                 self.render_fold_item(session, turn_of(*turn), *item, cx)
+            }
+            Row::ActivityPhase {
+                turn,
+                item,
+                phase,
+                folded,
+                open,
+                top_gap,
+                last_in_fold,
+            } => self.render_activity_phase_row(
+                session,
+                turn_of(*turn),
+                *item,
+                *phase,
+                *folded,
+                *open,
+                *top_gap,
+                *last_in_fold,
+                cx,
+            ),
+            Row::ActivityStep {
+                turn,
+                item,
+                phase,
+                step,
+                folded,
+                lone,
+                top_gap,
+                last_in_fold,
+            } => self.render_activity_step_row(
+                session,
+                turn_of(*turn),
+                *item,
+                *phase,
+                *step,
+                *folded,
+                *lone,
+                *top_gap,
+                *last_in_fold,
+                cx,
+            ),
+            Row::ProseBlock {
+                turn,
+                item,
+                block,
+                part,
+                folded,
+                last_part,
+                ..
+            } => {
+                let after_line = ix
+                    .checked_sub(1)
+                    .and_then(|prev| view.rows.get(prev))
+                    .is_some_and(|prev| matches!(prev, Row::FoldLine { .. }));
+                let parsed = view
+                    .markdown_cache
+                    .get(&session.blocks[*block].id)
+                    .map(|entry| entry.parsed.clone())
+                    .unwrap_or_else(|| {
+                        Arc::new(markdown::ParsedMarkdown::parse(turns::text(
+                            &session.blocks[*block],
+                        )))
+                    });
+                self.render_prose_part(
+                    session,
+                    turn_of(*turn),
+                    *item,
+                    *block,
+                    *part,
+                    *folded,
+                    *last_part,
+                    after_line,
+                    parsed,
+                    cx,
+                )
             }
             Row::Artifacts { turn } => self.render_turn_artifacts(session, turn_of(*turn), cx),
             Row::Footer { turn } => self.render_turn_footer(session, turn_of(*turn), cx),

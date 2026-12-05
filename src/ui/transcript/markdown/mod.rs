@@ -13,6 +13,7 @@ mod parse;
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bencode_ui::documents::Diagram;
@@ -85,11 +86,52 @@ const FADE_SETTLE: Duration = Duration::from_millis(300);
 /// space, so a line never breaks between the chip and its punctuation.
 const CHIP_PAD: &str = "\u{202F}";
 
+/// Pre-parsed markdown blocks and each block's starting `SegKey::seq`, so a
+/// long settled transcript message can virtualize each top-level block as its
+/// own list row without re-parsing on scroll or breaking cross-block selection.
+pub struct ParsedMarkdown {
+    pub blocks: Vec<Block>,
+    pub seq_offsets: Vec<usize>,
+}
+
+fn block_segment_count(block: &Block) -> usize {
+    match block {
+        Block::Paragraph(_) | Block::Heading(..) | Block::Code(_) => 1,
+        Block::Quote(inner) => inner.iter().map(block_segment_count).sum(),
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|item| &item.blocks)
+            .map(block_segment_count)
+            .sum(),
+        Block::Table { head, rows, .. } => head.len() + rows.iter().map(Vec::len).sum::<usize>(),
+        Block::Rule | Block::Image { .. } => 0,
+    }
+}
+
+impl ParsedMarkdown {
+    pub fn parse(source: &str) -> Self {
+        let blocks = parse(source);
+        let mut seq_offsets = Vec::with_capacity(blocks.len());
+        let mut seq = 0;
+        for block in &blocks {
+            seq_offsets.push(seq);
+            seq += block_segment_count(block);
+        }
+        Self {
+            blocks,
+            seq_offsets,
+        }
+    }
+}
+
 /// The agent's markdown as MonoCode draws it.
 #[derive(IntoElement)]
 pub struct AgentMarkdown {
     id: ElementId,
     source: SharedString,
+    /// When set, draws only `parsed.blocks[part]` with its pre-computed gap
+    /// and selection offset, skipping parsing and reveal.
+    part: Option<(Arc<ParsedMarkdown>, usize)>,
     live: Option<Duration>,
     tone: Tone,
     on_open_file: Option<OnOpenFile>,
@@ -101,6 +143,20 @@ impl AgentMarkdown {
         Self {
             id: id.into(),
             source: source.into(),
+            part: None,
+            live: None,
+            tone: Tone::Answer,
+            on_open_file: None,
+            select: None,
+        }
+    }
+
+    /// Draws one pre-parsed top-level block of a settled message.
+    pub fn parsed_part(id: impl Into<ElementId>, parsed: Arc<ParsedMarkdown>, part: usize) -> Self {
+        Self {
+            id: id.into(),
+            source: SharedString::default(),
+            part: Some((parsed, part)),
             live: None,
             tone: Tone::Answer,
             on_open_file: None,
@@ -1265,6 +1321,34 @@ fn gap_before(prev: Option<&Block>, block: &Block, tone: Tone) -> f32 {
 
 impl RenderOnce for AgentMarkdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        if let Some((parsed, part)) = self.part {
+            let look = Look::new(self.tone, window, cx);
+            let Some(block) = parsed.blocks.get(part) else {
+                return div().min_w_0();
+            };
+            let gap = if part == 0 {
+                0.0
+            } else {
+                gap_before(parsed.blocks.get(part - 1), block, look.tone)
+            };
+            let seq = parsed.seq_offsets.get(part).copied().unwrap_or(0);
+            let draw = Draw {
+                id: &self.id,
+                look: &look,
+                open: &self.on_open_file,
+                select: self.select.as_ref(),
+                next: std::cell::Cell::new(0),
+                seq: std::cell::Cell::new(seq),
+            };
+            let child = draw.block(block, false, 0.0, Joint::Block, window, cx);
+            return div()
+                .min_w_0()
+                .pt(px(gap))
+                .text_size(px(BODY_SIZE))
+                .line_height(px(BODY_LEADING))
+                .text_color(look.body)
+                .child(child);
+        }
         let (end, fade) = match self.live {
             Some(arriving) => revealed(&self.id, &self.source, arriving, window, cx),
             None => (self.source.len(), 0.0),
@@ -1469,6 +1553,15 @@ mod tests {
         assert_eq!(gap_before(Some(&para), &heading, Tone::Answer), 24.0);
         assert_eq!(gap_before(Some(&heading), &para, Tone::Answer), 8.0);
         assert_eq!(gap_before(Some(&para), &para, Tone::Fold), 8.0);
+    }
+
+    #[test]
+    fn parsed_markdown_assigns_non_overlapping_selection_offsets() {
+        let md = "# Title\n\nFirst para.\n\n- one\n- two\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```rs\nfn main() {}\n```\n\n---\n\nTail.";
+        let parsed = ParsedMarkdown::parse(md);
+        // Heading(1), Paragraph(1), List(2), Table(4), Code(1), Rule(0), Paragraph(1)
+        assert_eq!(parsed.blocks.len(), 7);
+        assert_eq!(parsed.seq_offsets, vec![0, 1, 2, 4, 8, 9, 9]);
     }
 }
 

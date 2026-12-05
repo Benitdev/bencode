@@ -484,6 +484,118 @@ impl BenCodeApp {
             .into_any_element()
     }
 
+    /// Wraps a virtualized activity row in the transcript's horizontal padding
+    /// and, when `folded`, the turn's fold rail.
+    fn wrap_activity_row(
+        body: AnyElement,
+        folded: bool,
+        top_gap: bool,
+        last_in_fold: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if folded {
+            let fg = cx.theme().colors.fg;
+            div()
+                .px_4()
+                .child(
+                    div()
+                        .ml(px(7.0))
+                        .pl(px(12.0))
+                        .when(top_gap, |el| el.pt_1())
+                        .when(last_in_fold, |el| el.pb_1())
+                        .border_l_1()
+                        .border_color(muted(fg, 0.14))
+                        .child(body),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .px_4()
+                .when(top_gap, |el| el.pt_1())
+                .child(body)
+                .into_any_element()
+        }
+    }
+
+    /// Virtualized header row for one activity phase (`Row::ActivityPhase`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_activity_phase_row(
+        &self,
+        session: &SessionRow,
+        turn: &TurnLayout,
+        item: usize,
+        phase_ix: usize,
+        folded: bool,
+        open: bool,
+        top_gap: bool,
+        last_in_fold: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(phases) = turn.phases.get(item) else {
+            return div().into_any_element();
+        };
+        let Some(phase) = phases.get(phase_ix) else {
+            return div().into_any_element();
+        };
+        let done = if folded {
+            true
+        } else {
+            turn.activity_done(&session.blocks, item)
+        };
+        let active = !done && phase_ix + 1 == phases.len();
+        let header = self.render_phase_header(Trail::of(session), phase, active, open, cx);
+        Self::wrap_activity_row(header, folded, top_gap, last_in_fold, cx)
+    }
+
+    /// Virtualized row for one step of an open activity phase, or a lone step
+    /// (`Row::ActivityStep`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_activity_step_row(
+        &self,
+        session: &SessionRow,
+        turn: &TurnLayout,
+        item: usize,
+        phase_ix: usize,
+        step_ix: usize,
+        folded: bool,
+        lone: bool,
+        top_gap: bool,
+        last_in_fold: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(phases) = turn.phases.get(item) else {
+            return div().into_any_element();
+        };
+        let Some(phase) = phases.get(phase_ix) else {
+            return div().into_any_element();
+        };
+        let Some(&block_ix) = phase.steps.get(step_ix) else {
+            return div().into_any_element();
+        };
+        let done = if folded {
+            true
+        } else {
+            turn.activity_done(&session.blocks, item)
+        };
+        let active = !done && phase_ix + 1 == phases.len();
+        let trail = Trail::of(session);
+        let body = if lone {
+            let icon =
+                phase_icon(phase.kind).filter(|_| !turns::is_subagent(&trail.blocks[block_ix]));
+            self.render_step(trail, block_ix, active, icon, cx)
+        } else {
+            let fg = cx.theme().colors.fg;
+            div()
+                .ml(px(7.0))
+                .pl(px(12.0))
+                .border_l_1()
+                .border_color(muted(fg, 0.14))
+                .child(self.render_step(trail, block_ix, active, None, cx))
+                .into_any_element()
+        };
+        Self::wrap_activity_row(body, folded, top_gap, last_in_fold, cx)
+    }
+
     pub(super) fn render_phase_list(
         &self,
         trail: Trail<'_>,
@@ -505,6 +617,53 @@ impl BenCodeApp {
                     cx,
                 ))
             }))
+            .into_any_element()
+    }
+
+    fn render_phase_header(
+        &self,
+        trail: Trail<'_>,
+        phase: &Phase,
+        active: bool,
+        open: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let fg = cx.theme().colors.fg;
+        let title = turns::phase_title(trail.blocks, phase, active);
+        let group = format!("phase-{}", phase.id);
+        let label = if active {
+            shimmer_label(title, cx)
+        } else {
+            dim_label(title, &group, cx)
+        };
+        let icon = phase_icon(phase.kind).map_or_else(
+            || div().into_any_element(),
+            |i| small_icon(i, muted(fg, 0.45)),
+        );
+        let phase_id = phase.id.clone();
+        div()
+            .id(SharedString::from(group.clone()))
+            .group(SharedString::from(group.clone()))
+            .flex()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_1p5()
+            .py_1()
+            .cursor_pointer()
+            .owns_press()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.transcript_ui.set_phase_open(phase_id.clone(), !open);
+                this.redraw_regions(
+                    &[
+                        crate::ui::region::Region::Chat,
+                        crate::ui::region::Region::Bot,
+                    ],
+                    cx,
+                );
+            }))
+            .child(icon_slot(icon, false, true, &group, RowText::LABEL, cx))
+            .child(label)
             .into_any_element()
     }
 
@@ -532,44 +691,7 @@ impl BenCodeApp {
             .copied()
             // A running group opens itself, unless Settings keeps them closed.
             .unwrap_or(active && !self.collapse_tool_groups);
-        let title = turns::phase_title(trail.blocks, phase, active);
-        let group = format!("phase-{}", phase.id);
-        let label = if active {
-            shimmer_label(title, cx)
-        } else {
-            dim_label(title, &group, cx)
-        };
-        let icon = phase_icon(phase.kind).map_or_else(
-            || div().into_any_element(),
-            |i| small_icon(i, muted(fg, 0.45)),
-        );
-        let phase_id = phase.id.clone();
-        let header = div()
-            .id(SharedString::from(group.clone()))
-            .group(SharedString::from(group.clone()))
-            .flex()
-            .w_full()
-            .min_w_0()
-            .items_center()
-            .gap_1p5()
-            .py_1()
-            .cursor_pointer()
-            .owns_press()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.transcript_ui
-                    .phase_open
-                    .insert(phase_id.clone(), !open);
-                this.transcript_ui.reflow += 1;
-                this.redraw_regions(
-                    &[
-                        crate::ui::region::Region::Chat,
-                        crate::ui::region::Region::Bot,
-                    ],
-                    cx,
-                );
-            }))
-            .child(icon_slot(icon, false, true, &group, RowText::LABEL, cx))
-            .child(label);
+        let header = self.render_phase_header(trail, phase, active, open, cx);
         div()
             .min_w_0()
             .child(header)
