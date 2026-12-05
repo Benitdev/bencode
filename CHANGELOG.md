@@ -4,6 +4,34 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.17] - 2026-12-05
+
+- **Bot Rooms:** run a squad of two or more Bots (even across different
+  harnesses and models) in one shared thread and worktree. Configure rooms
+  under Settings › Bots › Bot Rooms, start one interactively or attach a
+  room to an Automation (including Backlog, Jira, and GitHub event triggers,
+  with ticket-named worktree branches like `mc/proj-123-ab12cd34`). Bots
+  keep their own provider sessions, `SOUL.md`, and `MEMORY.md`, collaborate
+  through `bencode app room.mention`, `room.gate`, `room.done`, and
+  `room.status`, and respect turn budgets and permission ceilings. For
+  unattended runs, Backlog and Jira MCP servers stay read-only (`--read-only`)
+  until you approve a gate card (or unlock writes) in the thread.
+- **Dedicated Bot chats for tickets and pull requests:** start or reopen a
+  focused Bot conversation for any GitHub issue/PR, Backlog ticket, or Jira
+  issue directly from Inbox (**Chat with Bot** or `⇧⌘↩`) or automatically
+  from event-triggered Habits, keeping each work item's transcript, provider
+  session, and context rotation separate from the Bot's home chat. Switch
+  between Home chat and item chats from the Bot title bar's **Chats** picker
+  (showing unread counts and a link back to the ticket/PR), while Bot
+  Settings › **Chat defaults** manages the home chat's model and permissions
+  that new item chats inherit.
+- **Archive old threads:** Settings › General › **Archive old threads**
+  (Never, 7, 30, or 90 days; off by default) sweeps idle threads into the
+  archive in background batches while keeping pinned threads, drafts, Inbox
+  asks, Bot chats, orchestration threads, running or queued turns, open
+  tabs, unfinished Bot Rooms, and threads with pending reminders untouched.
+  Any archived thread can be restored intact with Unarchive.
+
 ## [0.2.16] - 2026-12-04
 
 - Automations now support locally polled event triggers alongside time
