@@ -305,12 +305,12 @@ impl BenCodeApp {
     /// MonoCode `openHere`: opens the thread (switching project) and lets
     /// that occurrence go.
     pub fn open_reminder(&mut self, session_id: &str, due_at: i64, cx: &mut Context<Self>) {
-        let cwd = self
-            .reminders
-            .iter()
-            .find(|r| r.session_id == session_id)
-            .map(|r| r.cwd.clone());
-        if let Some(cwd) = cwd
+        if !super::bot_item_chats::is_item_chat_id(session_id)
+            && let Some(cwd) = self
+                .reminders
+                .iter()
+                .find(|r| r.session_id == session_id)
+                .map(|r| r.cwd.clone())
             && !crate::app::same_project_path(&cwd, &self.current_cwd)
         {
             self.switch_project(cwd, cx);
@@ -325,7 +325,15 @@ impl BenCodeApp {
             move |db| db.get_session(&row),
             move |this, loaded, cx| match loaded {
                 Ok(Some(row)) => {
-                    if !this.sessions.iter().any(|s| s.id == id) {
+                    if row.bot_item_chat.is_some() {
+                        if let Err(err) = this.register_bot_item_chat(row) {
+                            log::warn!("could not open reminder for Bot item chat: {err:#}");
+                            this.reminder_failure =
+                                Some("This conversation is no longer available.".into());
+                            this.cancel_reminders(&[id], Some(due_at), cx);
+                            return;
+                        }
+                    } else if !this.sessions.iter().any(|s| s.id == id) {
                         this.sessions.push(row);
                     }
                     this.show_reminder_thread(&id, due_at, cx);

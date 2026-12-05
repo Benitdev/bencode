@@ -603,16 +603,17 @@ impl BenCodeApp {
     /// while Inbox, Notes or Automations is in view replaces it, so the
     /// click shows what it opened.
     pub fn open_session(&mut self, id: String, cx: &mut Context<Self>) {
+        if super::bot_item_chats::is_item_chat_id(&id) || self.bots.item_chats.owner(&id).is_some()
+        {
+            self.open_bot_item_chat(&id, cx);
+            return;
+        }
         if self.surface.is_some() {
             self.close_surface(cx);
         }
         // A Bot's conversation opens as the Bot, never as a tab.
         if let Some(bot) = self.bot_for_session(&id).map(|bot| bot.id.clone()) {
-            if self.bots.item_chats.owner(&id).is_some() {
-                self.open_bot_item_chat(&id, cx);
-            } else {
-                self.open_bot(&bot, cx);
-            }
+            self.open_bot(&bot, cx);
             return;
         }
         self.leave_bot_view(cx);

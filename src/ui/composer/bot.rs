@@ -450,13 +450,20 @@ impl BenCodeApp {
             .map(|setting| {
                 let id = SharedString::from(format!("bot-settings-{}", setting.id));
                 let weak = weak.clone();
+                let session_id = session.id.clone();
                 let control = if setting.kind == SettingKind::Toggle {
-                    let toggled = setting.clone();
+                    let setting_id = setting.id.clone();
                     Switch::new(id, setting.value(values) == "true")
-                        .on_change(move |_, _, cx| {
-                            if let Err(err) =
-                                weak.update(cx, |this, cx| this.toggle_model_setting(&toggled, cx))
-                            {
+                        .on_change(move |checked, _, cx| {
+                            let value = if checked { "true" } else { "false" };
+                            if let Err(err) = weak.update(cx, |this, cx| {
+                                this.set_model_setting_for_session(
+                                    Some(&session_id),
+                                    &setting_id,
+                                    value,
+                                    cx,
+                                )
+                            }) {
                                 log::debug!("model setting after app drop: {err:#}");
                             }
                         })
@@ -475,7 +482,12 @@ impl BenCodeApp {
                     .on_change(move |value, _, cx| {
                         let value = value.to_string();
                         if let Err(err) = weak.update(cx, |this, cx| {
-                            this.set_model_setting(&setting_id, &value, cx)
+                            this.set_model_setting_for_session(
+                                Some(&session_id),
+                                &setting_id,
+                                &value,
+                                cx,
+                            )
                         }) {
                             log::debug!("model setting after app drop: {err:#}");
                         }

@@ -11,6 +11,13 @@ use crate::db::{LinkedWorkItem, SessionRow};
 use crate::harness::{HarnessKind, catalog};
 use crate::ui::composer::{cards::ComposerCard, inbox_card::InboxCard};
 
+const CHAT_ID_PREFIX: &str = "bencode-bot-chat";
+
+pub(super) fn is_item_chat_id(id: &str) -> bool {
+    id.strip_prefix(CHAT_ID_PREFIX)
+        .is_some_and(|suffix| suffix.starts_with('-'))
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     owners: HashMap<String, String>,
@@ -113,6 +120,11 @@ impl BenCodeApp {
             self.finish_open_item_chat(Ok(id.to_string()), None, cx);
             return;
         }
+        if let Some(row) = self.sessions.iter().find(|row| row.id == id).cloned() {
+            let result = self.register_bot_item_chat(row);
+            self.finish_open_item_chat(result, None, cx);
+            return;
+        }
         cx.notify();
         let id = id.to_string();
         self.db_then(
@@ -202,7 +214,7 @@ impl BenCodeApp {
         }
         let now = super::now_ms();
         let row = SessionRow {
-            id: super::ids::unique_id("bencode-bot-chat"),
+            id: super::ids::unique_id(CHAT_ID_PREFIX),
             title: if title.trim().is_empty() {
                 link.identifier()
             } else {

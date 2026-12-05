@@ -331,14 +331,12 @@ impl BenCodeApp {
                     .min_w_0()
                     .child(self.bots.files.name_input.clone()),
             );
-        let session = self
-            .bot_view_session()
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id));
+        let session = self.bot_home_session();
         let mut model_rows = Vec::new();
         if let Some(session) = session {
             model_rows.push(
                 SettingsRow::new("Model")
-                    .description("What it thinks and replies with.")
+                    .description("Used in the home chat and inherited by new ticket and PR chats.")
                     .control_width(CONTROL_WIDTH)
                     .control(self.render_bot_settings_model(session, cx))
                     .into_any_element(),
@@ -374,11 +372,18 @@ impl BenCodeApp {
             });
             model_rows.push(
                 SettingsRow::new("Permissions")
-                    .description("What it may do without asking.")
+                    .description("Permissions for the home chat and new ticket and PR chats.")
                     .control_width(CONTROL_WIDTH)
                     .control(picker)
                     .into_any_element(),
             );
+        } else {
+            let status = self
+                .bots
+                .load_errors
+                .get(&bot.id)
+                .map_or("Loading home chat…", String::as_str);
+            model_rows.push(SettingsRow::new(status.to_string()).into_any_element());
         }
         let reset = SettingsRow::new("Reset home chat")
             .description("Start the home chat fresh. Its soul, memory and habits stay.")
@@ -416,9 +421,7 @@ impl BenCodeApp {
                     .is_some()
                     .then(|| self.render_bot_template_group(cx)),
             )
-            .when(!model_rows.is_empty(), |el| {
-                el.child(SettingsGroup::new("Model").rows(model_rows))
-            })
+            .child(SettingsGroup::new("Chat defaults").rows(model_rows))
             .child(
                 SettingsGroup::new("Projects")
                     .description("It can see every session, note and folder in these.")

@@ -209,7 +209,7 @@ impl BenCodeApp {
         let path = match automation {
             Some(draft) => draft.cwd.as_str(),
             None => self
-                .selected_session()
+                .model_picker_session()
                 .map_or(self.current_cwd.as_str(), |s| s.work_dir()),
         };
         bencode_core::remote::path::parse(path).map(|parsed| parsed.machine.to_string())

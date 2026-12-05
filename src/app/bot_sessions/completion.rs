@@ -399,7 +399,7 @@ impl BenCodeApp {
         input: TurnInput,
         cx: &mut Context<Self>,
     ) {
-        if session.starts_with("bencode-bot-chat-")
+        if crate::app::bot_item_chats::is_item_chat_id(session)
             && !self.sessions.iter().any(|row| row.id == session)
         {
             let query = session.to_string();

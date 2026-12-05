@@ -79,6 +79,7 @@ impl BenCodeApp {
             _ => {}
         }
         self.surface = None;
+        self.mark_visible_bot_chat_seen();
         cx.notify();
     }
 

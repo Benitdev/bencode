@@ -372,6 +372,21 @@ mod tests {
     use super::*;
     use crate::db::shared;
 
+    #[test]
+    fn a_habit_report_can_be_the_first_visible_message_in_a_bot_chat() {
+        use crate::ui::transcript::turns::{build_rows, layout_turns};
+        let mut report = Block::new("report", "assistant", "A PR needs review.");
+        assert!(build_rows(&[], &[], &Default::default(), false).is_empty());
+        assert!(!build_rows(&[], &[], &Default::default(), true).is_empty());
+        report.extra.insert(
+            "monoHabit".into(),
+            serde_json::json!({"id": "review", "name": "PR review", "at": 1}),
+        );
+        let blocks = shared(&[report]);
+        let turns = layout_turns(&blocks, false, true);
+        assert!(!build_rows(&blocks, &turns, &Default::default(), false).is_empty());
+    }
+
     fn tool(kind: &str) -> Block {
         let mut block = Block::new(format!("t-{kind}"), "tool", "");
         block.tool = Some(serde_json::json!({"kind": kind, "title": "/repo/a.rs"}));

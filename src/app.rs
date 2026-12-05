@@ -1741,45 +1741,58 @@ impl BenCodeApp {
 
     /// Switches the model (and, if needed, the harness) of the current thread.
     pub fn set_session_model(&mut self, model_key: &str, cx: &mut Context<Self>) {
+        let session = self.selected_session_id.clone();
+        self.set_model_for_session(session.as_deref(), model_key, cx);
+    }
+
+    pub(crate) fn set_model_for_session(
+        &mut self,
+        id: Option<&str>,
+        model_key: &str,
+        cx: &mut Context<Self>,
+    ) {
         let Some(harness) = catalog::harness_of(model_key) else {
             log::warn!("unknown model key {model_key}");
             return;
         };
         let key = model_key.to_string();
-        self.selected_model = key.clone();
+        if id == self.selected_session_id.as_deref() {
+            self.selected_model = key.clone();
+        }
         self.record_recent_model(&key, cx);
 
         // MonoCode `onModelChange`: the old thread's settings fill the
         // remembered ones, and the new model takes what it accepts.
-        let current = self
-            .selected_session()
-            .and_then(|s| s.model_settings.clone());
+        let session = id.and_then(|id| self.sessions.iter().find(|session| session.id == id));
+        let current = session.and_then(|s| s.model_settings.clone());
         if let Some(current) = &current {
             self.save_last_model_settings(current, true, cx);
         }
         let settings = self.preferred_model_settings(&key, current.as_ref());
         let harness_id = harness.id();
-        let account = self
-            .selected_session()
+        let account = id
+            .and_then(|id| self.sessions.iter().find(|session| session.id == id))
             .and_then(|session| self.account_for_harness(session, harness_id));
-        let changed_session = self.selected_session_mut().map(|session| {
-            if session.harness != harness_id {
-                // A provider session id is only meaningful to the harness that
-                // issued it, and so is the account it belongs to.
-                session.provider_session_id = None;
-                session.provider_account_id = account;
-            }
-            if session.model != key {
-                // MonoCode `dropContextWindow`: the old model's window no
-                // longer measures this thread.
-                session.context_window = None;
-                session.context_used = None;
-            }
-            session.model = key.clone();
-            session.harness = harness_id.to_string();
-            session.model_settings = Some(settings);
-            session.id.clone()
-        });
+        let changed_session = id
+            .and_then(|id| self.sessions.iter_mut().find(|session| session.id == id))
+            .map(|session| {
+                if session.harness != harness_id {
+                    // A provider session id is only meaningful to the harness that
+                    // issued it, and so is the account it belongs to.
+                    session.provider_session_id = None;
+                    session.provider_account_id = account;
+                }
+                if session.model != key {
+                    // MonoCode `dropContextWindow`: the old model's window no
+                    // longer measures this thread.
+                    session.context_window = None;
+                    session.context_used = None;
+                }
+                session.model = key.clone();
+                session.harness = harness_id.to_string();
+                session.model_settings = Some(settings);
+                session.id.clone()
+            });
         if let Some(id) = changed_session {
             self.persist_session(&id);
         }

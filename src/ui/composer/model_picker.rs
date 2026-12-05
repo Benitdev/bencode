@@ -158,10 +158,23 @@ impl BenCodeApp {
         self.composer_menus.models_only == Some(ModelsAnchor::Automation)
     }
 
+    pub(crate) fn model_picker_session(&self) -> Option<&crate::db::SessionRow> {
+        if self.composer_menus.models_only == Some(ModelsAnchor::BotSettings) {
+            self.bot_home_session()
+        } else {
+            self.selected_session()
+        }
+    }
+
     /// The model the open picker marks as current.
     pub(super) fn current_model_key(&self, cx: &gpui::App) -> String {
         if self.models_for_translation() {
             return self.inbox(cx).translations.model_key().to_string();
+        }
+        if self.composer_menus.models_only == Some(ModelsAnchor::BotSettings)
+            && let Some(session) = self.bot_home_session()
+        {
+            return session.model.clone();
         }
         self.composer_model_key()
     }
@@ -363,6 +376,13 @@ impl BenCodeApp {
             self.close_model_picker(cx);
             return;
         }
+        if self.composer_menus.models_only == Some(ModelsAnchor::BotSettings) {
+            if let Some(id) = self.bot_home_session().map(|session| session.id.clone()) {
+                self.set_model_for_session(Some(&id), key, cx);
+            }
+            self.close_model_picker(cx);
+            return;
+        }
         // MonoCode `recoverLimit`: another model, picked from a Bot's
         // usage-limit card, carries on where the limit stopped it.
         let recover = (self.composer_menus.models_only == Some(ModelsAnchor::UsageLimit))
@@ -422,13 +442,35 @@ impl BenCodeApp {
     /// MonoCode `onModelSettingsChange`: the focused thread's settings take
     /// `value`, and it is remembered for threads to come.
     pub(super) fn set_model_setting(&mut self, id: &str, value: &str, cx: &mut Context<Self>) {
-        let key = self.current_model_key(cx);
-        let account = self.model_account_for(&key);
-        let mut next =
-            catalog::merge_settings_for(&key, account.as_deref(), self.current_model_values());
+        let session = self.selected_session_id.clone();
+        self.set_model_setting_for_session(session.as_deref(), id, value, cx);
+    }
+
+    pub(super) fn set_model_setting_for_session(
+        &mut self,
+        session_id: Option<&str>,
+        id: &str,
+        value: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let session =
+            session_id.and_then(|id| self.sessions.iter().find(|session| session.id == id));
+        let key = session.map_or_else(
+            || self.current_model_key(cx),
+            |session| session.model.clone(),
+        );
+        let account = session
+            .map(|session| self.session_account_id(session))
+            .or_else(|| self.model_account_for(&key));
+        let values = session.map_or(Some(&self.last_model_settings), |session| {
+            session.model_settings.as_ref()
+        });
+        let mut next = catalog::merge_settings_for(&key, account.as_deref(), values);
         next.insert(id.to_string(), Value::String(value.to_string()));
         self.save_last_model_settings(&next, false, cx);
-        if let Some(session) = self.selected_session_mut() {
+        if let Some(session) =
+            session_id.and_then(|id| self.sessions.iter_mut().find(|session| session.id == id))
+        {
             if id == "context" && session.context_window.is_some() {
                 session.context_window =
                     Some(catalog::context_window_tokens(&session.model, Some(&next)));

@@ -797,7 +797,16 @@ impl BenCodeApp {
                         .children(self.render_chat_with_bot(item, true, cx))
                         .child(open_in_tracker("inbox-compact-open", item)),
                 )
-                .children(self.render_bot_chat_status(cx)),
+                .children(self.render_bot_chat_status(cx).map(|status| {
+                    div()
+                        .w_full()
+                        .bg(colors.bg)
+                        .border_b_1()
+                        .border_color(colors.border)
+                        .px_8()
+                        .py_2()
+                        .child(status)
+                })),
         )
     }
 

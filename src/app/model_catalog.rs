@@ -49,12 +49,13 @@ impl BenCodeApp {
         {
             return self.project_account_id(kind, &draft.cwd);
         }
-        if let Some(session) = self.selected_session()
+        let session = self.model_picker_session();
+        if let Some(session) = session
             && session.harness == kind.id()
         {
             return self.session_account_id(session);
         }
-        self.project_account_id(kind, &self.account_project_key(self.selected_session()))
+        self.project_account_id(kind, &self.account_project_key(session))
     }
 
     /// The account a new `kind` thread in `cwd` runs on: the project's choice.

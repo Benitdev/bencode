@@ -537,7 +537,7 @@ impl TriggerEvent {
             !suffix.is_empty()
                 && suffix
                     .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
         }) {
             Some(suffix) => format!("{}#{suffix}", item.url),
             None => item.url.clone(),
@@ -780,6 +780,10 @@ mod tests {
         assert_eq!(request.source_url(&pr), request.url);
         request.url = "https://github.com/o/r/pull/42#issuecomment-101".into();
         assert_eq!(request.linked_item().unwrap(), pr);
+
+        request.url = "https://github.com/o/r/pull/42#discussion_r102".into();
+        assert_eq!(request.linked_item().unwrap(), pr);
+        assert_eq!(request.source_url(&pr), request.url);
 
         request.kind = TriggerKind::BacklogMention;
         request.url = "https://a.backlog.com/view/WEB-42#comment-150".into();

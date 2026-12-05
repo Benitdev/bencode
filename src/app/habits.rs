@@ -577,7 +577,7 @@ impl BenCodeApp {
             n => Some(format!("Started {n} sessions.")),
         });
         if let Some(text) = text {
-            self.post_habit_message(&run, &text, cards, cx);
+            self.post_habit_message(&run, &text, cards, completed, cx);
         }
         let outcome = if !completed {
             HabitOutcome::Failed
@@ -638,6 +638,7 @@ impl BenCodeApp {
         run: &HabitRunState,
         text: &str,
         cards: Vec<ArtifactCard>,
+        completed: bool,
         cx: &mut Context<Self>,
     ) {
         let launches = &run.launches;
@@ -684,7 +685,14 @@ impl BenCodeApp {
         self.persist_session(&id);
         self.note_bot_reply(&id, cx);
         // The run is gone; its news is the Bot's chat's unseen outcome.
-        self.record_agent_outcome(&id, crate::harness::DoneStatus::Completed);
+        self.record_agent_outcome(
+            &id,
+            if completed {
+                crate::harness::DoneStatus::Completed
+            } else {
+                crate::harness::DoneStatus::Failed
+            },
+        );
         self.announce_turn_finished(&id, cx);
         cx.notify();
     }

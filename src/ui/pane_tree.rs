@@ -165,6 +165,7 @@ impl BenCodeApp {
         view.find_block = find_block;
         view.find_count = find_count;
         let list_state = view.list.clone();
+        let has_transcript_rows = !view.rows.is_empty();
         let bot = self.bot_for_session(session_id).cloned();
         // Needs fewer than two prompts to be absent, so an empty thread has
         // none; a Bot's endless chat has none either (MonoCode: one mark
@@ -205,7 +206,11 @@ impl BenCodeApp {
             PaneFrame::Alone | PaneFrame::InSplit => self.glass(cx).card(pane, cx),
         };
         // A thread with no message yet shows the centred composer.
-        let empty = !session.blocks.iter().any(|b| b.role == "user");
+        let empty = if bot.is_some() {
+            !has_transcript_rows
+        } else {
+            !session.has_user_message()
+        };
         let frame = self
             .with_pane_listeners(pane, session_id, cx)
             .children(self.render_chat_background(session_id, empty, cx))

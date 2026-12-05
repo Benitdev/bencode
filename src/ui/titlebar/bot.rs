@@ -222,16 +222,32 @@ impl BenCodeApp {
             return None;
         }
         let home = bot.id.clone();
-        let choices =
-            std::iter::once(Choice::new("home", "Home chat")).chain(chats.iter().map(|chat| {
-                let identifier = if chat.link.host().is_some() {
-                    chat.link.identifier()
-                } else {
-                    format!("{}{}", chat.link.repo, chat.link.identifier())
-                };
-                Choice::new(chat.id.clone(), format!("{identifier} · {}", chat.title))
-            }));
+        let with_unread = |choice: Choice, session: Option<&str>| match session
+            .and_then(|id| self.bots.unread.get(id))
+        {
+            Some(count) => choice.note(format!("{count} unread")),
+            None => choice,
+        };
+        let choices = std::iter::once(with_unread(
+            Choice::new("home", "Home chat"),
+            bot.session_id.as_deref(),
+        ))
+        .chain(chats.iter().map(|chat| {
+            let identifier = if chat.link.host().is_some() {
+                chat.link.identifier()
+            } else {
+                format!("{}{}", chat.link.repo, chat.link.identifier())
+            };
+            with_unread(
+                Choice::new(chat.id.clone(), format!("{identifier} · {}", chat.title)),
+                Some(&chat.id),
+            )
+        }));
         let chats = &self.bots.item_chats;
+        let selected = self
+            .bot_view_session()
+            .filter(|id| Some(*id) != bot.session_id.as_deref())
+            .unwrap_or("home");
         let label = if chats.opening {
             "Opening chat…"
         } else {
@@ -254,6 +270,9 @@ impl BenCodeApp {
                             .label("Bot chats")
                             .quiet()
                             .placeholder(label)
+                            .when(!chats.opening, |picker| {
+                                picker.selected(selected.to_string())
+                            })
                             .size(ControlSize::Sm)
                             .on_change(crate::ui::app_callback::on_value(
                                 cx,
