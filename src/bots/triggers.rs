@@ -520,6 +520,30 @@ pub struct TriggerEvent {
 }
 
 impl TriggerEvent {
+    /// The stable work item for this event, even when the request links to
+    /// a specific comment rather than the ticket or pull request itself.
+    pub fn linked_item(&self) -> Option<crate::db::LinkedWorkItem> {
+        use crate::db::LinkedWorkItem;
+        match self.kind.source() {
+            Source::GitHub => LinkedWorkItem::parse_url(&self.url),
+            Source::Backlog => LinkedWorkItem::parse_backlog_url(&self.url, None),
+            Source::Jira => LinkedWorkItem::parse_jira_url(&self.url, None),
+        }
+    }
+
+    pub fn source_url(&self, item: &crate::db::LinkedWorkItem) -> String {
+        let suffix = self.url.split_once('#').map(|(_, suffix)| suffix);
+        match suffix.filter(|suffix| {
+            !suffix.is_empty()
+                && suffix
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }) {
+            Some(suffix) => format!("{}#{suffix}", item.url),
+            None => item.url.clone(),
+        }
+    }
+
     /// "title — url", what a habit's run remembers.
     pub fn summary(&self) -> String {
         format!("{} — {}", self.title, self.url)
@@ -745,6 +769,23 @@ mod tests {
             by_owner,
             at,
         }
+    }
+
+    #[test]
+    fn bot_item_chat_uses_the_ticket_as_identity_and_keeps_the_comment_link() {
+        let mut request = event("42", "owner", true, None);
+        request.url = "https://github.com/o/r/pull/42#issuecomment-100".into();
+        let pr = request.linked_item().unwrap();
+        assert_eq!(pr.item_key(), "o/r:pr:42");
+        assert_eq!(request.source_url(&pr), request.url);
+        request.url = "https://github.com/o/r/pull/42#issuecomment-101".into();
+        assert_eq!(request.linked_item().unwrap(), pr);
+
+        request.kind = TriggerKind::BacklogMention;
+        request.url = "https://a.backlog.com/view/WEB-42#comment-150".into();
+        let ticket = request.linked_item().unwrap();
+        assert_eq!(ticket.item_key(), "backlog:web-42");
+        assert_eq!(request.source_url(&ticket), request.url);
     }
 
     #[test]

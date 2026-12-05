@@ -177,7 +177,12 @@ impl BenCodeApp {
         for row in rows {
             let id = row.id.clone();
             // A thread already in memory is newer than the read.
-            if !self.sessions.iter().any(|s| s.id == id) {
+            if row.bot_item_chat.is_some() {
+                if let Err(err) = self.register_bot_item_chat(row) {
+                    log::debug!("could not restore an interrupted Bot item chat: {err:#}");
+                    continue;
+                }
+            } else if !self.sessions.iter().any(|s| s.id == id) {
                 self.sessions.push(row);
             }
             if self.is_agent_running_in(&id) {

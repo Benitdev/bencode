@@ -21,6 +21,7 @@ mod bot_cards;
 pub mod bot_changes;
 pub mod bot_digest;
 pub mod bot_files;
+pub(crate) mod bot_item_chats;
 pub mod bot_menu_bar;
 pub mod bot_overview;
 pub mod bot_sessions;
@@ -636,7 +637,9 @@ impl BenCodeApp {
                 .iter()
                 .any(|bot| bot.session_id.as_deref() == Some(id))
         };
-        let openable = |s: &&SessionRow| !is_bot_session(&s.id) && !is_home_path(&s.cwd);
+        let openable = |s: &&SessionRow| {
+            s.bot_item_chat.is_none() && !is_bot_session(&s.id) && !is_home_path(&s.cwd)
+        };
         // The pinned tabs first, pinned again, if their threads are still
         // here; the most recent thread stays the one in view.
         let pinned: Vec<&str> = (saved.pinned_tabs.iter())
@@ -1409,7 +1412,9 @@ impl BenCodeApp {
             .unwrap_or_else(|| ".".to_string());
         let recent_projects = projects::recent_projects(
             &current_cwd,
-            sessions.iter().filter(|s| !is_bot_session(&s.id)),
+            sessions
+                .iter()
+                .filter(|s| s.bot_item_chat.is_none() && !is_bot_session(&s.id)),
             projects::home_dir().as_deref(),
         );
 

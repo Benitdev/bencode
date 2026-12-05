@@ -537,6 +537,10 @@ impl BenCodeApp {
                 .map(|bot| {
                     super::workers::launch_extra(
                         &bot.id,
+                        self.bots
+                            .item_chats
+                            .owner(&caller.session)
+                            .map(|_| caller.session.as_str()),
                         &bot.display_name(),
                         plan.silence_minutes,
                         &plan.prompt,

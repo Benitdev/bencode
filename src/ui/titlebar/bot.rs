@@ -9,7 +9,8 @@
 //! MonoCode's header has no floating-chat button; BenCode opens the float
 //! from the Bot's rail menu, as MonoCode does.
 
-use bencode_ui::buttons::{ButtonVariant, IconButton};
+use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
+use bencode_ui::forms::{Choice, Select};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
@@ -124,6 +125,21 @@ impl BenCodeApp {
                     .text_color(colors.fg)
                     .child(bot.display_name()),
             )
+            .children(self.visible_bot_item().map(|item| {
+                let url = item.url.clone();
+                let label = if item.host().is_some() {
+                    item.identifier()
+                } else {
+                    format!("{} {}", item.noun(), item.identifier())
+                };
+                claim_press(div()).flex_none().child(
+                    Button::new("bot-chat-source", label)
+                        .size(ControlSize::Sm)
+                        .variant(ButtonVariant::Ghost)
+                        .trailing_icon(IconName::ExternalLink)
+                        .on_click(move |_, _, cx| crate::browser::open_web_url(&url, cx)),
+                )
+            }))
             .child(
                 div()
                     .flex_none()
@@ -151,6 +167,7 @@ impl BenCodeApp {
             .gap_1()
             .px_3()
             .children(self.render_waiting_agents_menu(cx))
+            .children(self.render_bot_chat_picker(bot, cx))
             .child(self.render_browser_toggle(cx))
             .child(
                 div()
@@ -197,5 +214,60 @@ impl BenCodeApp {
                         this.open_bot_settings(crate::app::bots::SettingsSection::General, cx)
                     })),
             )
+    }
+
+    fn render_bot_chat_picker(&self, bot: &Bot, cx: &Context<Self>) -> Option<gpui::AnyElement> {
+        let chats = self.bot_item_chats(&bot.id);
+        if chats.is_empty() && self.visible_bot_item().is_none() {
+            return None;
+        }
+        let home = bot.id.clone();
+        let choices =
+            std::iter::once(Choice::new("home", "Home chat")).chain(chats.iter().map(|chat| {
+                let identifier = if chat.link.host().is_some() {
+                    chat.link.identifier()
+                } else {
+                    format!("{}{}", chat.link.repo, chat.link.identifier())
+                };
+                Choice::new(chat.id.clone(), format!("{identifier} · {}", chat.title))
+            }));
+        let chats = &self.bots.item_chats;
+        let label = if chats.opening {
+            "Opening chat…"
+        } else {
+            "Chats"
+        };
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .children(chats.error.as_ref().map(|error| {
+                    div()
+                        .text_size(Text::Sm.px())
+                        .text_color(cx.theme().colors.danger)
+                        .child(error.clone())
+                }))
+                .child(
+                    div().w(px(124.0)).child(
+                        Select::new("bot-chats", choices)
+                            .label("Bot chats")
+                            .quiet()
+                            .placeholder(label)
+                            .size(ControlSize::Sm)
+                            .on_change(crate::ui::app_callback::on_value(
+                                cx,
+                                move |this, id, cx| {
+                                    if id == "home" {
+                                        this.open_bot(&home, cx);
+                                    } else {
+                                        this.open_bot_item_chat(id, cx);
+                                    }
+                                },
+                            )),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 }

@@ -30,6 +30,13 @@ pub struct LinkDialog {
 
 impl BenCodeApp {
     pub fn open_link_dialog(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if self
+            .sessions
+            .iter()
+            .any(|s| s.id == session_id && s.bot_item_chat.is_some())
+        {
+            return;
+        }
         let current = self
             .sessions
             .iter()
@@ -87,6 +94,13 @@ impl BenCodeApp {
         item: Option<LinkedWorkItem>,
         cx: &mut Context<Self>,
     ) {
+        if self
+            .sessions
+            .iter()
+            .any(|s| s.id == session_id && s.bot_item_chat.is_some())
+        {
+            return;
+        }
         let (id, row, saved) = (session_id.to_string(), session_id.to_string(), item.clone());
         self.db_then(
             cx,

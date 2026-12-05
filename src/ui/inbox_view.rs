@@ -1086,6 +1086,7 @@ impl BenCodeApp {
     /// MonoCode `onSelect`: the item is read and opens on the right.
     fn select_inbox_item(&mut self, key: String, cx: &mut Context<Self>) {
         if self.inbox(cx).selected.as_deref() != Some(key.as_str()) {
+            self.bots.item_chats.cancel_open();
             self.inbox_state.as_mut(cx).reply_to = None;
             self.inbox_state.as_mut(cx).comment_error = None;
             // An action in flight keeps its item, to report on (`pr.on`).
@@ -1355,6 +1356,20 @@ impl BenCodeApp {
                 self.show_item_beside_thread(key, cx);
             }
             PrimaryAction::Send => self.start_inbox_item(key, StartWith::main(kind), cx),
+        }
+    }
+
+    pub(super) fn chat_with_bot_about_inbox_item(
+        &mut self,
+        item: &WorkItem,
+        bot: String,
+        cx: &mut Context<Self>,
+    ) {
+        let task = StartWith::main(item.kind).task;
+        if let Some(link) = crate::app::work_item_link::link_for(item)
+            && let Some(card) = self.inbox_start_card(item, task, cx)
+        {
+            self.chat_about_item(bot, link, card, cx);
         }
     }
 

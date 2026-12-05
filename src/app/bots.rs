@@ -20,7 +20,7 @@ use crate::harness::DoneStatus;
 use crate::ui::figure::Look;
 
 /// MonoCode `ensureMonoSession`: a Bot's chat starts with Auto permissions.
-const BOT_RUNTIME_MODE: &str = "auto";
+pub(super) const BOT_RUNTIME_MODE: &str = "auto";
 
 /// MonoCode `MonoSettingsSection`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -41,6 +41,7 @@ struct Carried {
 pub struct BotsState {
     /// The Bot whose conversation covers the workspace.
     pub view: Option<String>,
+    pub item_chats: super::bot_item_chats::State,
     /// Replies each Bot's conversation has that the user has not seen.
     pub unread: HashMap<String, usize>,
     /// How each conversation's last turn ended and when, while its bot's
@@ -104,6 +105,7 @@ impl BotsState {
         let changes = crate::app::bot_changes::ChangesState::new(window, cx);
         Self {
             view: None,
+            item_chats: Default::default(),
             overview_open: true,
             settings_open: false,
             settings_section: SettingsSection::General,
@@ -137,6 +139,9 @@ impl BenCodeApp {
 
     /// MonoCode `monoForSession`: the Bot whose conversation this is.
     pub fn bot_for_session(&self, session_id: &str) -> Option<&Bot> {
+        if let Some(owner) = self.bots.item_chats.owner(session_id) {
+            return self.bot(owner);
+        }
         self.settings
             .bots
             .iter()
@@ -150,8 +155,17 @@ impl BenCodeApp {
     /// MonoCode `useUnseenReplyCounts`: replies a Bot finished (or its
     /// habits posted) while the user was not looking at it.
     pub fn bot_unread(&self, bot: &Bot) -> Option<usize> {
-        let session = bot.session_id.as_deref()?;
-        self.bots.unread.get(session).copied().filter(|n| *n > 0)
+        let count = self
+            .bots
+            .unread
+            .iter()
+            .filter_map(|(session, count)| {
+                (bot.session_id.as_deref() == Some(session)
+                    || self.bots.item_chats.owner(session) == Some(&bot.id))
+                .then_some(*count)
+            })
+            .sum();
+        (count > 0).then_some(count)
     }
 
     /// MonoCode `noteReply`: one more unread reply, unless it is in view.
@@ -170,8 +184,20 @@ impl BenCodeApp {
 
     /// The conversation the open Bot shows, once it is loaded.
     pub fn bot_view_session(&self) -> Option<&str> {
-        let id = self.bot_in_view()?.session_id.as_deref()?;
+        let bot = self.bot_in_view()?;
+        let id = self
+            .bots
+            .item_chats
+            .view
+            .as_deref()
+            .or(bot.session_id.as_deref())?;
         self.sessions.iter().any(|s| s.id == id).then_some(id)
+    }
+
+    pub(crate) fn visible_chat_for(&self, bot: &Bot) -> Option<&str> {
+        (self.bots.view.as_deref() == Some(&bot.id))
+            .then(|| self.bot_view_session())
+            .flatten()
     }
 
     /// A Bot's colour: its custom one, else its palette pick.
@@ -192,9 +218,9 @@ impl BenCodeApp {
             BotStatus::NeedsYou => Mood::NeedsYou,
             BotStatus::Idle => {
                 let now = Instant::now();
-                let ended = bot
-                    .session_id
-                    .as_deref()
+                let ended = self
+                    .visible_chat_for(bot)
+                    .or(bot.session_id.as_deref())
                     .and_then(|id| self.bots.ended.get(id))
                     .map(|&(how, at)| (how, now.saturating_duration_since(at)));
                 let ahead = self.habits.next_run(&bot.id).is_some();
@@ -260,14 +286,18 @@ impl BenCodeApp {
 
     /// MonoCode `monoState`: working, waiting on the user, or idle.
     pub fn bot_state(&self, bot: &Bot) -> BotState {
-        let Some(session) = bot
-            .session_id
-            .as_deref()
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
-        else {
-            return BotState::IDLE;
+        let active = self.visible_chat_for(bot).or(bot.session_id.as_deref());
+        let own_runs = || {
+            self.runs.keys().map(String::as_str).filter(|id| {
+                self.bots.item_chats.owner(id) == Some(bot.id.as_str())
+                    || bot.session_id.as_deref() == Some(*id)
+            })
         };
-        if let Some(request) = self.pending_permission_for(&session.id) {
+        if let Some(request) = active
+            .into_iter()
+            .chain(own_runs())
+            .find_map(|id| self.pending_permission_for(id))
+        {
             let activity = if request.tool == crate::app::QUESTION_TOOL {
                 crate::bots::question_activity(&request.input)
             } else {
@@ -280,8 +310,8 @@ impl BenCodeApp {
                 activity,
             };
         }
-        if self
-            .thread(&session.id)
+        if active
+            .and_then(|id| self.thread(id))
             .is_some_and(|thread| thread.usage_limit.is_some())
         {
             return BotState {
@@ -289,12 +319,16 @@ impl BenCodeApp {
                 activity: Some("Usage limit reached".to_string()),
             };
         }
-        if !self.is_agent_running_in(&session.id) {
+        let Some(running) = active
+            .filter(|id| self.is_agent_running_in(id))
+            .or_else(|| own_runs().next())
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
+        else {
             return BotState::IDLE;
-        }
+        };
         BotState {
             status: BotStatus::Working,
-            activity: Some(crate::bots::working_activity(&session.blocks)),
+            activity: Some(crate::bots::working_activity(&running.blocks)),
         }
     }
 
@@ -332,6 +366,7 @@ impl BenCodeApp {
     /// MonoCode `onOpenMono`: the Bot's conversation takes the main area,
     /// read from the database or started if it has none yet.
     pub fn open_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.bots.item_chats.cancel_open();
         self.close_rail_menu(cx);
         self.ensure_bot_session(id, true, cx);
     }
@@ -353,15 +388,17 @@ impl BenCodeApp {
         };
         if self.sessions.iter().any(|s| s.id == session_id) {
             if show {
-                self.show_bot(id, cx);
+                self.show_bot(id, None, cx);
             }
             return;
         }
         let (bot_id, row) = (id.to_string(), session_id.clone());
+        let navigation = self.bots.item_chats.navigation;
         self.db_then(
             cx,
             move |db| db.get_session(&row),
             move |this, loaded, cx| {
+                let show = show && navigation == this.bots.item_chats.navigation;
                 // Deleted or reset while it loaded: no longer its chat, and
                 // nothing to bring back or start over.
                 let Some(bot) = this.bot(&bot_id) else {
@@ -382,7 +419,7 @@ impl BenCodeApp {
                             this.sessions.push(session);
                         }
                         if show {
-                            this.show_bot(&bot_id, cx);
+                            this.show_bot(&bot_id, None, cx);
                         }
                         cx.notify();
                     }
@@ -436,7 +473,7 @@ impl BenCodeApp {
             cx,
         );
         if show {
-            self.show_bot(id, cx);
+            self.show_bot(id, None, cx);
         }
     }
 
@@ -527,7 +564,12 @@ impl BenCodeApp {
         Ok(())
     }
 
-    fn show_bot(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn show_bot(
+        &mut self,
+        id: &str,
+        item_session: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.surface == Some(crate::app::Surface::Notes) {
             self.save_note_if_dirty(cx);
         }
@@ -555,9 +597,18 @@ impl BenCodeApp {
                 self.load_artifact(&document, cx);
             }
         }
+        let chat_changed = self.bots.item_chats.view != item_session;
         self.bots.view = Some(id.to_string());
+        self.bots.item_chats.view = item_session;
+        if chat_changed {
+            self.bots.overview.shown_session = None;
+            self.bots.overview.shown_focused = false;
+            self.bots.overview.document = None;
+            self.bots.overview.activity = None;
+            self.prune_transcripts();
+        }
         self.bots.last_bot = Some(id.to_string());
-        if let Some(session) = self.bot(id).and_then(|m| m.session_id.clone()) {
+        if let Some(session) = self.bot_view_session().map(str::to_string) {
             self.bots.unread.remove(&session);
         }
         self.bots.pending_reset = false;
@@ -566,6 +617,7 @@ impl BenCodeApp {
         self.load_bot_overview(id, cx);
         self.load_bot_changes(cx);
         self.load_bot_project_sessions(cx);
+        self.load_bot_item_chats(id, cx);
         self.save_open_bot(cx);
         self.sync_selection(cx);
     }
@@ -583,11 +635,13 @@ impl BenCodeApp {
     /// Leaves the Bot's view without choosing what shows next; the caller
     /// does, and syncs the selection.
     pub(crate) fn leave_bot_view(&mut self, cx: &mut Context<Self>) -> bool {
+        self.bots.item_chats.cancel_open();
         if self.bots.view.is_none() {
             return false;
         }
         self.close_bot_settings(cx);
         self.bots.view = None;
+        self.bots.item_chats.view = None;
         self.bots.overview.shown_session = None;
         self.bots.overview.shown_focused = false;
         self.bots.pending_reset = false;
@@ -875,6 +929,7 @@ impl BenCodeApp {
             self.bots.settings_open = false;
             self.bots.files.memory_edit = None;
             self.bots.view = None;
+            self.bots.item_chats.view = None;
             self.save_open_bot(cx);
         }
         self.bots.files.loaded.remove(id);
@@ -885,6 +940,7 @@ impl BenCodeApp {
             self.remove_bot_background(id, cx);
         }
         self.update_bots(|roster| roster.retain(|bot| bot.id != id), cx);
+        self.drop_bot_item_chats(id, cx);
         match bot.session_id {
             Some(session_id) => self.drop_bot_session(&session_id, cx),
             None => self.sync_selection(cx),
@@ -892,7 +948,7 @@ impl BenCodeApp {
     }
 
     /// Stops and deletes a conversation that was a Bot's.
-    fn drop_bot_session(&mut self, session_id: &str, cx: &mut Context<Self>) {
+    pub(super) fn drop_bot_session(&mut self, session_id: &str, cx: &mut Context<Self>) {
         if self.is_agent_running_in(session_id) {
             self.stop_agent(session_id, cx);
         }
@@ -1085,13 +1141,21 @@ impl BenCodeApp {
         };
         let brief = self.plan_bot_rotation(&bot, session_id, cx);
         let bot = self.bot(&bot.id).cloned().unwrap_or(bot);
-        let provider = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .and_then(|s| s.provider_session_id.clone());
-        let provider = provider.as_deref();
         let files = self.bot_turn_files(&bot.id);
+        let session = self.sessions.iter().find(|s| s.id == session_id);
+        let provider = session.and_then(|s| s.provider_session_id.as_deref());
+        let item_chat = session.and_then(|s| s.bot_item_chat.as_ref());
+        let work_item = session
+            .filter(|s| s.bot_item_chat.is_some())
+            .and_then(|s| s.linked_work_item.as_ref())
+            .map(|item| {
+                format!(
+                    "<work_item>\nThis conversation concerns this {}: {}\n</work_item>",
+                    item.noun(),
+                    item.url
+                )
+            })
+            .unwrap_or_default();
         let in_system = self.bot_system_prompt(session_id).is_some();
         let (soul, memory) =
             self.bot_context_parts(&bot, &files, self.has_app_access(session_id), in_system);
@@ -1101,7 +1165,7 @@ impl BenCodeApp {
         };
         let provider = provider.filter(|id| !id.is_empty());
         let plan = crate::bots::plan_context(
-            bot.handed.as_ref(),
+            item_chat.map_or(bot.handed.as_ref(), |chat| chat.handed.as_ref()),
             provider,
             &carried.soul_hash,
             &carried.memory_hash,
@@ -1118,7 +1182,7 @@ impl BenCodeApp {
                 crate::bots::habit_posts_context(&s.blocks[..before])
             })
             .unwrap_or_default();
-        if !plan.any() && away.is_empty() && brief.is_none() {
+        if !plan.any() && away.is_empty() && brief.is_none() && work_item.is_empty() {
             return prompt;
         }
         if plan.any() {
@@ -1127,6 +1191,7 @@ impl BenCodeApp {
         let context = [
             brief.unwrap_or_default(),
             away,
+            work_item,
             crate::bots::turn_context(plan, &soul, &memory),
         ]
         .into_iter()
@@ -1146,6 +1211,8 @@ impl BenCodeApp {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let item_chat = session.bot_item_chat.as_ref();
+        let handed = item_chat.map_or(bot.handed.as_ref(), |chat| chat.handed.as_ref());
         let rotate = crate::bots::rotation::should_rotate(
             session.provider_session_id.as_deref(),
             session.context_used,
@@ -1157,7 +1224,7 @@ impl BenCodeApp {
             .provider_session_id
             .as_deref()
             .is_none_or(str::is_empty);
-        let replaced = rotate || (fresh && bot.handed.is_some());
+        let replaced = rotate || (fresh && handed.is_some());
         // Without the turn just started.
         let before = session.blocks.len().saturating_sub(1);
         if !replaced || !session.blocks[..before].iter().any(|b| b.role == "user") {
@@ -1166,7 +1233,7 @@ impl BenCodeApp {
         let reason = if rotate { "context" } else { "restart" };
         let (rotation, brief) = crate::bots::rotation::plan_rotation(
             &session.blocks[..before],
-            bot.rotation.as_ref(),
+            item_chat.map_or(bot.rotation.as_ref(), |chat| chat.rotation.as_ref()),
             reason,
             crate::app::now_ms(),
             session_id,
@@ -1175,6 +1242,12 @@ impl BenCodeApp {
             session.provider_session_id = None;
             session.context_used = None;
             session.context_window = None;
+            if let Some(chat) = &mut session.bot_item_chat {
+                chat.rotation = Some(rotation);
+                chat.handed = None;
+                self.persist_session(session_id);
+                return Some(brief);
+            }
         }
         let id = bot.id.clone();
         self.update_bots(
@@ -1249,6 +1322,16 @@ impl BenCodeApp {
     /// After a compaction the provider session holds a summary, which may
     /// have dropped who the Bot is: the next turn carries it again.
     pub(crate) fn forget_bot_context(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .and_then(|s| s.bot_item_chat.as_mut())
+        {
+            chat.handed = None;
+            self.persist_session(session_id);
+            return;
+        }
         let Some(id) = self.bot_for_session(session_id).map(|bot| bot.id.clone()) else {
             return;
         };
@@ -1293,21 +1376,26 @@ impl BenCodeApp {
         let Some(bot) = self.bot_for_session(session_id) else {
             return;
         };
-        let Some(provider) = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .and_then(|s| s.provider_session_id.clone())
+        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        let Some(provider) = session
+            .provider_session_id
+            .clone()
             .filter(|id| !id.is_empty())
         else {
             return;
         };
         // A provider that renames its session each turn keeps what it held.
         let Some(carried) = carried.or_else(|| {
-            bot.handed.as_ref().map(|h| Carried {
-                soul_hash: h.context_hash.clone(),
-                memory_hash: h.memory_hash.clone(),
-            })
+            session
+                .bot_item_chat
+                .as_ref()
+                .map_or(bot.handed.as_ref(), |chat| chat.handed.as_ref())
+                .map(|h| Carried {
+                    soul_hash: h.context_hash.clone(),
+                    memory_hash: h.memory_hash.clone(),
+                })
         }) else {
             return;
         };
@@ -1319,6 +1407,16 @@ impl BenCodeApp {
                 memory_hash: carried.memory_hash,
             },
         );
+        if let Some(chat) = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == session_id)
+            .and_then(|s| s.bot_item_chat.as_mut())
+        {
+            chat.handed = Some(handed);
+            self.persist_session(session_id);
+            return;
+        }
         self.update_bots(
             |roster| {
                 if let Some(entry) = roster.iter_mut().find(|entry| entry.id == id) {

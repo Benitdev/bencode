@@ -91,6 +91,16 @@ impl BenCodeApp {
         }
     }
 
+    /// ⇧⌘↩ opens the chosen project's Bot, using the same preference as Ask Bot.
+    pub(crate) fn chat_about_selected_inbox_item(&mut self, cx: &mut Context<Self>) {
+        if self.bots_enabled()
+            && let Some(item) = self.selected_inbox_item(cx)
+            && let Some(bot) = self.bot_for_project(&self.inbox_start_project_shown(&item, cx))
+        {
+            self.chat_with_bot_about_inbox_item(&item, bot.id.clone(), cx);
+        }
+    }
+
     pub(crate) fn open_selected_inbox_item(&self, cx: &mut Context<Self>) {
         if let Some(item) = self.selected_inbox_item(cx)
             && !item.url.is_empty()

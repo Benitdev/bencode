@@ -88,7 +88,9 @@ pub fn most_urgent(threads: &[ItemThread]) -> Option<ThreadState> {
 fn index_links(sessions: &[SessionRow]) -> HashMap<String, Vec<String>> {
     let mut by_item: HashMap<String, Vec<String>> = HashMap::new();
     for session in sessions {
-        if let Some(item) = &session.linked_work_item {
+        if let Some(item) = &session.linked_work_item
+            && session.bot_item_chat.is_none()
+        {
             by_item
                 .entry(item.item_key())
                 .or_default()

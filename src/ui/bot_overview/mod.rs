@@ -421,8 +421,8 @@ impl BenCodeApp {
 
     /// MonoCode `monoSpawnedSessions` over the Bot's chat.
     pub(super) fn bot_launches(&self, bot: &Bot) -> Vec<crate::app::bot_sessions::SpawnedSession> {
-        bot.session_id
-            .as_deref()
+        self.visible_chat_for(bot)
+            .or(bot.session_id.as_deref())
             .and_then(|id| self.sessions.iter().find(|s| s.id == id))
             .map(|session| crate::app::bot_sessions::chat_launches(&session.blocks))
             .unwrap_or_default()
@@ -431,8 +431,8 @@ impl BenCodeApp {
     /// MonoCode `documents`: the artifacts the Bot's chat holds cards for,
     /// oldest first.
     fn bot_documents(&self, bot: &Bot) -> Vec<crate::app_cli::artifacts::ArtifactCard> {
-        bot.session_id
-            .as_deref()
+        self.visible_chat_for(bot)
+            .or(bot.session_id.as_deref())
             .and_then(|id| self.sessions.iter().find(|s| s.id == id))
             .map(|session| crate::app_cli::artifacts::chat_cards(&session.blocks))
             .unwrap_or_default()
@@ -485,7 +485,7 @@ impl BenCodeApp {
             .overview
             .activity
             .as_ref()
-            .filter(|picked| bot.session_id.as_deref() == Some(picked.session_id.as_str()));
+            .filter(|picked| self.visible_chat_for(bot) == Some(picked.session_id.as_str()));
         picked
             .and_then(|picked| self.render_bot_activity(&picked.session_id, &picked.turn_id, cx))
             .unwrap_or_else(|| {

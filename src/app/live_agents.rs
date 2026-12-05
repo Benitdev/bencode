@@ -233,10 +233,15 @@ impl BenCodeApp {
         let Some(bot_id) = owner else {
             return Some(agent);
         };
-        // A run's own title names its habit; a chat goes by the Bot's name.
-        let name = self
-            .bot_for_session(&session.id)
-            .map(crate::bots::Bot::display_name);
+        // A habit's title names its habit. An item chat adds its ticket or PR
+        // so concurrent runs for one Bot can be told apart.
+        let name = self.bot_for_session(&session.id).map(|bot| {
+            let name = bot.display_name();
+            match (&session.bot_item_chat, &session.linked_work_item) {
+                (Some(_), Some(item)) => format!("{name} · {}", item.identifier()),
+                _ => name,
+            }
+        });
         Some(bot_agent(agent, &bot_id, name.as_deref()))
     }
 
@@ -251,8 +256,9 @@ impl BenCodeApp {
     /// thread, in whichever project it belongs to; a Bot's chat or habit's
     /// run opens the Bot, never a tab.
     pub fn select_live_agent(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(bot) = self.agent_bot(id) {
-            self.open_bot(&bot, cx);
+        if let Some(run) = self.habits.runs.get(id) {
+            let chat = run.bot_session.clone();
+            self.open_session(chat, cx);
             return;
         }
         self.open_session(id.to_string(), cx);

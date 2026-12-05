@@ -84,6 +84,7 @@ actions!(
         InboxNext,
         InboxPrevious,
         InboxSendToAgent,
+        InboxChatWithBot,
         InboxOpenInTracker,
         InboxOpenBeside,
         InboxFocusFilter,
@@ -178,6 +179,7 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("j", InboxNext, Some("InboxList")),
         KeyBinding::new("k", InboxPrevious, Some("InboxList")),
         KeyBinding::new("cmd-enter", InboxSendToAgent, Some("InboxList")),
+        KeyBinding::new("cmd-shift-enter", InboxChatWithBot, Some("InboxList")),
         KeyBinding::new("o", InboxOpenInTracker, Some("InboxList")),
         KeyBinding::new("b", InboxOpenBeside, Some("InboxList")),
         KeyBinding::new("/", InboxFocusFilter, Some("InboxList")),
@@ -735,6 +737,11 @@ impl BenCodeApp {
         .on_action(cx.listener(|this, _: &InboxPrevious, _, cx| this.step_inbox_selection(-1, cx)))
         .on_action(
             cx.listener(|this, _: &InboxSendToAgent, _, cx| this.send_selected_inbox_item(cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &InboxChatWithBot, _, cx| {
+                this.chat_about_selected_inbox_item(cx)
+            }),
         )
         .on_action(
             cx.listener(|this, _: &InboxOpenInTracker, _, cx| this.open_selected_inbox_item(cx)),

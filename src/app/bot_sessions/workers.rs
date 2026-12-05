@@ -71,12 +71,14 @@ pub struct WorkersState {
 /// its agent reads after the prompt.
 pub(super) fn launch_extra(
     bot: &str,
+    bot_item_chat: Option<&str>,
     bot_name: &str,
     silence_minutes: u64,
     prompt: &str,
 ) -> (Value, String) {
     let tag = WorkerTag {
         bot: bot.to_string(),
+        bot_item_chat: bot_item_chat.map(str::to_string),
         silence_minutes,
     };
     let rules = coordination::worker_rules(bot_name, &crate::app_cli::command(), silence_minutes);
@@ -102,10 +104,14 @@ impl BenCodeApp {
             .get(WORKER_KEY)?;
         let tag: WorkerTag = serde_json::from_value(tag.clone()).ok()?;
         let bot = self.bot(&tag.bot)?;
+        let bot_session = match tag.bot_item_chat {
+            Some(id) => id,
+            None => bot.session_id.clone()?,
+        };
         Some(WorkerLink {
             session: session_id.to_string(),
             bot: bot.id.clone(),
-            bot_session: bot.session_id.clone()?,
+            bot_session,
             project: session.cwd.clone(),
             silence_minutes: tag.silence_minutes,
         })

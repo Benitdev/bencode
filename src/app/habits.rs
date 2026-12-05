@@ -86,6 +86,7 @@ impl HabitsState {
 struct HabitLaunch<'a> {
     bot_id: &'a str,
     bot_session: &'a str,
+    report_to: &'a str,
     files: &'a crate::bots::files::BotFiles,
     habit: Habit,
     event: Option<TriggerEvent>,
@@ -341,17 +342,45 @@ impl BenCodeApp {
         cx.spawn(async move |this, cx| {
             let claimed = task.await;
             let landed = this.update(cx, |this, cx| match claimed {
-                Ok((files, Some(habit), now)) => this.launch_habit_run(
-                    HabitLaunch {
-                        bot_id: &bot,
-                        bot_session: &bot_session,
-                        files: &files,
-                        habit,
-                        event,
-                        now,
-                    },
-                    cx,
-                ),
+                Ok((files, Some(habit), now)) => {
+                    let item = event.as_ref().and_then(TriggerEvent::linked_item);
+                    let title = event.as_ref().map(|event| event.title.clone());
+                    let owner = bot.clone();
+                    let launch = move |this: &mut BenCodeApp,
+                                       report_to: Option<String>,
+                                       cx: &mut Context<Self>| {
+                        this.launch_habit_run(
+                            HabitLaunch {
+                                bot_id: &bot,
+                                bot_session: &bot_session,
+                                report_to: report_to.as_deref().unwrap_or(&bot_session),
+                                files: &files,
+                                habit,
+                                event,
+                                now,
+                            },
+                            cx,
+                        )
+                    };
+                    if let Some((item, title)) = item.zip(title) {
+                        this.ensure_bot_item_chat(
+                            &owner,
+                            item,
+                            title,
+                            move |this, result, cx| {
+                                let chat = result
+                                    .map_err(|err| {
+                                        log::error!("could not open a Habit's item chat: {err:#}");
+                                    })
+                                    .ok();
+                                launch(this, chat, cx);
+                            },
+                            cx,
+                        );
+                    } else {
+                        launch(this, None, cx);
+                    }
+                }
                 Ok((_, None, _)) => this.start_next_habit(cx),
                 Err(err) => {
                     log::warn!("could not claim a habit: {err}");
@@ -371,6 +400,7 @@ impl BenCodeApp {
         let HabitLaunch {
             bot_id,
             bot_session,
+            report_to,
             files,
             habit,
             event,
@@ -405,7 +435,7 @@ impl BenCodeApp {
             run_id.clone(),
             HabitRunState {
                 bot: bot_id.to_string(),
-                bot_session: bot_session.to_string(),
+                bot_session: report_to.to_string(),
                 habit: habit.clone(),
                 started_at: now,
                 working_ms: 0,
@@ -424,11 +454,21 @@ impl BenCodeApp {
             "{soul}\n\n{memory}\n\n{}",
             habits::habit_run_brief(&habit, now, event.as_ref())
         );
+        let history = self.sessions.iter().find(|row| row.id == report_to && row.bot_item_chat.is_some())
+            .and_then(|row| {
+                let (user, reply) = crate::ui::composer::thread_card::latest_exchange(&row.blocks);
+                let reports = crate::bots::habit_posts_context(&row.blocks);
+                (!user.is_empty() || !reply.is_empty() || !reports.is_empty()).then(|| {
+                    let recent = json!({ "user": user, "reply": reply, "reports": reports });
+                    format!("Previous messages from this work item's BenCode chat, for context:\n{recent}")
+                })
+            });
         self.send_turn(
             &run_id,
             TurnInput {
                 text: habit.name.clone(),
                 agent_prompt: Some(prompt),
+                untrusted_suffix: history,
                 unattended: true,
                 ..Default::default()
             },
@@ -517,6 +557,21 @@ impl BenCodeApp {
         // Sessions it started are listed only in the Bot's chat, so a run
         // that started one posts even with nothing else to say.
         let text = report.clone().or_else(|| match run.launches.len() {
+            0 if run.event.is_some() && !completed => Some(
+                run.failure
+                    .clone()
+                    .unwrap_or_else(|| "The Habit could not finish.".into()),
+            ),
+            0 if run.event.as_ref().is_some_and(|event| {
+                matches!(
+                    event.kind,
+                    crate::bots::triggers::TriggerKind::GitHubMention
+                        | crate::bots::triggers::TriggerKind::BacklogMention
+                )
+            }) =>
+            {
+                Some("No update to report.".into())
+            }
             0 => None,
             1 => Some("Started a session.".to_string()),
             n => Some(format!("Started {n} sessions.")),
@@ -590,6 +645,20 @@ impl BenCodeApp {
         let Some(session) = self.sessions.iter_mut().find(|s| s.id == run.bot_session) else {
             return;
         };
+        let text = run
+            .event
+            .as_ref()
+            .and_then(|event| event.linked_item().map(|item| (event, item)))
+            .map_or_else(
+                || text.to_string(),
+                |(event, item)| {
+                    format!(
+                        "[Open request on {}]({})\n\n{text}",
+                        event.kind.source().label(),
+                        event.source_url(&item)
+                    )
+                },
+            );
         let mut block = Block::new(crate::app::ids::unique_id("habit-post"), "assistant", text);
         block.extra.insert(
             "monoHabit".into(),

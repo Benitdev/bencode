@@ -399,6 +399,30 @@ impl BenCodeApp {
         input: TurnInput,
         cx: &mut Context<Self>,
     ) {
+        if session.starts_with("bencode-bot-chat-")
+            && !self.sessions.iter().any(|row| row.id == session)
+        {
+            let query = session.to_string();
+            let receipt = id.to_string();
+            self.db_then(
+                cx,
+                move |db| db.get_session(&query),
+                move |this, row, cx| {
+                    let loaded = row.and_then(|row| {
+                        this.register_bot_item_chat(
+                            row.ok_or_else(|| anyhow::anyhow!("Chat was deleted"))?,
+                        )
+                    });
+                    match loaded {
+                        Ok(id) => this.post_to_bot(&id, &receipt, input, cx),
+                        Err(err) => {
+                            log::debug!("could not deliver a notice to a Bot item chat: {err:#}")
+                        }
+                    }
+                },
+            );
+            return;
+        }
         let delivered = self
             .sessions
             .iter()

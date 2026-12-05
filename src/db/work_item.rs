@@ -427,7 +427,7 @@ impl AppDb {
     ) -> Result<()> {
         let json = item.map(serde_json::to_string).transpose()?;
         self.conn.execute(
-            "UPDATE sessions SET linked_work_item_json = ?1 WHERE id = ?2",
+            "UPDATE sessions SET linked_work_item_json = ?1 WHERE id = ?2 AND bot_item_chat_json IS NULL",
             params![json, session_id],
         )?;
         Ok(())

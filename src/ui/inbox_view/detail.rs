@@ -533,6 +533,8 @@ impl BenCodeApp {
             .items_center()
             .gap_2()
             .children(self.render_send_to_agent(item, "inbox-start", ControlSize::Md, cx))
+            .children(self.render_chat_with_bot(item, false, cx))
+            .children(self.render_bot_chat_status(cx))
             .when(item.kind == Kind::Pr, |el| {
                 el.children(self.render_pr_actions(item, &base, &head, cx))
             });
@@ -748,51 +750,114 @@ impl BenCodeApp {
         let fg = colors.fg;
         let (icon, tint, status) = status_mark(item, cx);
         div().absolute().top_0().left_0().child(
-            group(wide).child(
-                div()
-                    .w_full()
-                    .h(px(COMPACT_HEAD_HEIGHT))
-                    .bg(colors.bg)
-                    .border_b_1()
-                    .border_color(colors.border)
-                    .px_8()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id("inbox-compact-status")
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .tooltip(Tooltip::text(status))
-                            .child(Icon::new(icon).size(IconSize::Sm).color(tint)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(Text::Base.px())
-                            .text_color(fg.ink(Ink::Secondary))
-                            .child(SharedString::from(item.identifier.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(Text::Md.px())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(fg)
-                            .child(self.inbox_title_shown(item, cx)),
-                    )
-                    .children(self.render_send_to_agent(
-                        item,
-                        "inbox-compact-start",
-                        ControlSize::Sm,
-                        cx,
-                    ))
-                    .child(open_in_tracker("inbox-compact-open", item)),
-            ),
+            group(wide)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(COMPACT_HEAD_HEIGHT))
+                        .bg(colors.bg)
+                        .border_b_1()
+                        .border_color(colors.border)
+                        .px_8()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("inbox-compact-status")
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .tooltip(Tooltip::text(status))
+                                .child(Icon::new(icon).size(IconSize::Sm).color(tint)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(Text::Base.px())
+                                .text_color(fg.ink(Ink::Secondary))
+                                .child(SharedString::from(item.identifier.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(Text::Md.px())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(fg)
+                                .child(self.inbox_title_shown(item, cx)),
+                        )
+                        .children(self.render_send_to_agent(
+                            item,
+                            "inbox-compact-start",
+                            ControlSize::Sm,
+                            cx,
+                        ))
+                        .children(self.render_chat_with_bot(item, true, cx))
+                        .child(open_in_tracker("inbox-compact-open", item)),
+                )
+                .children(self.render_bot_chat_status(cx)),
+        )
+    }
+
+    fn render_chat_with_bot(
+        &self,
+        item: &WorkItem,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.bots_enabled()
+            || self.settings.bots.is_empty()
+            || crate::app::work_item_link::link_for(item).is_none()
+        {
+            return None;
+        }
+        let menu = self.settings.bots.iter().fold(Menu::new(), |menu, bot| {
+            let (item, id) = (item.clone(), bot.id.clone());
+            menu.item(
+                MenuItem::new(bot.display_name())
+                    .icon(IconName::Bot)
+                    .on_click(app_callback(cx, move |this, cx| {
+                        this.chat_with_bot_about_inbox_item(&item, id.clone(), cx);
+                    })),
+            )
+        });
+        let button = if compact {
+            DropdownMenu::new("inbox-compact-chat-with-bot", "Bot", menu)
+                .icon(IconName::Bot)
+                .variant(ButtonVariant::Ghost)
+                .size(ControlSize::Sm)
+                .into_any_element()
+        } else {
+            DropdownMenu::new("inbox-chat-with-bot", "Chat with Bot", menu)
+                .icon(IconName::Bot)
+                .variant(ButtonVariant::Outline)
+                .size(ControlSize::Md)
+                .into_any_element()
+        };
+        Some(button)
+    }
+
+    fn render_bot_chat_status(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let chats = &self.bots.item_chats;
+        let text = if chats.opening {
+            "Opening Bot chat…"
+        } else {
+            chats.error.as_deref()?
+        };
+        let colors = &cx.theme().colors;
+        let ink = if chats.opening {
+            colors.fg.ink(Ink::Muted)
+        } else {
+            colors.danger
+        };
+        Some(
+            div()
+                .text_size(Text::Sm.px())
+                .text_color(ink)
+                .child(text.to_string())
+                .into_any_element(),
         )
     }
 

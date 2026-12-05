@@ -7,6 +7,7 @@
 //! session columns it never reads.
 
 mod artifacts;
+pub(crate) mod bot_item_chats;
 mod cli_sessions;
 mod in_flight;
 mod orchestration;
@@ -257,6 +258,9 @@ pub struct SessionRow {
     /// `set_linked_work_item`, so a session save never drops it.
     #[serde(skip)]
     pub linked_work_item: Option<LinkedWorkItem>,
+    /// Identity and provider context of a Bot chat dedicated to a work item.
+    #[serde(skip)]
+    pub bot_item_chat: Option<bot_item_chats::BotItemChat>,
     /// MonoCode's saved orchestration summary when this thread led one.
     #[serde(skip)]
     pub orchestration: Option<OrchestrationSummary>,
@@ -431,6 +435,7 @@ const LATE_SESSION_COLUMNS: &[(&str, &str)] = &[
     ("automation_id", "TEXT"),
     ("inbox_ask", "TEXT"),
     ("sidebar_hidden", "INTEGER NOT NULL DEFAULT 0"),
+    ("bot_item_chat_json", "TEXT"),
 ];
 
 /// The thread lists read newest first. It needs `inbox_ask`, which a database
@@ -453,7 +458,7 @@ const SESSION_SELECT: &str =
         runtime_mode, worktree_cwd, model_settings, worktree_removed, automation_id,
         linked_work_item_json,
         (SELECT summary FROM orchestration_sidebar WHERE lead_id = sessions.id),
-        provider_account_id, sidebar_hidden
+        provider_account_id, sidebar_hidden, bot_item_chat_json
      FROM sessions";
 
 pub struct AppDb {
@@ -535,6 +540,7 @@ impl AppDb {
         ensure_session_columns(&conn)?;
         artifacts::ensure_note_columns(&conn)?;
         conn.execute_batch(SESSION_INDEX_SQL)?;
+        conn.execute_batch(bot_item_chats::INDEX_SQL)?;
         conn.execute_batch(reminders::REMINDERS_SQL)?;
         conn.execute_batch(orchestration::ORCHESTRATION_SQL)?;
         conn.execute_batch(worktree_removals::WORKTREE_REMOVALS_SQL)?;
@@ -550,8 +556,10 @@ impl AppDb {
     }
 
     pub fn list_recent_sessions(&self, limit: usize) -> Result<Vec<SessionRow>> {
-        let sql =
-            format!("{SESSION_SELECT} WHERE inbox_ask IS NULL ORDER BY updated_at DESC LIMIT ?1");
+        let sql = format!(
+            "{SESSION_SELECT} WHERE inbox_ask IS NULL AND bot_item_chat_json IS NULL
+             ORDER BY updated_at DESC LIMIT ?1"
+        );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([limit as i64], unparsed_session)?;
         Ok(sessions_from_rows(rows)?)
@@ -571,7 +579,7 @@ impl AppDb {
         let sql = format!(
             "{SESSION_SELECT} WHERE id IN (SELECT id FROM sessions \
              WHERE (cwd = ?1 OR (cwd >= ?2 AND cwd < ?3)) \
-             AND inbox_ask IS NULL{workers} {order} LIMIT ?4) \
+             AND inbox_ask IS NULL AND bot_item_chat_json IS NULL{workers} {order} LIMIT ?4) \
              AND id NOT IN (SELECT value FROM json_each(?5)) {order}"
         );
         // Sargable binary prefix range: ASCII `'0'` is `'/' + 1`.
@@ -595,7 +603,7 @@ impl AppDb {
     pub fn list_session_ids_for_cwd(&self, cwd: &str) -> Result<Vec<(String, String)>> {
         let sql = "SELECT id, cwd FROM sessions \
              WHERE (cwd = ?1 OR (cwd >= ?2 AND cwd < ?3)) \
-             AND inbox_ask IS NULL \
+             AND inbox_ask IS NULL AND bot_item_chat_json IS NULL \
              AND NOT EXISTS (SELECT 1 FROM orchestration_workers w WHERE w.session_id = sessions.id)";
         let base = cwd.trim_end_matches('/');
         let (prefix, prefix_end) = if cwd.is_empty() {
@@ -670,15 +678,29 @@ impl AppDb {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let bot_item_chat = session
+            .bot_item_chat
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let initial_link = if bot_item_chat.is_some() {
+            session
+                .linked_work_item
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?
+        } else {
+            None
+        };
 
         self.conn.execute(
             "INSERT INTO sessions (
                 id, cwd, harness, model, title, blocks_json, created_at, updated_at,
                 branch, context_used, context_window, pinned, archived,
                 provider_session_id, runtime_mode, has_user_message, is_draft, worktree_cwd,
-                model_settings, provider_account_id
+                model_settings, provider_account_id, bot_item_chat_json, linked_work_item_json
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
-                       COALESCE(?15, ?16), ?17, ?18, ?19, COALESCE(?20, '{}'), ?21)
+                       COALESCE(?15, ?16), ?17, ?18, ?19, COALESCE(?20, '{}'), ?21, ?22, ?23)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 cwd = excluded.cwd,
@@ -697,7 +719,8 @@ impl AppDb {
                 is_draft = excluded.is_draft,
                 worktree_cwd = excluded.worktree_cwd,
                 model_settings = COALESCE(?20, sessions.model_settings),
-                provider_account_id = excluded.provider_account_id",
+                provider_account_id = excluded.provider_account_id,
+                bot_item_chat_json = COALESCE(excluded.bot_item_chat_json, sessions.bot_item_chat_json)",
             params![
                 session.id,
                 session.cwd,
@@ -720,6 +743,8 @@ impl AppDb {
                 session.worktree_cwd,
                 model_settings,
                 session.provider_account_id,
+                bot_item_chat,
+                initial_link,
             ],
         )?;
         Ok(())
@@ -1397,6 +1422,9 @@ fn unparsed_session(row: &Row<'_>) -> rusqlite::Result<(SessionRow, String)> {
             .as_deref()
             .and_then(OrchestrationSummary::from_json),
         sidebar_hidden: row.get::<_, Option<i64>>(22)?.unwrap_or(0) != 0,
+        bot_item_chat: row
+            .get::<_, Option<String>>(23)?
+            .and_then(|text| serde_json::from_str(&text).ok()),
         blocks_parse_failed: false,
     };
     Ok((session, blocks_json))

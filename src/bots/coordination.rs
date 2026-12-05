@@ -41,6 +41,8 @@ const REASON_MAX: usize = 4_000;
 #[serde(rename_all = "camelCase")]
 pub struct WorkerTag {
     pub bot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_item_chat: Option<String>,
     /// 0: never tell the Bot about silence.
     #[serde(default = "default_silence")]
     pub silence_minutes: u64,

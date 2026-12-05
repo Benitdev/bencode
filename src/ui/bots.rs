@@ -120,7 +120,7 @@ impl BenCodeApp {
                 ConfirmDialog::new(
                     "bot-delete-confirm",
                     format!("Delete {name}?"),
-                    "Its conversation is deleted with it. Its soul and memory stay on disk.",
+                    "Its chats are deleted with it. Its soul and memory stay on disk.",
                     close,
                 )
                 .confirm("Delete")
@@ -167,13 +167,13 @@ impl BenCodeApp {
         Some(
             ConfirmDialog::new(
                 "bot-reset-confirm",
-                format!("Reset {name}'s conversation?"),
-                "All messages in this bot's conversation will be deleted and any active reply \
+                format!("Reset {name}'s home chat?"),
+                "All messages in this bot's home chat will be deleted and any active reply \
                  will be stopped. This can't be undone. Its soul, memory and habits will be \
                  kept.",
                 close,
             )
-            .confirm("Reset conversation")
+            .confirm("Reset home chat")
             .destructive()
             .on_confirm(reset)
             .into_any_element(),

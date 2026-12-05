@@ -254,13 +254,7 @@ impl BenCodeApp {
     /// tab, running turn, or open Bot view (its chat or the thread its
     /// overview shows).
     pub(crate) fn prune_transcripts(&mut self) {
-        let open_bot_session = self
-            .bots
-            .view
-            .as_deref()
-            .and_then(|id| self.bot(id))
-            .and_then(|bot| bot.session_id.as_deref())
-            .map(str::to_string);
+        let open_bot_session = self.bot_view_session().map(str::to_string);
         let overview_session = self.bot_shown_session().map(str::to_string);
         let tabs = &self.tabs;
         let runs = &self.runs;
@@ -614,7 +608,11 @@ impl BenCodeApp {
         }
         // A Bot's conversation opens as the Bot, never as a tab.
         if let Some(bot) = self.bot_for_session(&id).map(|bot| bot.id.clone()) {
-            self.open_bot(&bot, cx);
+            if self.bots.item_chats.owner(&id).is_some() {
+                self.open_bot_item_chat(&id, cx);
+            } else {
+                self.open_bot(&bot, cx);
+            }
             return;
         }
         self.leave_bot_view(cx);

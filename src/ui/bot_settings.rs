@@ -380,8 +380,8 @@ impl BenCodeApp {
                     .into_any_element(),
             );
         }
-        let reset = SettingsRow::new("Reset conversation")
-            .description("Clear all messages and start fresh. Its soul, memory and habits stay.")
+        let reset = SettingsRow::new("Reset home chat")
+            .description("Start the home chat fresh. Its soul, memory and habits stay.")
             .control_width(CONTROL_WIDTH)
             .control(
                 outline_button("bot-settings-reset", "Reset", true, cx).on_click(cx.listener(
@@ -394,7 +394,7 @@ impl BenCodeApp {
             .into_any_element();
         let delete_id = bot.id.clone();
         let delete = SettingsRow::new("Delete bot")
-            .description("Its conversation goes with it. Its soul and memory stay on disk.")
+            .description("Its chats go with it. Its soul and memory stay on disk.")
             .control_width(CONTROL_WIDTH)
             .control(
                 outline_button("bot-settings-delete", "Delete", true, cx).on_click(cx.listener(

@@ -46,6 +46,7 @@ impl BenCodeApp {
         if self.surface == Some(surface) {
             return;
         }
+        self.bots.item_chats.cancel_open();
         if self.surface == Some(Surface::Notes) {
             self.save_note_if_dirty(cx);
         }
@@ -64,6 +65,7 @@ impl BenCodeApp {
 
     /// Closes the open view.
     pub fn close_surface(&mut self, cx: &mut Context<Self>) {
+        self.bots.item_chats.cancel_open();
         match self.surface {
             Some(Surface::Notes) => {
                 self.save_note_if_dirty(cx);
