@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use bencode_ui::primitives::{Icon, IconName};
-use bencode_ui::selection::{Document, TextSelection};
+use bencode_ui::selection::{Document, Joint, SegKey, TextSelection};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::prelude::*;
 use gpui::{
@@ -125,6 +125,11 @@ pub fn note_title(text: &str) -> String {
     "Untitled".to_string()
 }
 
+struct CopyFallbacks {
+    blocks: Vec<(usize, String)>,
+    segments: Vec<(SegKey, Joint, String)>,
+}
+
 impl BenCodeApp {
     /// Where block `block` of `session_id` draws its text. `quotable`: a
     /// settled answer or a prompt, whose selections get the menu.
@@ -160,33 +165,49 @@ impl BenCodeApp {
         (self.sessions.iter().any(|s| s.id == doc.as_ref())).then(|| doc.to_string())
     }
 
-    /// The text of each block the list shows as text, for a copy that
-    /// reaches blocks the list has not drawn. Closed folds stay out, as
-    /// MonoCode does not render them.
-    fn shown_block_texts(&self, session_id: &str) -> Vec<(usize, String)> {
+    /// The text of each block the list shows as text, for a copy that reaches
+    /// blocks the list has not drawn. Split `ProseBlock` replies supply
+    /// per-segment fallbacks so a partially-drawn long reply never drops its
+    /// undrawn parts on ⌘A / ⌘C or cross-block drags.
+    fn shown_copy_fallbacks(&self, session_id: &str) -> CopyFallbacks {
         let (Some(view), Some(session)) = (
             self.transcripts.get(session_id),
             self.sessions.iter().find(|s| s.id == session_id),
         ) else {
-            return Vec::new();
+            return CopyFallbacks {
+                blocks: Vec::new(),
+                segments: Vec::new(),
+            };
         };
-        view.rows
-            .iter()
-            .filter_map(|row| match row {
+        let mut blocks = Vec::new();
+        let mut segments = Vec::new();
+        for row in &view.rows {
+            match row {
                 Row::Item { turn, item } | Row::FoldItem { turn, item, .. } => {
-                    match view.turns.get(*turn)?.items.get(*item)? {
-                        Item::Block(ix) => Some(*ix),
-                        Item::Activity(_) | Item::Subagents(_) => None,
+                    if let Some(Item::Block(ix)) =
+                        view.turns.get(*turn).and_then(|t| t.items.get(*item))
+                        && let Some(block) = session.blocks.get(*ix)
+                    {
+                        let text = turns::text(block).trim();
+                        if !text.is_empty() {
+                            blocks.push((*ix, text.to_string()));
+                        }
                     }
                 }
-                Row::ProseBlock { block, part: 0, .. } => Some(*block),
-                _ => None,
-            })
-            .filter_map(|ix| {
-                let text = turns::text(session.blocks.get(ix)?).trim();
-                (!text.is_empty()).then(|| (ix, text.to_string()))
-            })
-            .collect()
+                Row::ProseBlock { block, part: 0, .. } => {
+                    if let Some(b) = session.blocks.get(*block) {
+                        let parsed = view.parsed_markdown(&b.id).unwrap_or_else(|| {
+                            std::sync::Arc::new(super::markdown::ParsedMarkdown::parse(
+                                turns::text(b),
+                            ))
+                        });
+                        segments.extend(parsed.segments(*block));
+                    }
+                }
+                _ => {}
+            }
+        }
+        CopyFallbacks { blocks, segments }
     }
 
     /// ⌘C: the selected text as shown.
@@ -194,8 +215,13 @@ impl BenCodeApp {
         let Some(session) = self.selection_thread(cx) else {
             return;
         };
-        let shown = self.shown_block_texts(&session);
-        selection_area::copy(&self.text_selection, &shown, cx);
+        let fallbacks = self.shown_copy_fallbacks(&session);
+        selection_area::copy_with_segments(
+            &self.text_selection,
+            &fallbacks.blocks,
+            &fallbacks.segments,
+            cx,
+        );
     }
 
     /// ⌘A: the whole thread the transcript focus is in.

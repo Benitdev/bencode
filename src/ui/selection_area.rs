@@ -7,7 +7,7 @@
 
 use std::rc::Rc;
 
-use bencode_ui::selection::TextSelection;
+use bencode_ui::selection::{Joint, SegKey, TextSelection};
 use gpui::prelude::*;
 use gpui::{
     App, ClipboardItem, Entity, FocusHandle, InteractiveElement, MouseButton, SharedString,
@@ -54,7 +54,21 @@ impl SelectionArea {
 /// ⌘C: the selected text as shown; `fallback` gives the text of blocks the
 /// list has not drawn.
 pub(crate) fn copy(selection: &Entity<TextSelection>, fallback: &[(usize, String)], cx: &mut App) {
-    match selection.read(cx).selected_text(fallback) {
+    copy_with_segments(selection, fallback, &[], cx);
+}
+
+/// Like [`copy`], also supplying per-segment fallbacks for split multi-row
+/// blocks that may be only partially drawn.
+pub(crate) fn copy_with_segments(
+    selection: &Entity<TextSelection>,
+    fallback: &[(usize, String)],
+    fallback_segments: &[(SegKey, Joint, String)],
+    cx: &mut App,
+) {
+    match selection
+        .read(cx)
+        .selected_text_with_segments(fallback, fallback_segments)
+    {
         Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         None => log::debug!("copy with nothing selected"),
     }

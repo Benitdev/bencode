@@ -198,6 +198,35 @@ pub fn row_shows(row: &Row, turns: &[turns::TurnLayout], block: usize) -> bool {
     }
 }
 
+/// Whether `row` shows the active find match (`block`, and `part` when the
+/// message is split into `Row::ProseBlock` rows).
+pub fn row_shows_match(
+    row: &Row,
+    turns: &[turns::TurnLayout],
+    block: usize,
+    part: Option<usize>,
+) -> bool {
+    match row {
+        Row::ProseBlock {
+            block: b, part: p, ..
+        } => *b == block && part.is_none_or(|target| target == *p),
+        _ => row_shows(row, turns, block),
+    }
+}
+
+/// The row index to scroll to for a find match in `block` (preferring `part`
+/// when a long message is split into `Row::ProseBlock` rows).
+pub fn find_target_row(
+    rows: &[Row],
+    turns: &[turns::TurnLayout],
+    block: usize,
+    part: Option<usize>,
+) -> Option<usize> {
+    rows.iter()
+        .position(|row| row_shows_match(row, turns, block, part))
+        .or_else(|| rows.iter().position(|row| row_shows(row, turns, block)))
+}
+
 impl BenCodeApp {
     pub fn find_query(&self, cx: &gpui::App) -> String {
         self.find_input.read(cx).text().to_string()
@@ -372,14 +401,19 @@ impl BenCodeApp {
             }
         }
         self.sync_transcript_list_for(&session_id);
+        let query = self.find_query(cx);
+        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+            return;
+        };
         let Some(view) = self.transcripts.get(&session_id) else {
             return;
         };
-        let Some(row) = view
-            .rows
-            .iter()
-            .position(|row| row_shows(row, &view.turns, block))
-        else {
+        let part = session
+            .blocks
+            .get(block)
+            .and_then(|b| view.parsed_markdown(&b.id))
+            .and_then(|parsed| parsed.first_matching_part(&query));
+        let Some(row) = find_target_row(&view.rows, &view.turns, block, part) else {
             return;
         };
         view.list.scroll_to(ListOffset {
@@ -588,5 +622,51 @@ mod tests {
         assert_eq!(ranges.len(), 2);
         assert_eq!(&text[ranges[1].clone()], "điều");
         assert_eq!(match_ranges("aaaa", "aa"), [0..2, 2..4]);
+    }
+
+    #[test]
+    fn find_target_row_lands_on_matching_prose_part() {
+        let text = "Intro paragraph with nothing special.\n\nSecond section holds the NEEDLE token.\n\nTail paragraph.";
+        let parsed = super::super::markdown::ParsedMarkdown::parse(text);
+        assert_eq!(parsed.blocks.len(), 3);
+        let part = parsed.first_matching_part("needle");
+        assert_eq!(part, Some(1));
+
+        let rows = vec![
+            Row::ProseBlock {
+                turn: 0,
+                item: 0,
+                block: 4,
+                part: 0,
+                last_part: false,
+                folded: false,
+                last_in_fold: false,
+            },
+            Row::ProseBlock {
+                turn: 0,
+                item: 0,
+                block: 4,
+                part: 1,
+                last_part: false,
+                folded: false,
+                last_in_fold: false,
+            },
+            Row::ProseBlock {
+                turn: 0,
+                item: 0,
+                block: 4,
+                part: 2,
+                last_part: true,
+                folded: false,
+                last_in_fold: false,
+            },
+        ];
+        assert_eq!(find_target_row(&rows, &[], 4, part), Some(1));
+        assert!(!row_shows_match(&rows[0], &[], 4, part));
+        assert!(row_shows_match(&rows[1], &[], 4, part));
+        assert!(!row_shows_match(&rows[2], &[], 4, part));
+        // Without a specific part (or out-of-range), falls back to the first part.
+        assert_eq!(find_target_row(&rows, &[], 4, None), Some(0));
+        assert_eq!(find_target_row(&rows, &[], 4, Some(99)), Some(0));
     }
 }

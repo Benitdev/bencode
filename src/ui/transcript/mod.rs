@@ -129,6 +129,9 @@ pub struct TranscriptView {
     /// The block of the current find match, worked out once per frame
     /// rather than per row (each lookup scans the whole thread).
     pub find_block: Option<usize>,
+    /// The specific markdown part inside `find_block` holding the match when
+    /// that reply was split into `Row::ProseBlock`s.
+    pub find_part: Option<usize>,
     /// How many blocks match the find query, counted with `find_block`.
     pub find_count: usize,
     /// Whether the last sync saw the agent running, so the tail is measured
@@ -187,6 +190,7 @@ impl Default for TranscriptView {
             markdown_cache: HashMap::new(),
             layout_key: None,
             find_block: None,
+            find_part: None,
             find_count: 0,
             live: false,
             prompt: None,
@@ -207,6 +211,12 @@ impl Default for TranscriptView {
 }
 
 impl TranscriptView {
+    pub(super) fn parsed_markdown(&self, block_id: &str) -> Option<Arc<markdown::ParsedMarkdown>> {
+        self.markdown_cache
+            .get(block_id)
+            .map(|entry| entry.parsed.clone())
+    }
+
     fn anchor_probe(&self) -> Option<AnchorProbe> {
         let turn = self.anchor_rows.clone()?;
         let rows = self.anchor_snapshot.clone()?;
@@ -824,7 +834,7 @@ impl BenCodeApp {
         // match is tinted instead (user messages paint their words).
         let find_hit = view.find_block.is_some_and(|block| {
             session.blocks.get(block).is_some_and(|b| b.role != "user")
-                && find::row_shows(row, &view.turns, block)
+                && find::row_shows_match(row, &view.turns, block, view.find_part)
         });
         let content = match row {
             Row::Day { turn } => match turn_of(*turn).stamp {

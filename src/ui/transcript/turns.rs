@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::db::Block;
 
 /// Tool kinds as MonoCode groups them for summaries and icons.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WorkKind {
     Edit,
     Research,
@@ -821,6 +821,8 @@ pub struct TurnLayout {
     pub items: Vec<Item>,
     /// Precomputed phases for each item in `items` (empty for non-activity items).
     pub phases: Vec<Vec<Phase>>,
+    /// The item index of the turn's active (not-yet-done) activity group, if any.
+    pub active_activity: Option<usize>,
     pub fold: Option<(usize, usize)>,
     /// Whether this turn is the one the agent is working on.
     pub live: bool,
@@ -935,21 +937,8 @@ impl TurnLayout {
     }
 
     /// Whether activity item `item` renders folded back to its headers.
-    pub fn activity_done(&self, blocks: &[Arc<Block>], item: usize) -> bool {
-        if !self.live {
-            return true;
-        }
-        let last = last_activity(&self.items);
-        let answering = last.is_some_and(|at| {
-            self.items[at + 1..]
-                .iter()
-                .any(|i| item_is_prose(blocks, i))
-        });
-        let still_running = self
-            .range
-            .clone()
-            .any(|ix| is_tool(&blocks[ix]) && tool_state(&blocks[ix]) == ToolState::Pending);
-        last.is_some_and(|at| item < at) || (answering && !still_running)
+    pub fn activity_done(&self, item: usize) -> bool {
+        self.active_activity != Some(item)
     }
 }
 
@@ -1013,14 +1002,18 @@ impl LayoutKey {
                 is_notice(block).hash(&mut hasher);
             }
             block.duration_ms.is_some().hash(&mut hasher);
-            // A failed run keeps its own row once the turn settles.
-            (is_subagent(block) && tool_state(block) == ToolState::Failed).hash(&mut hasher);
-            if last_turn_has_prose
-                && ix >= last_turn_start
-                && is_tool(block)
-                && tool_state(block) == ToolState::Pending
-            {
-                last_turn_pending = true;
+            if is_tool(block) {
+                let kind = tool_kind(block);
+                // ACP updates can refine a tool's `kind` in place (`Other` ->
+                // `Edit`), which changes its phase icon or promotes it to a subagent.
+                kind.hash(&mut hasher);
+                let state = tool_state(block);
+                // A failed run keeps its own row once the turn settles.
+                (block.role == "tool" && kind == WorkKind::Agent && state == ToolState::Failed)
+                    .hash(&mut hasher);
+                if last_turn_has_prose && ix >= last_turn_start && state == ToolState::Pending {
+                    last_turn_pending = true;
+                }
             }
             if ix == 0 || block.role == "user" {
                 // Turn starts: fold state and prompt identity.
@@ -1101,6 +1094,19 @@ pub fn layout_turns(blocks: &[Arc<Block>], running: bool, bot: bool) -> Vec<Turn
                 Item::Block(_) | Item::Subagents(_) => Vec::new(),
             })
             .collect();
+        let active_activity = if live {
+            last_activity(&items).filter(|&last| {
+                let answering = items[last + 1..]
+                    .iter()
+                    .any(|item| item_is_prose(blocks, item));
+                !answering
+                    || range.clone().any(|ix| {
+                        is_tool(&blocks[ix]) && tool_state(&blocks[ix]) == ToolState::Pending
+                    })
+            })
+        } else {
+            None
+        };
         let fold = foldable_work(blocks, &items);
         let user = range.clone().find(|i| blocks[*i].role == "user");
         let habit =
@@ -1133,6 +1139,7 @@ pub fn layout_turns(blocks: &[Arc<Block>], running: bool, bot: bool) -> Vec<Turn
             range,
             items,
             phases,
+            active_activity,
             fold,
             user,
             bot,
@@ -1163,11 +1170,7 @@ fn emit_item_rows(
                 rows.push(Row::Item { turn: t, item: i });
                 return;
             }
-            let done = if folded {
-                true
-            } else {
-                turn.activity_done(blocks, i)
-            };
+            let done = folded || turn.activity_done(i);
             let phases = &turn.phases[i];
             let last_phase_ix = phases.len().saturating_sub(1);
             for (phase_ix, phase) in phases.iter().enumerate() {
@@ -1542,7 +1545,7 @@ mod tests {
                 Row::Trailer,
             ]
         );
-        assert!(!turns[0].activity_done(&blocks, 1));
+        assert!(!turns[0].activity_done(1));
     }
 
     #[test]
@@ -1886,6 +1889,20 @@ mod tests {
         assert_ne!(LayoutKey::new(&base, false, false, &open, false), was);
         assert_ne!(LayoutKey::new(&base, true, false, &none, false), was);
         assert_ne!(LayoutKey::new(&base, false, true, &none, false), was);
+    }
+
+    #[test]
+    fn layout_key_sees_acp_tool_kind_updates() {
+        let before = vec![block("user", "edit"), tool("other", "apply", "in_progress")];
+        let after = vec![block("user", "edit"), tool("edit", "apply", "in_progress")];
+        assert_ne!(
+            LayoutKey::new(&before, true, false, &HashSet::new(), false),
+            LayoutKey::new(&after, true, false, &HashSet::new(), false),
+        );
+        let turns_before = layout_turns(&before, true, false);
+        let turns_after = layout_turns(&after, true, false);
+        assert_eq!(turns_before[0].phases[1][0].kind, WorkKind::Other);
+        assert_eq!(turns_after[0].phases[1][0].kind, WorkKind::Edit);
     }
 
     #[test]

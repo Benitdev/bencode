@@ -290,6 +290,17 @@ impl Model {
     /// document has not drawn (a virtual list's), used only for blocks
     /// wholly inside the selection.
     pub fn selected_text(&self, fallback: &[(usize, String)]) -> Option<String> {
+        self.selected_text_with_segments(fallback, &[])
+    }
+
+    /// Like [`Self::selected_text`], plus per-segment fallbacks for blocks
+    /// split across multiple virtual rows where only a subset of segments may
+    /// have been drawn.
+    pub fn selected_text_with_segments(
+        &self,
+        fallback: &[(usize, String)],
+        fallback_segments: &[(SegKey, Joint, String)],
+    ) -> Option<String> {
         let (start, end) = self.span()?;
         let doc = self.doc.as_ref()?;
         let empty = BTreeMap::new();
@@ -313,6 +324,14 @@ impl Model {
             let drawn = segments.range(keys.clone()).next().is_some();
             if whole && !drawn && (self.lines || !text.is_empty()) {
                 pieces.insert(*keys.start(), (Joint::Block, text.clone()));
+            }
+        }
+        for (key, joint, text) in fallback_segments {
+            let inside = (*key > start.key && *key < end.key)
+                || (*key == start.key && start.ix == 0 && (*key < end.key || end.ix == usize::MAX))
+                || (*key == end.key && end.ix == usize::MAX && *key > start.key);
+            if inside && !segments.contains_key(key) && (self.lines || !text.is_empty()) {
+                pieces.insert(*key, (*joint, text.clone()));
             }
         }
         let between = if self.lines {
@@ -530,6 +549,39 @@ mod tests {
         assert_eq!(
             sel.selected_text(&fallback).as_deref(),
             Some("first\n\nsecond\n\nthird")
+        );
+    }
+
+    #[test]
+    fn select_all_and_drag_fill_undrawn_segments_of_partially_drawn_block() {
+        // Block 1 has two paragraphs (seq 0 and seq 1); only seq 1 was drawn.
+        let (mut sel, s) = with(&[
+            (0, 0, "prompt", Joint::Block, true),
+            (1, 1, "second para", Joint::Block, true),
+            (2, 0, "follow-up", Joint::Block, true),
+        ]);
+        let segs = vec![
+            (key(1, 0), Joint::Block, "first para".to_string()),
+            (key(1, 1), Joint::Block, "fallback second".to_string()),
+        ];
+        sel.select_all(&s, false);
+        assert_eq!(
+            sel.selected_text_with_segments(&[], &segs).as_deref(),
+            Some("prompt\n\nfirst para\n\nsecond para\n\nfollow-up")
+        );
+        // Dragging from block 0 to block 2 also fills the undrawn first para.
+        sel.press(&s, false, caret(0, 0, 0), 1, false);
+        sel.drag_to(caret(2, 0, 6));
+        assert_eq!(
+            sel.selected_text_with_segments(&[], &segs).as_deref(),
+            Some("prompt\n\nfirst para\n\nsecond para\n\nfollow")
+        );
+        // Dragging only inside the drawn second para does not pull in seq 0.
+        sel.press(&s, false, caret(1, 1, 0), 1, false);
+        sel.drag_to(caret(1, 1, 6));
+        assert_eq!(
+            sel.selected_text_with_segments(&[], &segs).as_deref(),
+            Some("second")
         );
     }
 

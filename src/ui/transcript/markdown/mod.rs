@@ -37,7 +37,7 @@ pub use parse::{Block, Drawing, Fence, Inline, Span, inline_file, link_file, par
 use super::selection::{SegCtx, restyle};
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 use crate::ui::transcript::selection::OwnsPress;
-use bencode_ui::selection::Joint;
+use bencode_ui::selection::{Joint, SegKey};
 
 /// Opens a file a reply names: its path as written and the line, if any.
 pub type OnOpenFile = Rc<dyn Fn(&str, Option<u64>, &mut Window, &mut App)>;
@@ -108,6 +108,119 @@ fn block_segment_count(block: &Block) -> usize {
     }
 }
 
+fn collect_block_segments(
+    block: &Block,
+    joint: Joint,
+    block_ix: usize,
+    seq: &mut usize,
+    out: &mut Vec<(SegKey, Joint, String)>,
+) {
+    match block {
+        Block::Paragraph(inline) | Block::Heading(_, inline) => {
+            out.push((
+                SegKey {
+                    block: block_ix,
+                    seq: *seq,
+                },
+                joint,
+                inline.text.clone(),
+            ));
+            *seq += 1;
+        }
+        Block::Quote(inner) => {
+            for (ix, child) in inner.iter().enumerate() {
+                let child_joint = if ix == 0 { joint } else { Joint::Block };
+                collect_block_segments(child, child_joint, block_ix, seq, out);
+            }
+        }
+        Block::Code(fence) => {
+            if fence.drawing().is_none() {
+                out.push((
+                    SegKey {
+                        block: block_ix,
+                        seq: *seq,
+                    },
+                    joint,
+                    fence.code.trim_end_matches('\n').to_string(),
+                ));
+            }
+            *seq += 1;
+        }
+        Block::List { items, .. } => {
+            for (ix, item) in items.iter().enumerate() {
+                let item_joint = if ix == 0 { joint } else { Joint::Line };
+                for (bix, child) in item.blocks.iter().enumerate() {
+                    let child_joint = if bix == 0 { item_joint } else { Joint::Block };
+                    collect_block_segments(child, child_joint, block_ix, seq, out);
+                }
+            }
+        }
+        Block::Table { head, rows, .. } => {
+            for (row_ix, row) in std::iter::once(head.as_slice())
+                .chain(rows.iter().map(Vec::as_slice))
+                .enumerate()
+            {
+                for (col_ix, cell) in row.iter().enumerate() {
+                    let cell_joint = match (row_ix, col_ix) {
+                        (0, 0) => joint,
+                        (_, 0) => Joint::Line,
+                        _ => Joint::Cell,
+                    };
+                    out.push((
+                        SegKey {
+                            block: block_ix,
+                            seq: *seq,
+                        },
+                        cell_joint,
+                        cell.text.clone(),
+                    ));
+                    *seq += 1;
+                }
+            }
+        }
+        Block::Rule | Block::Image { .. } => {}
+    }
+}
+
+fn inline_contains_needle(inline: &Inline, needle: &str) -> bool {
+    if inline.text.to_lowercase().contains(needle) {
+        return true;
+    }
+    inline.spans.iter().any(|(_, span)| match span {
+        Span::Link(url) => url.to_lowercase().contains(needle),
+        _ => false,
+    })
+}
+
+fn block_contains_needle(block: &Block, needle: &str) -> bool {
+    match block {
+        Block::Paragraph(inline) | Block::Heading(_, inline) => {
+            inline_contains_needle(inline, needle)
+        }
+        Block::Quote(inner) => inner.iter().any(|b| block_contains_needle(b, needle)),
+        Block::Code(fence) => {
+            fence.code.to_lowercase().contains(needle)
+                || fence
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| p.to_lowercase().contains(needle))
+                || fence.language.to_lowercase().contains(needle)
+        }
+        Block::List { items, .. } => items
+            .iter()
+            .flat_map(|item| &item.blocks)
+            .any(|b| block_contains_needle(b, needle)),
+        Block::Table { head, rows, .. } => head
+            .iter()
+            .chain(rows.iter().flatten())
+            .any(|cell| inline_contains_needle(cell, needle)),
+        Block::Image { src, alt } => {
+            alt.to_lowercase().contains(needle) || src.to_lowercase().contains(needle)
+        }
+        Block::Rule => false,
+    }
+}
+
 impl ParsedMarkdown {
     pub fn parse(source: &str) -> Self {
         let blocks = parse(source);
@@ -121,6 +234,30 @@ impl ParsedMarkdown {
             blocks,
             seq_offsets,
         }
+    }
+
+    /// Plain-text selection segments for every top-level block, matching the
+    /// exact `SegKey`s and `Joint`s that `AgentMarkdown::parsed_part` registers
+    /// when drawn. Used as a copy fallback for undrawn parts of a split reply.
+    pub fn segments(&self, block_ix: usize) -> Vec<(SegKey, Joint, String)> {
+        let mut out = Vec::new();
+        for (part, block) in self.blocks.iter().enumerate() {
+            let mut seq = self.seq_offsets[part];
+            collect_block_segments(block, Joint::Block, block_ix, &mut seq, &mut out);
+        }
+        out
+    }
+
+    /// Index of the first top-level block whose text matches `query`
+    /// (case-insensitive), for scrolling Find directly to the matching part.
+    pub fn first_matching_part(&self, query: &str) -> Option<usize> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return None;
+        }
+        self.blocks
+            .iter()
+            .position(|block| block_contains_needle(block, &needle))
     }
 }
 
@@ -1562,6 +1699,19 @@ mod tests {
         // Heading(1), Paragraph(1), List(2), Table(4), Code(1), Rule(0), Paragraph(1)
         assert_eq!(parsed.blocks.len(), 7);
         assert_eq!(parsed.seq_offsets, vec![0, 1, 2, 4, 8, 9, 9]);
+        let segs = parsed.segments(3);
+        assert_eq!(segs.len(), 10);
+        assert_eq!(
+            segs[0],
+            (SegKey { block: 3, seq: 0 }, Joint::Block, "Title".into())
+        );
+        assert_eq!(
+            segs[9],
+            (SegKey { block: 3, seq: 9 }, Joint::Block, "Tail.".into())
+        );
+        assert_eq!(parsed.first_matching_part("tail"), Some(6));
+        assert_eq!(parsed.first_matching_part("fn main"), Some(4));
+        assert_eq!(parsed.first_matching_part("missing"), None);
     }
 }
 

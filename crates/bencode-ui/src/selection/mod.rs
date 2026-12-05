@@ -186,6 +186,18 @@ impl TextSelection {
         self.model.borrow().selected_text(fallback)
     }
 
+    /// Like [`Self::selected_text`], plus per-segment fallbacks for virtualized
+    /// multi-row blocks whose segments may only be partially drawn.
+    pub fn selected_text_with_segments(
+        &self,
+        fallback: &[(usize, String)],
+        fallback_segments: &[(SegKey, Joint, String)],
+    ) -> Option<String> {
+        self.model
+            .borrow()
+            .selected_text_with_segments(fallback, fallback_segments)
+    }
+
     /// What a finished selection inside the quotable text of one block of
     /// `doc` quotes, and its first line as painted, for a menu over it.
     pub fn quote(&self, doc: &str) -> Option<(String, Bounds<Pixels>)> {

@@ -417,7 +417,7 @@ impl BenCodeApp {
                 if turn.live && turns::is_initial_thinking(blocks, &turn.items, item) {
                     return initial_thinking(cx);
                 }
-                let done = turn.activity_done(blocks, item);
+                let done = turn.activity_done(item);
                 div()
                     .px_4()
                     .child(self.render_phase_list(Trail::of(session), group, done, cx))
@@ -537,11 +537,7 @@ impl BenCodeApp {
         let Some(phase) = phases.get(phase_ix) else {
             return div().into_any_element();
         };
-        let done = if folded {
-            true
-        } else {
-            turn.activity_done(&session.blocks, item)
-        };
+        let done = folded || turn.activity_done(item);
         let active = !done && phase_ix + 1 == phases.len();
         let header = self.render_phase_header(Trail::of(session), phase, active, open, cx);
         Self::wrap_activity_row(header, folded, top_gap, last_in_fold, cx)
@@ -572,11 +568,7 @@ impl BenCodeApp {
         let Some(&block_ix) = phase.steps.get(step_ix) else {
             return div().into_any_element();
         };
-        let done = if folded {
-            true
-        } else {
-            turn.activity_done(&session.blocks, item)
-        };
+        let done = folded || turn.activity_done(item);
         let active = !done && phase_ix + 1 == phases.len();
         let trail = Trail::of(session);
         let body = if lone {
