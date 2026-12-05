@@ -81,6 +81,7 @@ mod tab_history;
 mod tab_scope;
 pub mod task_list;
 pub mod thread_state;
+pub mod thread_sweep;
 pub mod transfer;
 pub mod updater;
 pub mod usage;
@@ -1706,6 +1707,7 @@ impl BenCodeApp {
         app.start_project_stats_poll(cx);
         app.start_session_age_tick(cx);
         app.start_reminder_poll(cx);
+        app.start_thread_sweep(cx);
         // Not while `db` is the in-memory fallback: it knows no thread.
         if app.db_writer.is_some() {
             app.db_write("sweep thread files", crate::thread_files::sweep);

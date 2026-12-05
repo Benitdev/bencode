@@ -8,7 +8,7 @@
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::data_display::{Badge, Tone};
-use bencode_ui::forms::Switch;
+use bencode_ui::forms::{Choice, Select, Switch};
 use bencode_ui::primitives::{Backdrop, Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
@@ -19,7 +19,7 @@ use gpui::{
 use crate::app::BenCodeApp;
 use crate::harness::HarnessInfo;
 use crate::ui::HarnessIcon;
-use crate::ui::app_callback::app_callback;
+use crate::ui::app_callback::{app_callback, on_value};
 use crate::ui::scale::px;
 use crate::ui::settings_appearance::ColorScope;
 use crate::ui::settings_parts::{SettingsGroup, SettingsPage, SettingsRow, icon_tile};
@@ -504,6 +504,30 @@ impl BenCodeApp {
                                 }
                             },
                         ),
+                    )
+            })
+            .row({
+                let choices = std::iter::once(Choice::new("off", "Never")).chain(
+                    crate::app::thread_sweep::AGE_CHOICES
+                        .map(|days| Choice::new(days.to_string(), format!("After {days} days"))),
+                );
+                let selected = self
+                    .settings
+                    .archive_threads_after_days
+                    .map_or_else(|| "off".to_string(), |days| days.to_string());
+                SettingsRow::new("Archive old threads")
+                    .description(
+                        "Archive threads with no new message for this long, so the list keeps \
+                         to what is current. Pinned threads, drafts, open tabs, Bots' chats, \
+                         threads with a reminder and anything still running stay. Archived \
+                         threads keep everything and come back with Unarchive.",
+                    )
+                    .control(
+                        Select::new("archive-old-threads", choices)
+                            .selected(selected)
+                            .on_change(on_value(cx, |this, value, cx| {
+                                this.set_archive_threads_after_days(value.parse().ok(), cx);
+                            })),
                     )
             });
 

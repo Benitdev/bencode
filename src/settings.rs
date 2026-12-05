@@ -62,6 +62,11 @@ pub struct AppSettings {
     /// Deleting a thread also deletes the CLI's own session, so it cannot
     /// be resumed outside BenCode. The delete dialog's last choice.
     pub delete_cli_sessions: bool,
+    /// Settings › General › "Archive old threads": a thread with no new
+    /// message for this many days is archived (`app/thread_sweep.rs`).
+    /// `None`, the default, archives nothing. BenCode's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_threads_after_days: Option<u32>,
     /// MonoCode `monocode.sounds` switched off. On by default.
     pub sounds_off: bool,
     /// MonoCode `monocode.soundsEnabledAt`: when sounds were last turned on.
@@ -310,6 +315,7 @@ mod tests {
             finished_work_unfolded: true,
             resume_interrupted_auto: true,
             delete_cli_sessions: true,
+            archive_threads_after_days: Some(30),
             sounds_off: true,
             sounds_enabled_at: Some(42),
             notifications: true,

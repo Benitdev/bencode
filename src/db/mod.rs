@@ -13,6 +13,7 @@ mod in_flight;
 mod orchestration;
 mod reminders;
 mod schedule;
+mod thread_sweep;
 mod work_item;
 mod worktree_removals;
 mod writer;

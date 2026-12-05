@@ -267,6 +267,7 @@ impl BenCodeApp {
                 .collect(),
             default_editor: self.settings.default_editor.clone(),
             delete_cli_sessions: self.settings.delete_cli_sessions,
+            archive_threads_after_days: self.settings.archive_threads_after_days,
             provider_accounts: self.settings.provider_accounts.clone(),
             provider_account_selections: self.settings.provider_account_selections.clone(),
             bots: self.settings.bots.clone(),
@@ -661,6 +662,19 @@ impl BenCodeApp {
             return;
         }
         self.write_settings(next, cx);
+        cx.notify();
+    }
+
+    /// Settings › General › "Archive old threads": `None` archives none.
+    pub fn set_archive_threads_after_days(&mut self, days: Option<u32>, cx: &mut Context<Self>) {
+        let mut next = self.current_settings(cx);
+        next.archive_threads_after_days = days;
+        if next == self.settings {
+            return;
+        }
+        self.write_settings(next, cx);
+        // Turned on or shortened: sweep now rather than in a few hours.
+        self.sweep_old_threads(cx);
         cx.notify();
     }
 
