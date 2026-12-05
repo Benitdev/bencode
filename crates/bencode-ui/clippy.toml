@@ -1,0 +1,3 @@
+# Override workspace root clippy.toml: bencode-ui is the component library
+# (not the app), so it uses gpui::px, on_key_down, and Spinner::new directly.
+disallowed-methods = []

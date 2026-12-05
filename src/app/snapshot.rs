@@ -20,7 +20,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use gpui::{AsyncWindowContext, Context, Focusable, WeakEntity, Window, px, size};
+use gpui::{AsyncWindowContext, Context, Focusable, WeakEntity, Window, size};
+
+use crate::ui::scale::real_px as px;
 
 use crate::app::frame_bench::staged_run;
 use crate::app::surfaces::Surface;

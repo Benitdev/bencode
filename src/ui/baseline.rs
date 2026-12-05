@@ -55,13 +55,13 @@ impl<'a> Line<'a> {
     /// Where this line's box starts, below a box top, so its glyphs sit on
     /// `baseline` (whole pixels below that top).
     pub fn top_for(&self, baseline: f32, cx: &App) -> Pixels {
-        gpui::px((baseline - round(self.baseline(cx))).max(0.0))
+        crate::ui::scale::real_px((baseline - round(self.baseline(cx))).max(0.0))
     }
 
     /// Where an icon `height` tall starts, below a box top, so its middle
     /// sits on this line's optical centre for a baseline at `baseline`.
     pub fn icon_top(&self, baseline: f32, height: Pixels) -> Pixels {
         let above = (ICON_RISE * f32::from(self.size) + f32::from(height) / 2.0).round();
-        gpui::px((baseline - above).max(0.0))
+        crate::ui::scale::real_px((baseline - above).max(0.0))
     }
 }

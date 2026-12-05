@@ -1,0 +1,3 @@
+# Override workspace root clippy.toml: bencode-core owns the Tokio harness
+# runtime, so tokio::spawn is allowed here.
+disallowed-methods = []

@@ -1,0 +1,11 @@
+# Root-crate (`bencode`) Clippy rules replacing prose invariants from AGENTS.md.
+# Workspace member crates (`bencode-core`, `bencode-ui`, `bencode-host`) do not
+# inherit this file, so they remain free to use Tokio, raw `gpui::px`, etc.
+
+disallowed-methods = [
+    { path = "gpui::px", reason = "Use crate::ui::scale::px for scaled UI lengths, or crate::ui::scale::real_px for unscaled device/window pixels." },
+    { path = "tokio::spawn", reason = "GPUI's executor has no Tokio reactor; use cx.background_executor().spawn(..) or crates/bencode-core's harness runtime." },
+    { path = "bencode_ui::motion::Spinner::new", reason = "Looping animations must go through crate::ui::spinner / crate::ui::marks::mark on the mark layer." },
+    { path = "gpui::Animation::repeat", reason = "Looping animations notify their view every frame; use crate::ui::marks::mark on the mark layer instead." },
+    { path = "gpui::InteractiveElement::on_key_down", reason = "Shortcuts live in src/app/commands.rs via actions and key contexts, not raw on_key_down handlers." },
+]

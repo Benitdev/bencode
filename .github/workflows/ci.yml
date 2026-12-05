@@ -44,6 +44,9 @@ jobs:
         run: cargo check --features snapshot --locked
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+      - name: bencode-ui reachability
+        working-directory: crates/bencode-ui
+        run: python3 ../../scripts/ui-closure.py --check
       - name: Test
         run: cargo test --locked
 

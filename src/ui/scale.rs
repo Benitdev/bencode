@@ -23,8 +23,16 @@ pub fn set_ui_scale(scale: f32) {
 }
 
 /// `gpui::px` at the interface scale.
+#[allow(clippy::disallowed_methods)]
 pub fn px(value: f32) -> Pixels {
     gpui::px(value * ui_scale())
+}
+
+/// Unscaled device/window pixels: only for measurements GPUI already scaled
+/// (traffic-light gaps, hairlines, window bounds, computed baselines).
+#[allow(clippy::disallowed_methods)]
+pub const fn real_px(value: f32) -> Pixels {
+    gpui::px(value)
 }
 
 /// A length GPUI measured (a pointer position, an element's bounds), as

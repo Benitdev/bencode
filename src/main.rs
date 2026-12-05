@@ -39,9 +39,7 @@ mod workspace;
 
 use bencode_core::{harness, keychain};
 
-use gpui::{
-    App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
-};
+use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, size};
 
 fn main() {
     startup_trace::init();
@@ -115,7 +113,11 @@ fn main() {
             );
             ui::appearance::AppearanceTokens::set(appearance.tokens(), cx);
 
-            let bounds = Bounds::centered(None, size(px(1200.0), px(780.0)), cx);
+            let bounds = Bounds::centered(
+                None,
+                size(ui::scale::real_px(1200.0), ui::scale::real_px(780.0)),
+                cx,
+            );
             // The frame bench and the window's pictures draw it by hand
             // (`app/frame_bench.rs`, `app/snapshot.rs`): never shown, it
             // takes no keyboard and no stray input changes what they draw.
@@ -127,9 +129,15 @@ fn main() {
                 titlebar: Some(TitlebarOptions {
                     title: Some("BenCode".into()),
                     appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.0), px(14.0))),
+                    traffic_light_position: Some(point(
+                        ui::scale::real_px(12.0),
+                        ui::scale::real_px(14.0),
+                    )),
                 }),
-                window_min_size: Some(size(px(880.0), px(560.0))),
+                window_min_size: Some(size(
+                    ui::scale::real_px(880.0),
+                    ui::scale::real_px(560.0),
+                )),
                 // The title bar's drag regions move the window themselves
                 // (`ui/window_drag.rs`), so dragging a tab no longer does.
                 app_owns_titlebar_drag: true,

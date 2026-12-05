@@ -135,7 +135,7 @@ fn composer_chip(chip: ComposerChip, cx: &Context<BenCodeApp>) -> gpui::Stateful
     let chevron = px(12.0);
     div()
         .id(id)
-        .h(gpui::px(height))
+        .h(crate::ui::scale::real_px(height))
         .max_w(px(max_width))
         .min_w_0()
         .px_2()
@@ -157,7 +157,7 @@ fn composer_chip(chip: ComposerChip, cx: &Context<BenCodeApp>) -> gpui::Stateful
         .child(
             div()
                 .min_w_0()
-                .mt(gpui::px(label_top))
+                .mt(crate::ui::scale::real_px(label_top))
                 .text_size(line.size)
                 .child(Ellipsis::new(label)),
         )

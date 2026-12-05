@@ -508,20 +508,33 @@ mod tests {
         std::fs::write(
             dir.join(FILE_NAME),
             r#"{"monos":[{"id":"mono-1","mascot":"crab","colorIndex":2,"projects":[]}],
-                "openMono":"mono-1","monosOff":true,"monoMenuBarOff":true}"#,
+                "openMono":"mono-1","monosOff":true,"monoMenuBarOff":true,
+                "railMonosPinned":true,"navigatorMonosExpanded":true,
+                "monoOverviewWidth":420.0,"monoFloatSize":[440.0,620.0]}"#,
         )
         .unwrap();
         let loaded = load_from(&dir);
         assert_eq!(loaded.bots[0].id, "mono-1");
         assert_eq!(loaded.open_bot.as_deref(), Some("mono-1"));
         assert!(loaded.bots_off && loaded.bot_menu_bar_off);
+        assert!(loaded.rail_bots_pinned && loaded.navigator_bots_expanded);
+        assert_eq!(loaded.bot_overview_width, Some(420.0));
+        assert_eq!(loaded.bot_float_size, Some([440.0, 620.0]));
         assert!(loaded.extra.is_empty(), "{:?}", loaded.extra);
         save_to(&dir, &loaded).unwrap();
         let text = std::fs::read_to_string(dir.join(FILE_NAME)).unwrap();
-        assert!(
-            text.contains("\"monos\"") && text.contains("\"openMono\""),
-            "{text}"
-        );
+        for key in [
+            "\"monos\"",
+            "\"openMono\"",
+            "\"monosOff\"",
+            "\"monoMenuBarOff\"",
+            "\"railMonosPinned\"",
+            "\"navigatorMonosExpanded\"",
+            "\"monoOverviewWidth\"",
+            "\"monoFloatSize\"",
+        ] {
+            assert!(text.contains(key), "missing persisted key {key} in {text}");
+        }
         assert!(!text.contains("\"bots\""), "{text}");
         std::fs::remove_dir_all(&dir).unwrap();
     }

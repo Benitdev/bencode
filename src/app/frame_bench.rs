@@ -18,7 +18,9 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use gpui::{AsyncWindowContext, Context, ListOffset, WeakEntity, Window, px, size};
+use gpui::{AsyncWindowContext, Context, ListOffset, WeakEntity, Window, size};
+
+use crate::ui::scale::real_px as px;
 
 use crate::app::file_pane::PaneTab;
 use crate::app::surfaces::Surface;

@@ -151,7 +151,7 @@ print('keep',len(keep),sum(src[f].count('\n') for f in keep),'drop',len(drop),su
 if '--apply' not in sys.argv:
     for f in drop:
         print('  drop:', f)
-    sys.exit()
+    sys.exit(1 if ('--check' in sys.argv and drop) else 0)
 def parent_of(f):
     d=os.path.dirname(f); name=os.path.basename(f)[:-3]
     if name=='mod': name=os.path.basename(d); d=os.path.dirname(d)

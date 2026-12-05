@@ -415,7 +415,7 @@ impl InboxState {
     pub(crate) fn stage_detail_scroll(&mut self, row: usize) {
         self.detail.list.scroll_to(gpui::ListOffset {
             item_ix: row,
-            offset_in_item: gpui::px(0.0),
+            offset_in_item: crate::ui::scale::real_px(0.0),
         });
     }
 

@@ -1461,14 +1461,15 @@ pub fn open(
     let bounds = match &display {
         Some(display) => {
             let area = display.visible_bounds();
-            let margin = gpui::px(SCREEN_MARGIN);
+            let margin = crate::ui::scale::real_px(SCREEN_MARGIN);
             extent.height = extent
                 .height
-                .min(area.size.height - gpui::px(SCREEN_ROOM))
+                .min(area.size.height - crate::ui::scale::real_px(SCREEN_ROOM))
                 .max(min.height.min(area.size.height));
             let x = (area.origin.x + area.size.width - extent.width - margin).max(area.origin.x);
-            let y =
-                area.origin.y + margin.min((area.size.height - extent.height).max(gpui::px(0.0)));
+            let y = area.origin.y
+                + margin
+                    .min((area.size.height - extent.height).max(crate::ui::scale::real_px(0.0)));
             Bounds::new(gpui::point(x, y), extent)
         }
         None => Bounds::centered(None, extent, cx),

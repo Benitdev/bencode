@@ -143,7 +143,7 @@ impl BenCodeApp {
             // it by (MonoCode `compactRail`: `w-4`).
             .when(!self.is_rail_open && cfg!(target_os = "macos"), |el| {
                 let gap = if compact { 16.0 } else { 72.0 };
-                el.child(div().flex_none().w(gpui::px(gap)))
+                el.child(div().flex_none().w(crate::ui::scale::real_px(gap)))
             })
             .when(!beside_rail, |el| {
                 el.child(

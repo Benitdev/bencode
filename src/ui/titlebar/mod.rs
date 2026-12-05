@@ -47,7 +47,7 @@ const STRIP_PADDING: f32 = STRIP_PAD_LEFT + STRIP_PAD_RIGHT;
 /// MonoCode `--motion-tab-close-duration`.
 const TAB_MOTION: Duration = Duration::from_millis(200);
 /// Room for the macOS window buttons when nothing else on the left holds it.
-const TRAFFIC_LIGHT_SPACE: gpui::Pixels = gpui::px(72.0);
+const TRAFFIC_LIGHT_SPACE: gpui::Pixels = crate::ui::scale::real_px(72.0);
 
 /// MonoCode's tab menu is 244px wide.
 const TAB_MENU_WIDTH: f32 = 244.0;
@@ -1169,7 +1169,9 @@ impl BenCodeApp {
             // macOS draws a 1pt inner highlight along the window's top edge;
             // offsetting by 1pt keeps the visible gap above and below the tab
             // pills equal.
-            .when(cfg!(target_os = "macos"), |el| el.pt(gpui::px(1.0)))
+            .when(cfg!(target_os = "macos"), |el| {
+                el.pt(crate::ui::scale::real_px(1.0))
+            })
             .w_full()
             .flex_none()
             .child(self.render_titlebar_leading(cx))
@@ -1195,7 +1197,7 @@ impl BenCodeApp {
             .gap_0p5()
             .when(rail_hidden, |el| el.px_1p5())
             .when(self.compact_title_bar(), |el| {
-                el.pl(gpui::px(70.0))
+                el.pl(crate::ui::scale::real_px(70.0))
                     .pr(px(4.0))
                     .children(self.history_buttons("titlebar", cx))
             })

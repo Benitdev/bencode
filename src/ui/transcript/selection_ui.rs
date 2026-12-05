@@ -437,22 +437,23 @@ mod tests {
 
     #[test]
     fn selection_menu_flips_below_when_near_top() {
+        use crate::ui::scale::real_px;
         let near_top = Bounds::new(
-            point(gpui::px(200.0), gpui::px(60.0)),
-            gpui::size(gpui::px(80.0), gpui::px(22.0)),
+            point(real_px(200.0), real_px(60.0)),
+            gpui::size(real_px(80.0), real_px(22.0)),
         );
         let (anchor, pos) =
-            selection_menu_placement(near_top, gpui::px(110.0), gpui::px(44.0), gpui::px(6.0));
+            selection_menu_placement(near_top, real_px(110.0), real_px(44.0), real_px(6.0));
         assert_eq!(anchor, Anchor::TopCenter);
-        assert_eq!(pos, point(gpui::px(240.0), gpui::px(88.0)));
+        assert_eq!(pos, point(real_px(240.0), real_px(88.0)));
 
         let mid = Bounds::new(
-            point(gpui::px(200.0), gpui::px(240.0)),
-            gpui::size(gpui::px(80.0), gpui::px(22.0)),
+            point(real_px(200.0), real_px(240.0)),
+            gpui::size(real_px(80.0), real_px(22.0)),
         );
         let (anchor, pos) =
-            selection_menu_placement(mid, gpui::px(110.0), gpui::px(44.0), gpui::px(6.0));
+            selection_menu_placement(mid, real_px(110.0), real_px(44.0), real_px(6.0));
         assert_eq!(anchor, Anchor::BottomCenter);
-        assert_eq!(pos, point(gpui::px(240.0), gpui::px(234.0)));
+        assert_eq!(pos, point(real_px(240.0), real_px(234.0)));
     }
 }

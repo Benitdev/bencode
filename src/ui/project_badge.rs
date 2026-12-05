@@ -333,8 +333,8 @@ fn paint_keycap_overlay(
     if w <= 2.0 || h <= 2.0 {
         return;
     }
-    // One device pixel: a real length, so it stays `gpui::px`.
-    let hairline = gpui::px((1.0 / window.scale_factor()).max(0.5));
+    // One device pixel: a real length, so it stays unscaled.
+    let hairline = crate::ui::scale::real_px((1.0 / window.scale_factor()).max(0.5));
     let inset = 1.0;
 
     // Crisp metallic top bevel inside the top edge.

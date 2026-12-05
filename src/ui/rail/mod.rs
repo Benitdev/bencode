@@ -221,7 +221,11 @@ impl BenCodeApp {
             .h(px(TITLEBAR_HEIGHT))
             .pr(px(6.0))
             .when(cfg!(target_os = "macos"), |el| {
-                el.child(div().flex_none().w(gpui::px(TRAFFIC_LIGHT_SPACE)))
+                el.child(
+                    div()
+                        .flex_none()
+                        .w(crate::ui::scale::real_px(TRAFFIC_LIGHT_SPACE)),
+                )
             })
             // `DevModeSlot`: the flexible gap before the arrows.
             .child(div().flex_1().min_w_0())

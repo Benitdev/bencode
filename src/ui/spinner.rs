@@ -272,6 +272,7 @@ pub fn loading_icon(size: IconSize, color: Hsla, cx: &App) -> AnyElement {
 
 /// `loading_icon` turning on its own, for a button inside a popover that
 /// opens over a region: the mark layer paints under such a popover.
+#[allow(clippy::disallowed_methods)]
 pub fn popover_loading_icon(size: IconSize, color: Hsla, _: &App) -> AnyElement {
     Spinner::new("popover-loading")
         .icon(IconName::LoaderCircle)

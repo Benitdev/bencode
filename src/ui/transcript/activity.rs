@@ -160,7 +160,7 @@ fn icon_slot(
         el.child(
             div()
                 .absolute()
-                .top(gpui::px(inset))
+                .top(crate::ui::scale::real_px(inset))
                 .left_0()
                 .flex()
                 .justify_center()

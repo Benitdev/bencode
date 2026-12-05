@@ -3,8 +3,6 @@ use gpui::{
     TextAlign, Window, canvas, div, point, transparent_black,
 };
 
-pub(crate) const LEADING: f32 = 1.4;
-
 fn shape(text: &str, window: &mut Window) -> ShapedLine {
     let style = window.text_style();
     let run = style.to_run(text.len());
