@@ -161,20 +161,10 @@ impl BenCodeApp {
         }
         self.sync_transcript_list_for(session_id);
         let (find_block, find_count) = self.find_hits(session_id, cx);
-        let find_query = find_block.and_then(|_| self.find_query_for(session_id, cx));
-        let find_block_id = find_block.and_then(|ix| {
-            self.sessions
-                .iter()
-                .find(|s| s.id == session_id)
-                .and_then(|s| s.blocks.get(ix))
-                .map(|b| b.id.clone())
-        });
+        let find_part = find_block.and_then(|block| self.find_current_part(session_id, block, cx));
         let view = self.transcript_view_for(session_id);
         view.find_block = find_block;
-        view.find_part = find_block_id
-            .as_deref()
-            .zip(find_query.as_deref())
-            .and_then(|(id, query)| view.parsed_markdown(id)?.first_matching_part(query));
+        view.find_part = find_part;
         view.find_count = find_count;
         let list_state = view.list.clone();
         let has_transcript_rows = !view.rows.is_empty();

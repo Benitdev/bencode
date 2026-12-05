@@ -92,6 +92,7 @@ const CHIP_PAD: &str = "\u{202F}";
 pub struct ParsedMarkdown {
     pub blocks: Vec<Block>,
     pub seq_offsets: Vec<usize>,
+    pub source_ranges: Vec<Range<usize>>,
 }
 
 fn block_segment_count(block: &Block) -> usize {
@@ -182,48 +183,27 @@ fn collect_block_segments(
     }
 }
 
-fn inline_contains_needle(inline: &Inline, needle: &str) -> bool {
-    if inline.text.to_lowercase().contains(needle) {
-        return true;
+fn first_match_byte(text: &str, needle: &str) -> Option<usize> {
+    if text.is_ascii() && needle.is_ascii() {
+        return text.to_ascii_lowercase().find(needle);
     }
-    inline.spans.iter().any(|(_, span)| match span {
-        Span::Link(url) => url.to_lowercase().contains(needle),
-        _ => false,
-    })
-}
-
-fn block_contains_needle(block: &Block, needle: &str) -> bool {
-    match block {
-        Block::Paragraph(inline) | Block::Heading(_, inline) => {
-            inline_contains_needle(inline, needle)
-        }
-        Block::Quote(inner) => inner.iter().any(|b| block_contains_needle(b, needle)),
-        Block::Code(fence) => {
-            fence.code.to_lowercase().contains(needle)
-                || fence
-                    .path
-                    .as_deref()
-                    .is_some_and(|p| p.to_lowercase().contains(needle))
-                || fence.language.to_lowercase().contains(needle)
-        }
-        Block::List { items, .. } => items
-            .iter()
-            .flat_map(|item| &item.blocks)
-            .any(|b| block_contains_needle(b, needle)),
-        Block::Table { head, rows, .. } => head
-            .iter()
-            .chain(rows.iter().flatten())
-            .any(|cell| inline_contains_needle(cell, needle)),
-        Block::Image { src, alt } => {
-            alt.to_lowercase().contains(needle) || src.to_lowercase().contains(needle)
-        }
-        Block::Rule => false,
+    let needle_chars: Vec<char> = needle.chars().collect();
+    if needle_chars.is_empty() {
+        return None;
     }
+    let lower: Vec<(usize, char)> = text
+        .char_indices()
+        .flat_map(|(at, c)| c.to_lowercase().map(move |l| (at, l)))
+        .collect();
+    lower
+        .windows(needle_chars.len())
+        .find(|w| w.iter().map(|(_, c)| *c).eq(needle_chars.iter().copied()))
+        .map(|w| w[0].0)
 }
 
 impl ParsedMarkdown {
     pub fn parse(source: &str) -> Self {
-        let blocks = parse(source);
+        let (blocks, source_ranges) = parse::parse_with_ranges(source);
         let mut seq_offsets = Vec::with_capacity(blocks.len());
         let mut seq = 0;
         for block in &blocks {
@@ -233,6 +213,7 @@ impl ParsedMarkdown {
         Self {
             blocks,
             seq_offsets,
+            source_ranges,
         }
     }
 
@@ -248,16 +229,26 @@ impl ParsedMarkdown {
         out
     }
 
-    /// Index of the first top-level block whose text matches `query`
-    /// (case-insensitive), for scrolling Find directly to the matching part.
-    pub fn first_matching_part(&self, query: &str) -> Option<usize> {
+    /// Index of the first top-level block whose raw Markdown source matches
+    /// `query` (case-insensitive, using the same raw-source matching as
+    /// `find::find_blocks`), for scrolling Find directly to the matching part.
+    pub fn first_matching_part(&self, source: &str, query: &str) -> Option<usize> {
         let needle = query.trim().to_lowercase();
         if needle.is_empty() {
             return None;
         }
-        self.blocks
+        if let Some(part) = self.source_ranges.iter().position(|range| {
+            source
+                .get(range.clone())
+                .is_some_and(|slice| slice.to_lowercase().contains(&needle))
+        }) {
+            return Some(part);
+        }
+        let offset = first_match_byte(source, &needle)?;
+        self.source_ranges
             .iter()
-            .position(|block| block_contains_needle(block, &needle))
+            .position(|range| range.end > offset)
+            .or_else(|| self.source_ranges.len().checked_sub(1))
     }
 }
 
@@ -1097,25 +1088,34 @@ impl Draw<'_> {
     ) -> AnyElement {
         let look = self.look;
         match drawing {
-            Drawing::Diagram => div()
-                .id(self.key("diagram-box"))
-                .overflow_x_scroll()
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(look.fg.fill(Fill::Strong))
-                .bg(cx.theme().colors.surface)
-                .p_3()
-                .child(Diagram::new(self.key("diagram"), fence.code.clone()))
-                .into_any_element(),
-            Drawing::Formula => match Latex::parse(self.key("formula"), &fence.code) {
-                Ok(formula) => div()
-                    .id(self.key("formula-box"))
+            Drawing::Diagram => {
+                // Keep `self.seq` aligned with `block_segment_count` and
+                // `ParsedMarkdown::segments` so siblings after a diagram inside
+                // a list or quote register the exact same `SegKey`.
+                let _ = self.next_seq();
+                div()
+                    .id(self.key("diagram-box"))
                     .overflow_x_scroll()
-                    .flex()
-                    .justify_center()
-                    .py_1()
-                    .child(formula.display())
-                    .into_any_element(),
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(look.fg.fill(Fill::Strong))
+                    .bg(cx.theme().colors.surface)
+                    .p_3()
+                    .child(Diagram::new(self.key("diagram"), fence.code.clone()))
+                    .into_any_element()
+            }
+            Drawing::Formula => match Latex::parse(self.key("formula"), &fence.code) {
+                Ok(formula) => {
+                    let _ = self.next_seq();
+                    div()
+                        .id(self.key("formula-box"))
+                        .overflow_x_scroll()
+                        .flex()
+                        .justify_center()
+                        .py_1()
+                        .child(formula.display())
+                        .into_any_element()
+                }
                 Err(_) => self.code(fence, joint, window, cx),
             },
         }
@@ -1709,9 +1709,47 @@ mod tests {
             segs[9],
             (SegKey { block: 3, seq: 9 }, Joint::Block, "Tail.".into())
         );
-        assert_eq!(parsed.first_matching_part("tail"), Some(6));
-        assert_eq!(parsed.first_matching_part("fn main"), Some(4));
-        assert_eq!(parsed.first_matching_part("missing"), None);
+        assert_eq!(parsed.first_matching_part(md, "tail"), Some(6));
+        assert_eq!(parsed.first_matching_part(md, "fn main"), Some(4));
+        assert_eq!(parsed.first_matching_part(md, "```rs"), Some(4));
+        assert_eq!(parsed.first_matching_part(md, "# title"), Some(0));
+        assert_eq!(parsed.first_matching_part(md, "missing"), None);
+    }
+
+    #[test]
+    fn first_matching_part_matches_raw_markdown_syntax_and_boundaries() {
+        let md =
+            "Intro paragraph.\n\nSecond paragraph with `needle` and **bold**.\n\nThird paragraph.";
+        let parsed = ParsedMarkdown::parse(md);
+        assert_eq!(parsed.blocks.len(), 3);
+        assert_eq!(parsed.first_matching_part(md, "`needle`"), Some(1));
+        assert_eq!(parsed.first_matching_part(md, "**bold**"), Some(1));
+        assert_eq!(
+            parsed.first_matching_part(md, "**bold**.\n\nThird"),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn mermaid_inside_list_reserves_same_seq_slot_for_following_paragraph() {
+        let md =
+            "- ```mermaid\n  graph TD\n    A --> B\n  ```\n\n  Paragraph after mermaid.\n\nTail.";
+        let parsed = ParsedMarkdown::parse(md);
+        assert_eq!(parsed.blocks.len(), 2);
+        // List has 2 child blocks (mermaid Code + Paragraph), reserving seq 0 and 1.
+        assert_eq!(parsed.seq_offsets, vec![0, 2]);
+        let segs = parsed.segments(1);
+        assert_eq!(
+            segs,
+            vec![
+                (
+                    SegKey { block: 1, seq: 1 },
+                    Joint::Block,
+                    "Paragraph after mermaid.".into(),
+                ),
+                (SegKey { block: 1, seq: 2 }, Joint::Block, "Tail.".into()),
+            ]
+        );
     }
 }
 

@@ -39,6 +39,10 @@ pub struct FindState {
     shown_row: Option<usize>,
     /// The matches of the last search, reused while nothing it read changed.
     cache: std::cell::RefCell<Option<FindCache>>,
+    /// The matching Markdown part of the active split prose block, reused
+    /// across scroll and pane redraws while query, block, and parse stay the
+    /// same.
+    part_cache: std::cell::RefCell<Option<FindPartCache>>,
 }
 
 /// The matches last found, and for what: the query and a stamp of the
@@ -48,6 +52,14 @@ struct FindCache {
     len: usize,
     stamp: u64,
     matches: Rc<Vec<usize>>,
+}
+
+struct FindPartCache {
+    query: String,
+    block: usize,
+    parsed: Arc<super::markdown::ParsedMarkdown>,
+    text_len: usize,
+    part: Option<usize>,
 }
 
 /// Changes when a block's searchable text plausibly changed: the length of
@@ -261,6 +273,46 @@ impl BenCodeApp {
         (current, matches.len())
     }
 
+    /// The matching Markdown part inside `block` when `block` is split into
+    /// `Row::ProseBlock` rows, cached across pane redraws while the query,
+    /// active block, and parsed markdown stay unchanged.
+    pub fn find_current_part(
+        &self,
+        session_id: &str,
+        block: usize,
+        cx: &gpui::App,
+    ) -> Option<usize> {
+        let state = self
+            .transcript_find
+            .as_ref()
+            .filter(|state| state.session_id == session_id)?;
+        let view = self.transcripts.get(session_id)?;
+        let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let b = session.blocks.get(block)?;
+        let parsed = view.parsed_markdown_ref(&b.id)?;
+        let text = turns::text(b);
+        let input = self.find_input.read(cx);
+        let query = input.text();
+        let mut cache = state.part_cache.borrow_mut();
+        if let Some(hit) = cache.as_ref().filter(|c| {
+            c.block == block
+                && c.text_len == text.len()
+                && c.query == query
+                && Arc::ptr_eq(&c.parsed, parsed)
+        }) {
+            return hit.part;
+        }
+        let part = parsed.first_matching_part(text, query);
+        *cache = Some(FindPartCache {
+            query: query.to_string(),
+            block,
+            parsed: Arc::clone(parsed),
+            text_len: text.len(),
+            part,
+        });
+        part
+    }
+
     fn find_matches(&self, cx: &gpui::App) -> Rc<Vec<usize>> {
         match &self.transcript_find {
             Some(state) => self.cached_matches(&state.session_id, cx),
@@ -320,6 +372,7 @@ impl BenCodeApp {
             active,
             shown_row: None,
             cache: Default::default(),
+            part_cache: Default::default(),
         });
         let len = self.find_query(cx).len();
         self.find_input
@@ -401,18 +454,10 @@ impl BenCodeApp {
             }
         }
         self.sync_transcript_list_for(&session_id);
-        let query = self.find_query(cx);
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
-            return;
-        };
+        let part = self.find_current_part(&session_id, block, cx);
         let Some(view) = self.transcripts.get(&session_id) else {
             return;
         };
-        let part = session
-            .blocks
-            .get(block)
-            .and_then(|b| view.parsed_markdown(&b.id))
-            .and_then(|parsed| parsed.first_matching_part(&query));
         let Some(row) = find_target_row(&view.rows, &view.turns, block, part) else {
             return;
         };
@@ -626,11 +671,12 @@ mod tests {
 
     #[test]
     fn find_target_row_lands_on_matching_prose_part() {
-        let text = "Intro paragraph with nothing special.\n\nSecond section holds the NEEDLE token.\n\nTail paragraph.";
+        let text = "Intro paragraph with nothing special.\n\nSecond section holds `NEEDLE` token.\n\nTail paragraph.";
         let parsed = super::super::markdown::ParsedMarkdown::parse(text);
         assert_eq!(parsed.blocks.len(), 3);
-        let part = parsed.first_matching_part("needle");
+        let part = parsed.first_matching_part(text, "needle");
         assert_eq!(part, Some(1));
+        assert_eq!(parsed.first_matching_part(text, "`needle`"), Some(1));
 
         let rows = vec![
             Row::ProseBlock {

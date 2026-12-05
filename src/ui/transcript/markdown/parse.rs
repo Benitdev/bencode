@@ -107,6 +107,8 @@ type TableParts = (Vec<Alignment>, Vec<Inline>, Vec<Vec<Inline>>);
 #[derive(Default)]
 struct Builder {
     out: Vec<Block>,
+    out_ranges: Vec<Range<usize>>,
+    top_range: Option<Range<usize>>,
     stack: Vec<(Frame, Vec<Block>)>,
     inline: Inline,
     open: Vec<(usize, Span)>,
@@ -122,10 +124,31 @@ struct Builder {
 }
 
 impl Builder {
+    fn note_range(&mut self, range: &Range<usize>) {
+        self.top_range = Some(match &self.top_range {
+            Some(prev) => prev.start.min(range.start)..prev.end.max(range.end),
+            None => range.clone(),
+        });
+    }
+
     fn push(&mut self, block: Block) {
         match self.stack.last_mut() {
             Some((_, blocks)) => blocks.push(block),
-            None => self.out.push(block),
+            None => {
+                let range = self.top_range.take().unwrap_or(0..0);
+                self.out.push(block);
+                self.out_ranges.push(range);
+            }
+        }
+    }
+
+    fn push_with_range(&mut self, block: Block, range: Range<usize>) {
+        match self.stack.last_mut() {
+            Some((_, blocks)) => blocks.push(block),
+            None => {
+                self.out.push(block);
+                self.out_ranges.push(range);
+            }
         }
     }
 
@@ -178,17 +201,23 @@ impl Builder {
         }
     }
 
-    fn event(&mut self, event: Event<'_>) {
+    fn event(&mut self, event: Event<'_>, range: Range<usize>) {
         match event {
-            Event::Start(Tag::Paragraph) => self.flush(),
+            Event::Start(Tag::Paragraph) => {
+                self.flush();
+                self.note_range(&range);
+            }
             Event::End(TagEnd::Paragraph) => {
                 let inline = self.take_inline();
                 if !inline.text.is_empty() {
                     self.push(Block::Paragraph(inline));
+                } else if self.stack.is_empty() {
+                    self.top_range = None;
                 }
             }
             Event::Start(Tag::Heading { level, .. }) => {
                 self.flush();
+                self.note_range(&range);
                 self.heading = Some(depth(level));
             }
             Event::End(TagEnd::Heading(_)) => {
@@ -198,6 +227,7 @@ impl Builder {
             }
             Event::Start(Tag::BlockQuote(_)) => {
                 self.flush();
+                self.note_range(&range);
                 self.stack.push((Frame::Quote, Vec::new()));
             }
             Event::End(TagEnd::BlockQuote(_)) => {
@@ -208,6 +238,7 @@ impl Builder {
             }
             Event::Start(Tag::List(start)) => {
                 self.flush();
+                self.note_range(&range);
                 self.stack
                     .push((Frame::List(start, Vec::new()), Vec::new()));
             }
@@ -232,6 +263,7 @@ impl Builder {
             }
             Event::Start(Tag::CodeBlock(kind)) => {
                 self.flush();
+                self.note_range(&range);
                 self.code = Some(match kind {
                     CodeBlockKind::Fenced(info) => fence(&info),
                     CodeBlockKind::Indented => Fence {
@@ -249,6 +281,7 @@ impl Builder {
             }
             Event::Start(Tag::Table(aligns)) => {
                 self.flush();
+                self.note_range(&range);
                 self.table = Some((aligns, Vec::new(), Vec::new()));
             }
             Event::End(TagEnd::Table) => {
@@ -274,9 +307,18 @@ impl Builder {
                 let cell = self.take_inline();
                 self.row.push(cell);
             }
-            Event::Start(Tag::Emphasis) => self.open(Span::Emphasis),
-            Event::Start(Tag::Strong) => self.open(Span::Strong),
-            Event::Start(Tag::Strikethrough) => self.open(Span::Strike),
+            Event::Start(Tag::Emphasis) => {
+                self.note_range(&range);
+                self.open(Span::Emphasis);
+            }
+            Event::Start(Tag::Strong) => {
+                self.note_range(&range);
+                self.open(Span::Strong);
+            }
+            Event::Start(Tag::Strikethrough) => {
+                self.note_range(&range);
+                self.open(Span::Strike);
+            }
             // MonoCode `MarkdownImage` draws a note's own images; any other
             // image stays a link.
             Event::Start(Tag::Image { dest_url, .. })
@@ -290,16 +332,24 @@ impl Builder {
                     // The text before it is a paragraph of its own, and so
                     // is the text after.
                     let before = self.take_inline();
+                    let top_start = self.top_range.as_ref().map_or(range.start, |r| r.start);
                     if !before.text.is_empty() {
-                        self.push(Block::Paragraph(before));
+                        self.push_with_range(
+                            Block::Paragraph(before),
+                            top_start.min(range.start)..range.start,
+                        );
                     }
-                    self.push(Block::Image { src, alt });
+                    self.push_with_range(Block::Image { src, alt }, range);
+                    if self.stack.is_empty() {
+                        self.top_range = None;
+                    }
                     self.after_image = true;
                 }
             }
             Event::Start(Tag::Link { dest_url, .. })
             | Event::Start(Tag::Image { dest_url, .. }) => {
-                self.open(Span::Link(dest_url.to_string()))
+                self.note_range(&range);
+                self.open(Span::Link(dest_url.to_string()));
             }
             Event::End(
                 TagEnd::Emphasis
@@ -309,6 +359,7 @@ impl Builder {
                 | TagEnd::Image,
             ) => self.close(),
             Event::Code(code) => {
+                self.note_range(&range);
                 let start = self.inline.text.len();
                 self.inline.text.push_str(&code);
                 let end = self.inline.text.len();
@@ -316,16 +367,33 @@ impl Builder {
                     self.inline.spans.push((start..end, Span::Code));
                 }
             }
-            Event::Text(text) => self.text(&text),
-            Event::Html(html) | Event::InlineHtml(html) => self.text(&html),
-            Event::SoftBreak => self.text(" "),
-            Event::HardBreak => self.text("\n"),
+            Event::Text(text) => {
+                self.note_range(&range);
+                self.text(&text);
+            }
+            Event::Html(html) | Event::InlineHtml(html) => {
+                self.note_range(&range);
+                self.text(&html);
+            }
+            Event::SoftBreak => {
+                self.note_range(&range);
+                self.text(" ");
+            }
+            Event::HardBreak => {
+                self.note_range(&range);
+                self.text("\n");
+            }
             Event::Rule => {
                 self.flush();
+                self.note_range(&range);
                 self.push(Block::Rule);
             }
-            Event::FootnoteReference(label) => self.text(&format!("[{label}]")),
+            Event::FootnoteReference(label) => {
+                self.note_range(&range);
+                self.text(&format!("[{label}]"));
+            }
             Event::InlineMath(math) | Event::DisplayMath(math) => {
+                self.note_range(&range);
                 let start = self.inline.text.len();
                 self.inline.text.push_str(&math);
                 let end = self.inline.text.len();
@@ -335,7 +403,7 @@ impl Builder {
         }
     }
 
-    fn finish(mut self) -> Vec<Block> {
+    fn finish(mut self) -> (Vec<Block>, Vec<Range<usize>>) {
         // A stream can stop mid-fence or mid-list; show what came.
         if let Some(fence) = self.code.take() {
             self.push(Block::Code(fence));
@@ -352,7 +420,8 @@ impl Builder {
             };
             self.push(block);
         }
-        self.out
+        debug_assert_eq!(self.out.len(), self.out_ranges.len());
+        (self.out, self.out_ranges)
     }
 }
 
@@ -555,6 +624,12 @@ fn language_for(path: &str) -> String {
 /// off: `$` is too common in replies (prices, `$HOME`) and the parser
 /// would take code spans into a formula.
 pub fn parse(markdown: &str) -> Vec<Block> {
+    parse_with_ranges(markdown).0
+}
+
+/// Like [`parse`], also returning each top-level block's byte range in
+/// `markdown` so raw-source Find matches map directly to their virtual row.
+pub fn parse_with_ranges(markdown: &str) -> (Vec<Block>, Vec<Range<usize>>) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -570,6 +645,7 @@ pub fn parse(markdown: &str) -> Vec<Block> {
             && let Some(math) = display_math(&markdown[range.clone()])
         {
             builder.flush();
+            builder.note_range(&range);
             builder.push(Block::Code(Fence {
                 language: "math".into(),
                 code: math.to_string(),
@@ -582,9 +658,9 @@ pub fn parse(markdown: &str) -> Vec<Block> {
         if matches!(event, Event::End(TagEnd::CodeBlock))
             && let Some(fence) = &mut builder.code
         {
-            fence.closed = closes_fence(&markdown[range]);
+            fence.closed = closes_fence(&markdown[range.clone()]);
         }
-        builder.event(event);
+        builder.event(event, range);
     }
     builder.finish()
 }

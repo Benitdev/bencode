@@ -212,9 +212,14 @@ impl Default for TranscriptView {
 
 impl TranscriptView {
     pub(super) fn parsed_markdown(&self, block_id: &str) -> Option<Arc<markdown::ParsedMarkdown>> {
-        self.markdown_cache
-            .get(block_id)
-            .map(|entry| entry.parsed.clone())
+        self.parsed_markdown_ref(block_id).cloned()
+    }
+
+    pub(super) fn parsed_markdown_ref(
+        &self,
+        block_id: &str,
+    ) -> Option<&Arc<markdown::ParsedMarkdown>> {
+        self.markdown_cache.get(block_id).map(|entry| &entry.parsed)
     }
 
     fn anchor_probe(&self) -> Option<AnchorProbe> {
