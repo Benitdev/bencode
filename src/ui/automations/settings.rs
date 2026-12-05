@@ -615,11 +615,7 @@ impl BenCodeApp {
         let (fg, muted) = (colors.fg, colors.fg_muted);
         let selected_room_id = draft.room_id.as_deref().filter(|id| !id.trim().is_empty());
         let is_room_mode = selected_room_id.is_some();
-        let default_room_id = self
-            .settings
-            .bot_rooms
-            .first()
-            .map(|r| r.id.clone());
+        let default_room_id = self.settings.bot_rooms.first().map(|r| r.id.clone());
 
         let target_toggle = SegmentedControl::new(
             "automation-target-mode",
@@ -628,18 +624,20 @@ impl BenCodeApp {
         .size(ControlSize::Sm)
         .segment("single", "Single agent", None)
         .segment("room", "Bot Room", None)
-        .on_change(cx.listener(move |this, mode: &gpui::SharedString, window, cx| {
-            if mode.as_ref() == "room" {
-                if let Some(id) = default_room_id.clone() {
-                    this.set_automation_room(Some(id), cx);
+        .on_change(
+            cx.listener(move |this, mode: &gpui::SharedString, window, cx| {
+                if mode.as_ref() == "room" {
+                    if let Some(id) = default_room_id.clone() {
+                        this.set_automation_room(Some(id), cx);
+                    } else {
+                        // No rooms yet — open the New Room dialog directly.
+                        this.open_new_room_editor(window, cx);
+                    }
                 } else {
-                    // No rooms yet — open the New Room dialog directly.
-                    this.open_new_room_editor(window, cx);
+                    this.set_automation_room(None, cx);
                 }
-            } else {
-                this.set_automation_room(None, cx);
-            }
-        }));
+            }),
+        );
 
         let controls_row = if let Some(room_id) = selected_room_id {
             let room_choices: Vec<Choice> = self
@@ -659,20 +657,21 @@ impl BenCodeApp {
                 })
             });
             let lock_on = room.is_some_and(|r| r.require_gate_before_external);
-            let avatars = div()
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .children(room.into_iter().flat_map(|r| {
-                    r.members.iter().filter_map(|m| {
-                        let bot = self.bot(&m.bot_id)?;
-                        Some(crate::ui::figure::figure_still(
-                            bot.figure(),
-                            14.0,
-                            self.bot_color(bot),
-                        ))
-                    })
-                }));
+            let avatars =
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.0))
+                    .children(room.into_iter().flat_map(|r| {
+                        r.members.iter().filter_map(|m| {
+                            let bot = self.bot(&m.bot_id)?;
+                            Some(crate::ui::figure::figure_still(
+                                bot.figure(),
+                                14.0,
+                                self.bot_color(bot),
+                            ))
+                        })
+                    }));
 
             div()
                 .flex()
@@ -773,7 +772,9 @@ impl BenCodeApp {
                                     .child(chain),
                             )
                         })
-                        .when(lock_on, |el| el.child(Badge::new("MCP Read-Only until gate"))),
+                        .when(lock_on, |el| {
+                            el.child(Badge::new("MCP Read-Only until gate"))
+                        }),
                 )
         } else {
             div()

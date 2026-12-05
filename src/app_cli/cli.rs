@@ -138,6 +138,12 @@ Actions:
                    "summary":"Merge queue and blockers",
                    "body":"<complete Markdown>"}
                   Save a document and attach its card below your chat reply.
+                  kind "html" saves a visual instead: a complete,
+                  self-contained HTML page the user opens beside the chat.
+                  Artifacts are separate from Notes. Reply briefly; do not
+                  repeat the body in chat. Returns metadata only. To revise,
+                  pass {"id":"...","kind":"...","body":"<updated content>"};
+                  an omitted title stays unchanged. Reuse --request-id on retries.
   room.mention   {"bot":"<Name or id>","message":"<concise hand-off>"}
                   Bot Room only. Hand off the next turn on the shared worktree
                   to another member of this room (within the turn budget).
@@ -149,13 +155,7 @@ Actions:
                   Bot Room only. Mark this room run complete and stop.
   room.status    {}
                   Bot Room only. Inspect room members, remaining turn budget,
-                  and external write lock state.
-                  kind "html" saves a visual instead: a complete,
-                  self-contained HTML page the user opens beside the chat.
-                  Artifacts are separate from Notes. Reply briefly; do not
-                  repeat the body in chat. Returns metadata only. To revise,
-                  pass {"id":"...","kind":"...","body":"<updated content>"};
-                  an omitted title stays unchanged. Reuse --request-id on retries.
+                  and MCP read-only lock state.
   soul.read      {}  The bot's own conversation only. Current SOUL.md text and hash.
   soul.update    {"text":"<complete Markdown>","expectedHash":"<hash from soul.read>"}
                   Update your standing instructions only when the user asks.

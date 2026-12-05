@@ -1013,21 +1013,27 @@ impl BenCodeApp {
         self.dismiss_due_reminder(session_id, cx);
         // Expand `/skill`, `@file`, and `@note/<slug>` only on the user's own
         // typed prompt (never on prior transcript recaps inside `<handoff>`,
-        // card payloads, or untrusted external `<event>` blocks).
+        // card payloads, room `<room_delta>` context, or untrusted external
+        // `<event>` blocks). Room turns already expanded user directives once
+        // before wrapping `<room>` / `<room_delta>`.
         let typed = input.agent_prompt.as_deref().unwrap_or(&input.text);
-        let expanded = self.apply_skills(typed);
-        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
-            return;
-        };
-        // MonoCode `applyFileMentionsToTurn`, against this thread's folder.
-        let expanded = if self.project_files.root == session.work_dir() {
-            let index = self.project_files.mentions.borrow().clone();
-            crate::ui::composer::mentions::spell_out_mentions(&expanded, &index)
+        let expanded = if input.room_override.is_some() {
+            typed.to_string()
         } else {
-            expanded
+            let expanded = self.apply_skills(typed);
+            let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+                return;
+            };
+            // MonoCode `applyFileMentionsToTurn`, against this thread's folder.
+            let expanded = if self.project_files.root == session.work_dir() {
+                let index = self.project_files.mentions.borrow().clone();
+                crate::ui::composer::mentions::spell_out_mentions(&expanded, &index)
+            } else {
+                expanded
+            };
+            // MonoCode `applyNotesToTurn`: `@note/slug` brings the note along.
+            super::notes::apply_notes_to_turn(&expanded, &self.notes.items)
         };
-        // MonoCode `applyNotesToTurn`: `@note/slug` brings the note along.
-        let expanded = super::notes::apply_notes_to_turn(&expanded, &self.notes.items);
         let agent_prompt = match (&input.agent_prompt, &input.card, transfer) {
             (Some(_), _, _) => expanded,
             (None, Some(card), _) => card.agent_prompt(&expanded),
@@ -1597,14 +1603,14 @@ impl BenCodeApp {
         }
         if is_room && run.purpose == RunPurpose::Turn {
             let accepted = run.outcome == Some(DoneStatus::Completed) || run.answered;
-            let room_continues =
-                self.on_room_turn_settled(session_id, run.outcome, accepted, cx);
+            let room_continues = self.on_room_turn_settled(session_id, run.outcome, accepted, cx);
             self.workspace_mut(cx, |cache| cache.turn_ended.insert(session_id.to_string()));
             self.refresh_workspace(cx);
             self.load_session_review(session_id, cx);
             self.refresh_git_actions(session_id, cx);
             if !room_continues {
                 self.announce_turn_finished(session_id, cx);
+                self.send_next_queued(session_id, cx);
             }
             cx.notify();
             return;

@@ -238,9 +238,7 @@ impl Server for Backlog {
                 .filter(|(toolset, schema)| {
                     self.enabled.contains(*toolset)
                         && (!self.read_only
-                            || schema["name"]
-                                .as_str()
-                                .is_some_and(is_read_only_tool))
+                            || schema["name"].as_str().is_some_and(is_read_only_tool))
                 })
                 .map(|(_, schema)| schema)
                 .collect(),

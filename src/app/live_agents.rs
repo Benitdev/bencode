@@ -202,11 +202,7 @@ impl BenCodeApp {
 
     fn agents_listed(&self, bots: bool) -> Vec<LiveAgent> {
         let unseen = &self.unseen_agent_outcomes;
-        let has_room_gate = self
-            .rooms
-            .runs
-            .values()
-            .any(|r| r.waiting_gate().is_some());
+        let has_room_gate = self.rooms.runs.values().any(|r| r.waiting_gate().is_some());
         if self.runs.is_empty() && unseen.is_empty() && !has_room_gate {
             return Vec::new();
         }

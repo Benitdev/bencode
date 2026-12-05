@@ -4,7 +4,8 @@
 //! interactive `@Bot` user follow-ups.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, mpsc};
 
 use bencode_ui::forms::TextInput;
 use gpui::{Context, Entity, Window};
@@ -39,6 +40,19 @@ pub struct RoomEditorState {
     pub error: Option<String>,
 }
 
+enum RoomPersistOp {
+    Save(PathBuf, Box<RoomRunState>),
+    Delete(PathBuf, String),
+}
+
+struct BotRuntime {
+    harness: String,
+    model: String,
+    model_settings: Option<Map<String, Value>>,
+    provider_account_id: Option<String>,
+    permission_mode: Option<PermissionMode>,
+}
+
 /// App-level state for Bot Rooms.
 #[derive(Default)]
 pub struct RoomsState {
@@ -51,6 +65,71 @@ pub struct RoomsState {
     /// `(bot_id, soul_hash, memory_hash)` carried by the currently running
     /// turn of `session_id`, recorded into `MemberSession.handed` on settle.
     pending_handed: HashMap<String, (String, String, String)>,
+    /// Single FIFO writer channel so successive room-state saves/deletes
+    /// always land on disk in exact call order.
+    persist_tx: Option<mpsc::Sender<RoomPersistOp>>,
+}
+
+impl RoomsState {
+    fn send_persist(&mut self, op: RoomPersistOp) {
+        if self.persist_tx.is_none() {
+            let (tx, rx) = mpsc::channel::<RoomPersistOp>();
+            if let Err(err) = std::thread::Builder::new()
+                .name("bencode-room-writer".into())
+                .spawn(move || {
+                    for op in rx {
+                        match op {
+                            RoomPersistOp::Save(data_dir, state) => {
+                                if let Err(err) = save_run_state(&data_dir, &state) {
+                                    log::error!(
+                                        "could not save room run state {}: {err:#}",
+                                        state.session_id
+                                    );
+                                }
+                            }
+                            RoomPersistOp::Delete(data_dir, id) => {
+                                if let Err(err) = delete_run_state(&data_dir, &id) {
+                                    log::warn!("could not delete room run state {id}: {err:#}");
+                                }
+                            }
+                        }
+                    }
+                })
+            {
+                log::error!("could not start room state writer thread: {err:#}");
+                return;
+            }
+            self.persist_tx = Some(tx);
+        }
+        if let Some(tx) = &self.persist_tx
+            && let Err(err) = tx.send(op)
+        {
+            log::error!("room state writer channel closed: {err}");
+        }
+    }
+}
+
+/// Restrictiveness rank for [`PermissionMode`]; higher is more permissive.
+fn permission_rank(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::Supervised => 0,
+        PermissionMode::AutoAcceptEdits => 1,
+        PermissionMode::Auto => 2,
+        PermissionMode::FullAccess => 3,
+    }
+}
+
+/// Caps `requested` so a Bot inside a Room can never escalate above the
+/// thread / automation's configured `ceiling`.
+pub(crate) fn cap_permission_mode(
+    requested: PermissionMode,
+    ceiling: PermissionMode,
+) -> PermissionMode {
+    if permission_rank(requested) <= permission_rank(ceiling) {
+        requested
+    } else {
+        ceiling
+    }
 }
 
 impl BenCodeApp {
@@ -67,8 +146,11 @@ impl BenCodeApp {
             let landed = this.update(cx, |app, cx| {
                 let mut changed = false;
                 for mut state in loaded {
-                    // Only keep runs whose thread still exists.
-                    if !app.sessions.iter().any(|s| s.id == state.session_id) {
+                    // Keep all persisted room runs even when their thread is
+                    // older than the initial launch window and loaded lazily
+                    // later; deleted threads clean up their file in
+                    // `remove_room_run_state`.
+                    if app.rooms.runs.contains_key(&state.session_id) {
                         continue;
                     }
                     // A turn left `Running` across a restart is no longer live;
@@ -96,36 +178,30 @@ impl BenCodeApp {
         .detach();
     }
 
-    pub(crate) fn persist_room_run(&self, session_id: &str, cx: &Context<Self>) {
-        let Some(state) = self.rooms.runs.get(session_id).cloned() else {
+    pub(crate) fn persist_room_run(&mut self, session_id: &str) {
+        let Some(state) = self
+            .rooms
+            .runs
+            .get(session_id)
+            .map(RoomRunState::clone_for_disk)
+        else {
             return;
         };
         let Some(data_dir) = crate::storage::data_dir() else {
             return;
         };
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(err) = save_run_state(&data_dir, &state) {
-                    log::error!("could not save room run state {}: {err:#}", state.session_id);
-                }
-            })
-            .detach();
+        self.rooms
+            .send_persist(RoomPersistOp::Save(data_dir, Box::new(state)));
     }
 
-    pub(crate) fn remove_room_run_state(&mut self, session_id: &str, cx: &Context<Self>) {
+    pub(crate) fn remove_room_run_state(&mut self, session_id: &str) {
         self.rooms.runs.remove(session_id);
         self.rooms.pending_handed.remove(session_id);
         let Some(data_dir) = crate::storage::data_dir() else {
             return;
         };
-        let id = session_id.to_string();
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(err) = delete_run_state(&data_dir, &id) {
-                    log::warn!("could not delete room run state {id}: {err:#}");
-                }
-            })
-            .detach();
+        self.rooms
+            .send_persist(RoomPersistOp::Delete(data_dir, session_id.to_string()));
     }
 
     pub fn room_by_id(&self, id: &str) -> Option<&BotRoom> {
@@ -292,7 +368,8 @@ impl BenCodeApp {
     pub fn step_room_editor_budget(&mut self, delta: i32, cx: &mut Context<Self>) {
         if let Some(editor) = self.rooms.editor.as_mut() {
             let next = (editor.turn_budget as i32 + delta)
-                .clamp(MIN_TURN_BUDGET as i32, MAX_TURN_BUDGET as i32) as u32;
+                .clamp(MIN_TURN_BUDGET as i32, MAX_TURN_BUDGET as i32)
+                as u32;
             editor.turn_budget = next;
             cx.notify();
         }
@@ -333,10 +410,7 @@ impl BenCodeApp {
             .map(|r| (r.session_id.clone(), r.extra.clone()))
             .unwrap_or_default();
         let room = BotRoom {
-            id: editor
-                .id
-                .clone()
-                .unwrap_or_else(|| unique_id("room")),
+            id: editor.id.clone().unwrap_or_else(|| unique_id("room")),
             name,
             description,
             members,
@@ -447,15 +521,18 @@ impl BenCodeApp {
         }
         self.persist_session(session_id);
 
+        let expanded_prompt = self.expand_room_user_directives(session_id, &prompt_text);
         let entry = state.entry_bot_id.clone();
         state.queue.push_back(QueuedRoomTurn {
             bot_id: entry,
             from_bot_id: None,
-            message: prompt_text,
+            message: expanded_prompt,
             untrusted_suffix,
+            attachments: Vec::new(),
+            plan: false,
         });
         self.rooms.runs.insert(session_id.to_string(), state);
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
 
         let (run, thread) = (run_id.to_string(), session_id.to_string());
         self.db_write("start automation run", move |db| {
@@ -465,9 +542,29 @@ impl BenCodeApp {
         self.refresh_automations(cx);
     }
 
+    /// Expands `/skill`, `@file`, and `@note/<slug>` on a user-authored or
+    /// automation-authored prompt (never on `<room_delta>` or untrusted ticket
+    /// payloads).
+    fn expand_room_user_directives(&self, session_id: &str, typed: &str) -> String {
+        let expanded = self.apply_skills(typed);
+        let expanded = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .filter(|s| self.project_files.root == s.work_dir())
+            .map(|_| {
+                let index = self.project_files.mentions.borrow().clone();
+                crate::ui::composer::mentions::spell_out_mentions(&expanded, &index)
+            })
+            .unwrap_or(expanded);
+        super::notes::apply_notes_to_turn(&expanded, &self.notes.items)
+    }
+
     /// Handles a user message typed into the composer of an existing Room
-    /// thread: routes to `@BotName` mentions in order, or defaults to the gate
-    /// speaker / last speaker / entry Bot.
+    /// thread: queues it if a Bot is currently running, else routes to
+    /// `@BotName` mentions in order (or defaults to the gate speaker / last
+    /// speaker / entry Bot), preserving attachments, card, plan mode,
+    /// `agent_prompt` and `untrusted_suffix`.
     pub(crate) fn send_room_user_message(
         &mut self,
         session_id: &str,
@@ -475,7 +572,16 @@ impl BenCodeApp {
         cx: &mut Context<Self>,
     ) {
         if self.is_agent_running_in(session_id) {
-            log::warn!("room thread {session_id}: busy, user message ignored");
+            self.thread_mut(session_id).queue.push(input);
+            cx.notify();
+            return;
+        }
+        if let Some(why) = self.turn_blocked(session_id) {
+            log::warn!("room thread {session_id} {why}; prompt kept in paused queue");
+            let thread = self.thread_mut(session_id);
+            thread.queue.push(input);
+            thread.queue_paused = true;
+            cx.notify();
             return;
         }
         let Some(state) = self.rooms.runs.get(session_id).cloned() else {
@@ -517,9 +623,32 @@ impl BenCodeApp {
             vec![last_speaker.unwrap_or_else(|| state.entry_bot_id.clone())]
         };
 
-        // Append the user's visible message once to the transcript.
+        // Expand user directives and compose any composer card before queueing.
+        let typed = input.agent_prompt.as_deref().unwrap_or(&input.text);
+        let expanded = self.expand_room_user_directives(session_id, typed);
+        let effective_message = match (&input.agent_prompt, &input.card) {
+            (Some(_), _) => expanded,
+            (None, Some(card)) => card.agent_prompt(&expanded),
+            (None, None) => expanded,
+        };
+
+        // Append the user's visible message once to the transcript, keeping
+        // card metadata, extra fields and attachments intact.
         if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
             start_turn(session, &input.text, now, &input.attachments);
+            if let Some(block) = session
+                .blocks
+                .last_mut()
+                .filter(|b| b.role == "user")
+                .map(Arc::make_mut)
+            {
+                if let Some(card) = &input.card {
+                    card.stamp(block);
+                }
+                block
+                    .extra
+                    .extend(input.extra.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
         }
         self.persist_session(session_id);
 
@@ -539,12 +668,14 @@ impl BenCodeApp {
                 run_state.queue.push_back(QueuedRoomTurn {
                     bot_id: target,
                     from_bot_id: None,
-                    message: input.text.clone(),
-                    untrusted_suffix: None,
+                    message: effective_message.clone(),
+                    untrusted_suffix: input.untrusted_suffix.clone(),
+                    attachments: input.attachments.clone(),
+                    plan: input.plan,
                 });
             }
         }
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
         self.dispatch_next_room_turn(session_id, cx);
     }
 
@@ -560,13 +691,8 @@ impl BenCodeApp {
                     state.status = RoomRunStatus::BudgetReached;
                     state.active_bot_id = None;
                     state.queue.clear();
-                    self.persist_room_run(session_id, cx);
-                    self.finish_room_automation_run(
-                        session_id,
-                        RunStatus::Succeeded,
-                        None,
-                        cx,
-                    );
+                    self.persist_room_run(session_id);
+                    self.finish_room_automation_run(session_id, RunStatus::Succeeded, None, cx);
                     cx.notify();
                     return;
                 }
@@ -585,11 +711,16 @@ impl BenCodeApp {
             );
             return;
         };
-        let Some((work_dir, branch, blocks_snapshot, session_mode)) = self
-            .sessions
-            .iter()
-            .find(|s| s.id == session_id)
-            .map(|s| {
+        if let Some(why) = self.turn_blocked(session_id) {
+            self.fail_room_run(
+                session_id,
+                format!("Could not start @{}: {why}", bot.display_name()),
+                cx,
+            );
+            return;
+        }
+        let Some((work_dir, branch, blocks_snapshot, session_mode)) =
+            self.sessions.iter().find(|s| s.id == session_id).map(|s| {
                 (
                     s.work_dir().to_string(),
                     s.branch.clone(),
@@ -598,25 +729,38 @@ impl BenCodeApp {
                 )
             })
         else {
+            self.fail_room_run(
+                session_id,
+                "The room thread is no longer loaded.".into(),
+                cx,
+            );
             return;
         };
-        let (harness, model, model_settings, account_id, bot_mode) =
-            self.resolve_bot_runtime(&bot, &work_dir);
-        let permission_mode = bot_mode.unwrap_or(session_mode);
+        let BotRuntime {
+            harness,
+            model,
+            model_settings,
+            provider_account_id: account_id,
+            permission_mode: bot_mode,
+        } = self.resolve_bot_runtime(&bot, &work_dir);
+        // Never allow a Bot's own session mode to escalate above the thread or
+        // automation's configured permission mode.
+        let permission_mode =
+            bot_mode.map_or(session_mode, |mode| cap_permission_mode(mode, session_mode));
 
         let state = self.rooms.runs.get(session_id).cloned().unwrap();
-        let member_session = state
-            .member_state
-            .get(&bot.id)
-            .cloned()
-            .unwrap_or_default();
+        let member_session = state.member_state.get(&bot.id).cloned().unwrap_or_default();
         let provider_session_id = member_session.provider_session_id.clone();
 
         // Build Bot standing context (`SOUL.md` + `MEMORY.md`) once per
         // provider session (or when hashes change).
         let files = self.bot_turn_files(&bot.id);
         let rules_in_system = crate::bots::system_instructions_supported(&harness);
-        let app_cli = self.app_access.socket.is_some().then(crate::app_cli::command);
+        let app_cli = self
+            .app_access
+            .socket
+            .is_some()
+            .then(crate::app_cli::command);
         let system_prompt = if rules_in_system {
             Some(crate::bots::bot_rules(
                 &bot.display_name(),
@@ -685,7 +829,7 @@ impl BenCodeApp {
             run_state.member_mut(&bot.id).briefed = true;
             run_state.member_mut(&bot.id).provider_account_id = account_id.clone();
         }
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
 
         let mut extra = Map::new();
         extra.insert("internal".into(), Value::Bool(true));
@@ -699,6 +843,8 @@ impl BenCodeApp {
 
         let input = TurnInput {
             text: format!("@{} turn", bot.display_name()),
+            attachments: turn.attachments,
+            plan: turn.plan,
             agent_prompt: Some(agent_prompt),
             untrusted_suffix: turn.untrusted_suffix,
             extra,
@@ -719,42 +865,50 @@ impl BenCodeApp {
             ..Default::default()
         };
         self.send_turn(session_id, input, cx);
+
+        // Guard against any quiet early return inside `send_turn`: if no live
+        // run started and the room wasn't already transitioned to Failed,
+        // settle it cleanly so it never stays stuck in `Running`.
+        if !self.is_agent_running_in(session_id)
+            && self
+                .rooms
+                .runs
+                .get(session_id)
+                .is_some_and(|s| s.status == RoomRunStatus::Running)
+        {
+            self.fail_room_run(
+                session_id,
+                format!("Could not start @{} turn.", bot.display_name()),
+                cx,
+            );
+        }
     }
 
-    /// Resolves `(harness, model, model_settings, provider_account_id, mode)`
-    /// for a Bot from its own session (falling back to the app default).
-    fn resolve_bot_runtime(
-        &self,
-        bot: &crate::bots::Bot,
-        cwd: &str,
-    ) -> (
-        String,
-        String,
-        Option<Map<String, Value>>,
-        Option<String>,
-        Option<PermissionMode>,
-    ) {
+    /// Resolves runtime config for a Bot from its own session (falling back to
+    /// the app default, never forcing a higher permission mode when the Bot has
+    /// no session yet).
+    fn resolve_bot_runtime(&self, bot: &crate::bots::Bot, cwd: &str) -> BotRuntime {
         if let Some(session_id) = bot.session_id.as_deref()
             && let Some(session) = self.sessions.iter().find(|s| s.id == session_id)
             && !session.harness.is_empty()
             && !session.model.is_empty()
         {
-            let mode = session
+            let permission_mode = session
                 .runtime_mode
                 .as_deref()
                 .and_then(PermissionMode::from_id);
-            let account = session.provider_account_id.clone().or_else(|| {
+            let provider_account_id = session.provider_account_id.clone().or_else(|| {
                 crate::harness::HarnessKind::from_id(&session.harness)
                     .map(|kind| self.project_account_id(kind, cwd))
                     .filter(|id| !id.is_empty())
             });
-            return (
-                session.harness.clone(),
-                session.model.clone(),
-                session.model_settings.clone(),
-                account,
-                mode,
-            );
+            return BotRuntime {
+                harness: session.harness.clone(),
+                model: session.model.clone(),
+                model_settings: session.model_settings.clone(),
+                provider_account_id,
+                permission_mode,
+            };
         }
         let model = self
             .settings
@@ -765,10 +919,16 @@ impl BenCodeApp {
         let harness = catalog::harness_of(&model)
             .map(|h| h.id().to_string())
             .unwrap_or_else(|| "claude".to_string());
-        let account = crate::harness::HarnessKind::from_id(&harness)
+        let provider_account_id = crate::harness::HarnessKind::from_id(&harness)
             .map(|kind| self.project_account_id(kind, cwd))
             .filter(|id| !id.is_empty());
-        (harness, model, None, account, Some(PermissionMode::Auto))
+        BotRuntime {
+            harness,
+            model,
+            model_settings: None,
+            provider_account_id,
+            permission_mode: None,
+        }
     }
 
     /// Called when one Bot's turn in a Room thread finishes. Returns `true` if
@@ -808,7 +968,10 @@ impl BenCodeApp {
         }
 
         // Failure / cancellation stops the squad cleanly.
-        if matches!(outcome, Some(DoneStatus::Failed | DoneStatus::Cancelled) | None) {
+        if matches!(
+            outcome,
+            Some(DoneStatus::Failed | DoneStatus::Cancelled) | None
+        ) {
             let status = match outcome {
                 Some(DoneStatus::Cancelled) => RunStatus::Cancelled,
                 _ => RunStatus::Failed,
@@ -828,7 +991,7 @@ impl BenCodeApp {
             } else {
                 RoomRunStatus::Failed { error: err.into() }
             };
-            self.persist_room_run(session_id, cx);
+            self.persist_room_run(session_id);
             self.finish_room_automation_run(session_id, status, Some(err), cx);
             return false;
         }
@@ -837,7 +1000,7 @@ impl BenCodeApp {
         if let Some(gate) = state.pending_gate.take() {
             state.queue.clear();
             state.status = RoomRunStatus::WaitingGate { gate: gate.clone() };
-            self.persist_room_run(session_id, cx);
+            self.persist_room_run(session_id);
             self.push_room_gate_block(session_id, &gate);
             self.persist_session(session_id);
             cx.notify();
@@ -850,7 +1013,7 @@ impl BenCodeApp {
             state.status = RoomRunStatus::Done {
                 summary: (!summary.is_empty()).then_some(summary),
             };
-            self.persist_room_run(session_id, cx);
+            self.persist_room_run(session_id);
             self.finish_room_automation_run(session_id, RunStatus::Succeeded, None, cx);
             return false;
         }
@@ -860,18 +1023,18 @@ impl BenCodeApp {
             if state.turns_used >= state.turn_budget {
                 state.queue.clear();
                 state.status = RoomRunStatus::BudgetReached;
-                self.persist_room_run(session_id, cx);
+                self.persist_room_run(session_id);
                 self.finish_room_automation_run(session_id, RunStatus::Succeeded, None, cx);
                 return false;
             }
-            self.persist_room_run(session_id, cx);
+            self.persist_room_run(session_id);
             self.dispatch_next_room_turn(session_id, cx);
             return true;
         }
 
         // No further mention -> natural completion.
         state.status = RoomRunStatus::Done { summary: None };
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
         self.finish_room_automation_run(session_id, RunStatus::Succeeded, None, cx);
         false
     }
@@ -896,7 +1059,7 @@ impl BenCodeApp {
                 summary: Some("Stopped by user.".into()),
             };
         }
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
         self.finish_room_automation_run(
             session_id,
             RunStatus::Cancelled,
@@ -916,7 +1079,7 @@ impl BenCodeApp {
                 error: error.clone(),
             };
         }
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
         self.finish_room_automation_run(session_id, RunStatus::Failed, Some(&error), cx);
         cx.notify();
     }
@@ -941,7 +1104,7 @@ impl BenCodeApp {
         self.db_write("close room automation run", move |db| {
             db.finish_automation_run(&run_id, status, err.as_deref())
         });
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
         self.refresh_automations(cx);
     }
 
@@ -985,7 +1148,7 @@ impl BenCodeApp {
                     summary: Some(format!("Stopped at gate: {choice}")),
                 };
             }
-            self.persist_room_run(session_id, cx);
+            self.persist_room_run(session_id);
             self.finish_room_automation_run(
                 session_id,
                 RunStatus::Cancelled,
@@ -1008,13 +1171,15 @@ impl BenCodeApp {
                 bot_id: gate.bot_id.clone(),
                 from_bot_id: None,
                 message: format!(
-                    "User approved gate \"{}\" (choice: \"{choice}\"). External writes (Backlog/Jira MCP, git push / PR) are now unlocked for this room run. Proceed with the approved step.",
+                    "User approved gate \"{}\" (choice: \"{choice}\"). Backlog & Jira MCP writes are now unlocked for this room run, and you have approval to proceed with the gated step.",
                     gate.title
                 ),
                 untrusted_suffix: None,
+                attachments: Vec::new(),
+                plan: false,
             });
         }
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
         self.dispatch_next_room_turn(session_id, cx);
         cx.notify();
     }
@@ -1053,9 +1218,11 @@ impl BenCodeApp {
                 message: "The user extended the room turn budget by +2 turns. Continue from where you left off."
                     .into(),
                 untrusted_suffix: None,
+                attachments: Vec::new(),
+                plan: false,
             });
         }
-        self.persist_room_run(session_id, cx);
+        self.persist_room_run(session_id);
         self.dispatch_next_room_turn(session_id, cx);
     }
 
@@ -1109,7 +1276,6 @@ impl BenCodeApp {
         action: &str,
         input: Map<String, Value>,
         call: AppCall,
-        cx: &mut Context<Self>,
     ) {
         let session_id = caller.session;
         let bot_id = caller.bot;
@@ -1124,10 +1290,7 @@ impl BenCodeApp {
                     call.fail("`bot` is required (member name or id).", true);
                     return;
                 }
-                let message = input
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let message = input.get("message").and_then(Value::as_str).unwrap_or("");
                 let roster = self.settings.bots.clone();
                 let res = self
                     .rooms
@@ -1142,7 +1305,7 @@ impl BenCodeApp {
                             .runs
                             .get(&session_id)
                             .map_or(0, RoomRunState::remaining_budget);
-                        self.persist_room_run(&session_id, cx);
+                        self.persist_room_run(&session_id);
                         call.answer(json!({
                             "queued": true,
                             "botId": target_id,
@@ -1193,7 +1356,7 @@ impl BenCodeApp {
                 };
                 if let Some(state) = self.rooms.runs.get_mut(&session_id) {
                     state.pending_gate = Some(gate.clone());
-                    self.persist_room_run(&session_id, cx);
+                    self.persist_room_run(&session_id);
                     call.answer(json!({
                         "gateId": gate.gate_id,
                         "status": "queued_for_turn_end",
@@ -1213,7 +1376,7 @@ impl BenCodeApp {
                 if let Some(state) = self.rooms.runs.get_mut(&session_id) {
                     state.pending_done = Some(summary);
                     state.queue.clear();
-                    self.persist_room_run(&session_id, cx);
+                    self.persist_room_run(&session_id);
                     call.answer(json!({ "done": true }));
                 } else {
                     call.fail("This thread is not an active Bot Room run.", true);
@@ -1247,5 +1410,30 @@ impl BenCodeApp {
             }
             _ => call.fail(format!("Unknown room action: {action}"), true),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cap_permission_mode_never_escalates_above_ceiling() {
+        assert_eq!(
+            cap_permission_mode(PermissionMode::Auto, PermissionMode::Supervised),
+            PermissionMode::Supervised
+        );
+        assert_eq!(
+            cap_permission_mode(PermissionMode::FullAccess, PermissionMode::AutoAcceptEdits),
+            PermissionMode::AutoAcceptEdits
+        );
+        assert_eq!(
+            cap_permission_mode(PermissionMode::Supervised, PermissionMode::Auto),
+            PermissionMode::Supervised
+        );
+        assert_eq!(
+            cap_permission_mode(PermissionMode::Auto, PermissionMode::FullAccess),
+            PermissionMode::Auto
+        );
     }
 }

@@ -63,18 +63,16 @@ impl BenCodeApp {
                 room.clamped_budget()
             );
 
-            let avatars = div()
-                .flex()
-                .items_center()
-                .gap(px(2.0))
-                .children(room.members.iter().take(3).filter_map(|m| {
+            let avatars = div().flex().items_center().gap(px(2.0)).children(
+                room.members.iter().take(3).filter_map(|m| {
                     let bot = self.bot(&m.bot_id)?;
                     Some(crate::ui::figure::figure_still(
                         bot.figure(),
                         14.0,
                         self.bot_color(bot),
                     ))
-                }));
+                }),
+            );
 
             rows.push(
                 SettingsRow::new(room.display_name().to_string())
@@ -93,9 +91,11 @@ impl BenCodeApp {
                                 .size(ControlSize::Sm)
                                 .variant(ButtonVariant::Ghost)
                                 .tooltip("Edit room")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_edit_room_editor(&id_edit, window, cx)
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.open_edit_room_editor(&id_edit, window, cx)
+                                    },
+                                )),
                             )
                             .child(
                                 IconButton::new(
@@ -105,9 +105,9 @@ impl BenCodeApp {
                                 .size(ControlSize::Sm)
                                 .variant(ButtonVariant::Ghost)
                                 .tooltip("Delete room")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.request_delete_room(&id_del, cx)
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.request_delete_room(&id_del, cx),
+                                )),
                             ),
                     )
                     .into_any_element(),
@@ -169,7 +169,9 @@ impl BenCodeApp {
                     .unwrap_or_else(|| "Default model".into());
                 let toggle_id = bot_id.clone();
                 let entry_id = bot_id.clone();
-                let role_input = selected.then(|| editor.role_inputs.get(&bot_id).cloned()).flatten();
+                let role_input = selected
+                    .then(|| editor.role_inputs.get(&bot_id).cloned())
+                    .flatten();
 
                 div()
                     .flex()
@@ -208,17 +210,21 @@ impl BenCodeApp {
                                             this.toggle_room_editor_member(&toggle_id, window, cx)
                                         }))
                                     })
-                                    .child(Icon::new(if selected {
-                                        IconName::Check
-                                    } else {
-                                        IconName::Plus
-                                    })
-                                    .size(IconSize::Xs)
-                                    .color(if selected {
-                                        colors.accent
-                                    } else {
-                                        fg.ink(Ink::Muted)
-                                    }))
+                                    .child(
+                                        Icon::new(if selected {
+                                            IconName::Check
+                                        } else {
+                                            IconName::Plus
+                                        })
+                                        .size(IconSize::Xs)
+                                        .color(
+                                            if selected {
+                                                colors.accent
+                                            } else {
+                                                fg.ink(Ink::Muted)
+                                            },
+                                        ),
+                                    )
                                     .child(crate::ui::figure::figure_still(
                                         bot.figure(),
                                         16.0,
@@ -247,9 +253,11 @@ impl BenCodeApp {
                                         } else {
                                             ButtonVariant::Ghost
                                         })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.set_room_editor_entry(&entry_id, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_room_editor_entry(&entry_id, cx)
+                                            }),
+                                        ),
                                     ),
                                 )
                             }),
@@ -265,7 +273,9 @@ impl BenCodeApp {
             let entity = cx.entity().downgrade();
             Switch::new("room-editor-gate", editor.require_gate_before_external).on_change(
                 move |on, _, cx| {
-                    if let Err(err) = entity.update(cx, |this, cx| this.set_room_editor_gate(on, cx)) {
+                    if let Err(err) =
+                        entity.update(cx, |this, cx| this.set_room_editor_gate(on, cx))
+                    {
                         log::debug!("room gate switch after app drop: {err:#}");
                     }
                 },
@@ -311,19 +321,15 @@ impl BenCodeApp {
                     .flex_col()
                     .gap_1p5()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(Text::Sm.px())
-                                    .text_color(fg.ink(Ink::Secondary))
-                                    .child(format!(
-                                        "Members ({}/{MAX_MEMBERS}, pick at least {MIN_MEMBERS})",
-                                        editor.members.len()
-                                    )),
-                            ),
+                        div().flex().items_center().justify_between().child(
+                            div()
+                                .text_size(Text::Sm.px())
+                                .text_color(fg.ink(Ink::Secondary))
+                                .child(format!(
+                                    "Members ({}/{MAX_MEMBERS}, pick at least {MIN_MEMBERS})",
+                                    editor.members.len()
+                                )),
+                        ),
                     )
                     .children(member_rows),
             )
@@ -336,8 +342,6 @@ impl BenCodeApp {
                     .pt_1()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
                             .flex_1()
                             .min_w_0()
                             .child(
@@ -396,15 +400,13 @@ impl BenCodeApp {
                     .gap_3()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
                             .flex_1()
                             .min_w_0()
                             .child(
                                 div()
                                     .text_size(Text::Base.px())
                                     .text_color(fg.ink(Ink::Body))
-                                    .child("Lock external writes until gate approval"),
+                                    .child("Lock Backlog & Jira MCP writes until gate"),
                             )
                             .child(
                                 div()
@@ -412,7 +414,8 @@ impl BenCodeApp {
                                     .text_color(fg.ink(Ink::Muted))
                                     .child(
                                         "Triggered runs keep Backlog & Jira MCP strictly read-only \
-                                         until you approve a room.gate.",
+                                         (and instruct bots not to push or open PRs) until you \
+                                         approve a room.gate.",
                                     ),
                             ),
                     )

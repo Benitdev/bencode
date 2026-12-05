@@ -211,7 +211,7 @@ impl BenCodeApp {
         if caller.room_session.is_some() {
             match domain {
                 "room" => {
-                    self.room_call(caller, &action, input, call, cx);
+                    self.room_call(caller, &action, input, call);
                     return;
                 }
                 "soul" if action == "soul.read" => {
@@ -235,7 +235,10 @@ impl BenCodeApp {
             }
         }
         match domain {
-            "room" => call.fail("`room.*` actions are only available inside a Bot Room run", true),
+            "room" => call.fail(
+                "`room.*` actions are only available inside a Bot Room run",
+                true,
+            ),
             "artifacts" => self.artifact_call(caller.session, call, cx),
             "soul" if !caller.own => {
                 call.fail("Only a bot's own conversation can manage its soul", true)

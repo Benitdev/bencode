@@ -146,8 +146,7 @@ impl BenCodeApp {
             .is_some_and(|r| r.waiting_gate().is_some());
         RunFlags {
             busy: run.is_some() || room_gate,
-            needs_approval: room_gate
-                || run.is_some_and(|run| run.pending_permission().is_some()),
+            needs_approval: room_gate || run.is_some_and(|run| run.pending_permission().is_some()),
             unseen_finished: self.unseen_agent_outcomes.get(id).copied(),
         }
     }

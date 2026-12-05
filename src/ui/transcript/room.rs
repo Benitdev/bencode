@@ -67,9 +67,9 @@ impl BenCodeApp {
             .turn_model
             .as_ref()
             .and_then(|tm| tm.name.clone().or_else(|| tm.id.clone()));
-        let avatar = self.bot(speaker_id).map(|bot| {
-            crate::ui::figure::figure_still(bot.figure(), 16.0, self.bot_color(bot))
-        });
+        let avatar = self
+            .bot(speaker_id)
+            .map(|bot| crate::ui::figure::figure_still(bot.figure(), 16.0, self.bot_color(bot)));
 
         let fg = cx.theme().colors.fg;
         Some(
@@ -119,9 +119,9 @@ impl BenCodeApp {
             fg.ink(Ink::Muted)
         };
         let speaker = bot_label(&gate.bot_id, &self.settings.bots);
-        let avatar = self.bot(&gate.bot_id).map(|bot| {
-            crate::ui::figure::figure_still(bot.figure(), 16.0, self.bot_color(bot))
-        });
+        let avatar = self
+            .bot(&gate.bot_id)
+            .map(|bot| crate::ui::figure::figure_still(bot.figure(), 16.0, self.bot_color(bot)));
         let mcp_locked = self.room_mcp_read_only(session_id);
 
         let choices_row = pending.then(|| {
@@ -260,18 +260,16 @@ impl BenCodeApp {
         let state = self.rooms.runs.get(session_id)?;
         let fg = cx.theme().colors.fg;
         let running = self.is_agent_running_in(session_id);
-        let avatars = div()
-            .flex()
-            .items_center()
-            .gap(px(2.0))
-            .children(state.members.iter().take(4).filter_map(|m| {
+        let avatars = div().flex().items_center().gap(px(2.0)).children(
+            state.members.iter().take(4).filter_map(|m| {
                 let bot = self.bot(&m.bot_id)?;
                 Some(crate::ui::figure::figure_still(
                     bot.figure(),
                     14.0,
                     self.bot_color(bot),
                 ))
-            }));
+            }),
+        );
 
         let status_text = match &state.status {
             RoomRunStatus::Running => match state.active_bot_id.as_deref() {
@@ -292,20 +290,24 @@ impl BenCodeApp {
                     state.turns_used, state.turn_budget
                 )
             }
-            RoomRunStatus::Done { summary } => summary
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map_or_else(
-                    || format!("Squad finished ({}/{} turns)", state.turns_used, state.turn_budget),
+            RoomRunStatus::Done { summary } => {
+                summary.as_deref().filter(|s| !s.is_empty()).map_or_else(
+                    || {
+                        format!(
+                            "Squad finished ({}/{} turns)",
+                            state.turns_used, state.turn_budget
+                        )
+                    },
                     |s| format!("Done · {s}"),
-                ),
+                )
+            }
             RoomRunStatus::Failed { error } => format!("Failed · {error}"),
         };
 
         let lock_badge = if state.mcp_read_only() {
             Some(Badge::new("MCP Read-Only"))
         } else if state.external_writes_approved {
-            Some(Badge::new("Writes Unlocked"))
+            Some(Badge::new("MCP Unlocked"))
         } else {
             None
         };
@@ -365,14 +367,18 @@ impl BenCodeApp {
                                 .when(can_continue, |el| {
                                     el.child(
                                         Button::new(
-                                            SharedString::from(format!("room-continue-{session_id}")),
+                                            SharedString::from(format!(
+                                                "room-continue-{session_id}"
+                                            )),
                                             "Continue (+2 turns)",
                                         )
                                         .size(ControlSize::Sm)
                                         .variant(ButtonVariant::Primary)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.continue_room_budget(&sid_continue, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.continue_room_budget(&sid_continue, cx)
+                                            }),
+                                        ),
                                     )
                                 })
                                 .when(running, |el| {
@@ -383,9 +389,11 @@ impl BenCodeApp {
                                         )
                                         .size(ControlSize::Sm)
                                         .variant(ButtonVariant::Subtle)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.stop_agent(&sid_stop, cx)
-                                        })),
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.stop_agent(&sid_stop, cx)
+                                            }),
+                                        ),
                                     )
                                 }),
                         ),

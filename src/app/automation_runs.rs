@@ -284,7 +284,8 @@ impl BenCodeApp {
                 .map(|link| link.identifier())
                 .filter(|id| !id.is_empty())
         });
-        let branch = crate::bots::rooms::ticket_branch_name(ticket_key.as_deref(), &fallback_branch);
+        let branch =
+            crate::bots::rooms::ticket_branch_name(ticket_key.as_deref(), &fallback_branch);
         let project = auto.cwd.clone();
         let create = cx
             .background_executor()
@@ -385,11 +386,7 @@ impl BenCodeApp {
         event: Option<EventRun>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(room_id) = auto
-            .room_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-        {
+        if let Some(room_id) = auto.room_id.as_deref().filter(|id| !id.trim().is_empty()) {
             let (display_text, prompt_text, untrusted_suffix, link) = match event {
                 Some(ev) => (
                     ev.display_text,

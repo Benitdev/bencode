@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -152,6 +153,40 @@ pub struct MemberSession {
     pub briefed: bool,
 }
 
+#[derive(Serialize)]
+struct PersistedAttachment<'a> {
+    id: &'a str,
+    name: &'a str,
+    path: &'a str,
+    mime_type: &'a str,
+    size: u64,
+    data: Option<&'a str>,
+}
+
+/// Serializes queued attachments without inline base64 image payloads so
+/// `room-runs/<id>.json` never balloons with multi-megabyte image data.
+fn serialize_attachments_without_data<S>(
+    attachments: &[crate::harness::Attachment],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(attachments.len()))?;
+    for att in attachments {
+        seq.serialize_element(&PersistedAttachment {
+            id: &att.id,
+            name: &att.name,
+            path: &att.path,
+            mime_type: &att.mime_type,
+            size: att.size,
+            data: None,
+        })?;
+    }
+    seq.end()
+}
+
 /// One queued turn waiting for the current Bot to finish.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,6 +197,40 @@ pub struct QueuedRoomTurn {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub untrusted_suffix: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "serialize_attachments_without_data"
+    )]
+    pub attachments: Vec<crate::harness::Attachment>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan: bool,
+}
+
+impl QueuedRoomTurn {
+    /// Clones this turn without copying inline base64 attachment payloads,
+    /// avoiding multi-megabyte allocations on the UI thread when persisting.
+    pub fn clone_for_disk(&self) -> Self {
+        Self {
+            bot_id: self.bot_id.clone(),
+            from_bot_id: self.from_bot_id.clone(),
+            message: self.message.clone(),
+            untrusted_suffix: self.untrusted_suffix.clone(),
+            attachments: self
+                .attachments
+                .iter()
+                .map(|att| crate::harness::Attachment {
+                    id: att.id.clone(),
+                    name: att.name.clone(),
+                    path: att.path.clone(),
+                    mime_type: att.mime_type.clone(),
+                    size: att.size,
+                    data: None,
+                })
+                .collect(),
+            plan: self.plan,
+        }
+    }
 }
 
 /// Automation link persisted with the room run so it closes only when the
@@ -201,13 +270,17 @@ pub struct RoomGateResolution {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RoomRunStatus {
     Running,
-    WaitingGate { gate: RoomGate },
+    WaitingGate {
+        gate: RoomGate,
+    },
     BudgetReached,
     Done {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         summary: Option<String>,
     },
-    Failed { error: String },
+    Failed {
+        error: String,
+    },
 }
 
 /// Full runtime & persisted state for a Room thread, keyed by `session_id`
@@ -292,6 +365,34 @@ impl RoomRunState {
         }
     }
 
+    /// Clones `self` for background disk persistence without copying inline
+    /// base64 image payloads from queued attachments.
+    pub fn clone_for_disk(&self) -> Self {
+        Self {
+            session_id: self.session_id.clone(),
+            room_id: self.room_id.clone(),
+            room_name: self.room_name.clone(),
+            members: self.members.clone(),
+            entry_bot_id: self.entry_bot_id.clone(),
+            member_state: self.member_state.clone(),
+            active_bot_id: self.active_bot_id.clone(),
+            queue: self
+                .queue
+                .iter()
+                .map(QueuedRoomTurn::clone_for_disk)
+                .collect(),
+            turns_used: self.turns_used,
+            turn_budget: self.turn_budget,
+            status: self.status.clone(),
+            unattended: self.unattended,
+            require_gate_before_external: self.require_gate_before_external,
+            external_writes_approved: self.external_writes_approved,
+            automation: self.automation.clone(),
+            pending_done: self.pending_done.clone(),
+            pending_gate: self.pending_gate.clone(),
+        }
+    }
+
     /// Whether external tracker MCP servers (Backlog, Jira) must stay in
     /// read-only mode for turns in this Room thread.
     pub fn mcp_read_only(&self) -> bool {
@@ -360,14 +461,16 @@ pub fn parse_user_mentions(text: &str, members: &[RoomMember], roster: &[Bot]) -
                 if !token.is_empty() {
                     let lower = token.to_ascii_lowercase();
                     for member in members {
-                        let matched = roster.iter().find(|b| b.id == member.bot_id).is_some_and(
-                            |bot| {
-                                let name = bot.display_name();
-                                name.eq_ignore_ascii_case(token)
-                                    || crate::bots::triggers::mention_handle(&name) == lower
-                                    || bot.id == token
-                            },
-                        );
+                        let matched =
+                            roster
+                                .iter()
+                                .find(|b| b.id == member.bot_id)
+                                .is_some_and(|bot| {
+                                    let name = bot.display_name();
+                                    name.eq_ignore_ascii_case(token)
+                                        || crate::bots::triggers::mention_handle(&name) == lower
+                                        || bot.id == token
+                                });
                         if matched {
                             if !found.contains(&member.bot_id) {
                                 found.push(member.bot_id.clone());
@@ -394,20 +497,18 @@ pub fn enqueue_handoff(
     message: &str,
     roster: &[Bot],
 ) -> Result<(String, String), String> {
-    let target_id = state
-        .resolve_member(target_query, roster)
-        .ok_or_else(|| {
-            let names: Vec<String> = state
-                .members
-                .iter()
-                .map(|m| bot_label(&m.bot_id, roster))
-                .collect();
-            format!(
-                "No member `{target_query}` in room `{}`. Members: {}",
-                state.room_name,
-                names.join(", ")
-            )
-        })?;
+    let target_id = state.resolve_member(target_query, roster).ok_or_else(|| {
+        let names: Vec<String> = state
+            .members
+            .iter()
+            .map(|m| bot_label(&m.bot_id, roster))
+            .collect();
+        format!(
+            "No member `{target_query}` in room `{}`. Members: {}",
+            state.room_name,
+            names.join(", ")
+        )
+    })?;
     if target_id == from_bot_id {
         return Err("You cannot mention yourself in a room hand-off.".into());
     }
@@ -439,6 +540,8 @@ pub fn enqueue_handoff(
             clean_msg
         },
         untrusted_suffix: None,
+        attachments: Vec::new(),
+        plan: false,
     });
     let target_name = bot_label(&target_id, roster);
     Ok((target_id, target_name))
@@ -479,7 +582,11 @@ pub fn build_room_brief(
         lines.push("Members:".to_string());
         for member in &state.members {
             let name = bot_label(&member.bot_id, roster);
-            let you = if member.bot_id == bot_id { " (you)" } else { "" };
+            let you = if member.bot_id == bot_id {
+                " (you)"
+            } else {
+                ""
+            };
             let role = if member.role.trim().is_empty() {
                 String::new()
             } else {
@@ -512,7 +619,7 @@ pub fn build_room_brief(
     }
     if state.mcp_read_only() {
         lines.push(
-            "External writes lock: Backlog/Jira MCP servers are READ-ONLY until the user approves a `room.gate`. Do not run `git push`, `gh pr create`, or post external comments until approved."
+            "MCP write lock: Backlog & Jira MCP servers are strictly READ-ONLY until the user approves a `room.gate`. By policy, also stop at a `room.gate` before running `git push`, creating a PR, or posting external comments."
                 .to_string(),
         );
     }
@@ -556,10 +663,7 @@ pub fn build_room_delta(blocks: &[std::sync::Arc<Block>], since_block_idx: usize
                     && let Ok(gate) = serde_json::from_value::<RoomGate>(gate.clone())
                     && let Some(res) = gate.resolved
                 {
-                    parts.push(format!(
-                        "[Gate resolved: {} -> {}]",
-                        gate.title, res.choice
-                    ));
+                    parts.push(format!("[Gate resolved: {} -> {}]", gate.title, res.choice));
                 }
             }
             _ => {}
@@ -587,18 +691,30 @@ pub fn run_file_path(data_dir: &Path, session_id: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    Some(data_dir.join(ROOM_RUNS_DIR).join(format!("{session_id}.json")))
+    Some(
+        data_dir
+            .join(ROOM_RUNS_DIR)
+            .join(format!("{session_id}.json")),
+    )
 }
 
-/// Atomically writes `state` to `<data_dir>/room-runs/<session_id>.json`.
+/// Atomically writes `state` to `<data_dir>/room-runs/<session_id>.json`
+/// using a unique temp file so concurrent callers never collide on `.tmp`.
 pub fn save_run_state(data_dir: &Path, state: &RoomRunState) -> anyhow::Result<()> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
     let path = run_file_path(data_dir, &state.session_id)
         .ok_or_else(|| anyhow::anyhow!("invalid room session id: {}", state.session_id))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
     let json = serde_json::to_string_pretty(state)?;
-    let tmp = path.with_extension("json.tmp");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        "{}.{}.{}.json.tmp",
+        state.session_id,
+        std::process::id(),
+        seq
+    ));
     std::fs::write(&tmp, json)?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
@@ -638,7 +754,7 @@ pub fn delete_run_state(data_dir: &Path, session_id: &str) -> std::io::Result<()
 }
 
 /// Derives a clean branch name for an event-triggered worktree, e.g.
-/// `mc/proj-123-a1b2` when a ticket key is known.
+/// `mc/proj-123-ab12cd34` when a ticket key is known.
 pub fn ticket_branch_name(ticket_key: Option<&str>, fallback: &str) -> String {
     let Some(raw) = ticket_key else {
         return fallback.to_string();
@@ -661,11 +777,19 @@ pub fn ticket_branch_name(ticket_key: Option<&str>, fallback: &str) -> String {
     if slug.is_empty() {
         return fallback.to_string();
     }
-    let suffix = fallback
+    let leaf = fallback.rsplit('/').next().unwrap_or(fallback);
+    let suffix: String = leaf
         .rsplit('-')
         .next()
-        .filter(|s| !s.is_empty())
-        .unwrap_or("run");
+        .unwrap_or(leaf)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let suffix = if suffix.is_empty() {
+        "run"
+    } else {
+        suffix.as_str()
+    };
     format!("mc/{slug}-{suffix}")
 }
 
@@ -762,14 +886,16 @@ mod tests {
 
     #[test]
     fn ticket_branch_name_formats_cleanly() {
+        // Real `temporary_branch_name` format (`mc/<8-char token>` without dashes).
+        assert_eq!(
+            ticket_branch_name(Some("PROJ-123"), "mc/ab12cd34"),
+            "mc/proj-123-ab12cd34"
+        );
         assert_eq!(
             ticket_branch_name(Some("PROJ-123"), "mc/happy-otter"),
             "mc/proj-123-otter"
         );
-        assert_eq!(
-            ticket_branch_name(None, "mc/happy-otter"),
-            "mc/happy-otter"
-        );
+        assert_eq!(ticket_branch_name(None, "mc/ab12cd34"), "mc/ab12cd34");
     }
 
     #[test]
@@ -777,10 +903,41 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bencode-room-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (room, _) = sample_room();
-        let state = RoomRunState::new("sess-abc".into(), &room, None, true, None);
+        let mut state = RoomRunState::new("sess-abc".into(), &room, None, true, None);
+        state.queue.push_back(QueuedRoomTurn {
+            bot_id: "b1".into(),
+            from_bot_id: None,
+            message: "check screenshot".into(),
+            untrusted_suffix: Some("<event>data</event>".into()),
+            attachments: vec![crate::harness::Attachment {
+                id: "att-1".into(),
+                name: "shot.png".into(),
+                path: "/tmp/shot.png".into(),
+                mime_type: "image/png".into(),
+                size: 1234,
+                data: Some("BASE64_IMAGE_DATA_SHOULD_NOT_PERSIST".into()),
+            }],
+            plan: true,
+        });
         save_run_state(&dir, &state).unwrap();
+        state.turns_used = 2;
+        save_run_state(&dir, &state).unwrap();
+        let raw = std::fs::read_to_string(run_file_path(&dir, "sess-abc").unwrap()).unwrap();
+        assert!(
+            !raw.contains("BASE64_IMAGE_DATA_SHOULD_NOT_PERSIST"),
+            "inline attachment base64 data must not be written to disk"
+        );
         let loaded = load_all_run_states(&dir);
-        assert_eq!(loaded, vec![state]);
+        assert_eq!(loaded, vec![state.clone_for_disk()]);
+        assert_eq!(loaded[0].queue[0].attachments[0].data, None);
+        assert_eq!(loaded[0].queue[0].attachments[0].path, "/tmp/shot.png");
+        // No leftover `.tmp` files remain after atomic saves.
+        let leftover: Vec<_> = std::fs::read_dir(dir.join(ROOM_RUNS_DIR))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("tmp"))
+            .collect();
+        assert!(leftover.is_empty(), "leftover tmp files: {leftover:?}");
         delete_run_state(&dir, "sess-abc").unwrap();
         assert!(load_all_run_states(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);

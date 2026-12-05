@@ -803,10 +803,7 @@ impl BenCodeApp {
         }
         let room_bar = self.render_room_status_bar(&session.id, cx);
         if let Some(prompt) = self.render_permission_prompt(&session.id, cx) {
-            return div()
-                .children(room_bar)
-                .child(prompt)
-                .into_any_element();
+            return div().children(room_bar).child(prompt).into_any_element();
         }
         // A question is answered in the composer's form.
         let review = self

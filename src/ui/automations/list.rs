@@ -511,45 +511,43 @@ impl BenCodeApp {
                     el.child("·").child(ago_text(at, now))
                 })
             });
-        let target_badge: AnyElement = if let Some(room_id) = auto
-            .room_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-        {
-            let room = self.room_by_id(room_id);
-            let label = room.map_or_else(
-                || "Bot Room".to_string(),
-                |r| format!("Bot Room · {}", r.display_name()),
-            );
-            let avatars = div()
-                .flex()
-                .items_center()
-                .gap(px(1.0))
-                .children(room.into_iter().flat_map(|r| {
-                    r.members.iter().take(3).filter_map(|m| {
-                        let bot = self.bot(&m.bot_id)?;
-                        Some(crate::ui::figure::figure_still(
-                            bot.figure(),
-                            13.0,
-                            self.bot_color(bot),
-                        ))
-                    })
-                }));
-            div()
-                .id(("automation-card-room", ix))
-                .flex_none()
-                .tooltip(Tooltip::text(label))
-                .child(avatars)
-                .into_any_element()
-        } else {
-            let model = catalog::display_label(&auto.harness, &auto.model);
-            div()
-                .id(("automation-card-model", ix))
-                .flex_none()
-                .tooltip(Tooltip::text(model))
-                .child(HarnessIcon::new(auto.harness.clone()).size(px(14.0)))
-                .into_any_element()
-        };
+        let target_badge: AnyElement =
+            if let Some(room_id) = auto.room_id.as_deref().filter(|id| !id.trim().is_empty()) {
+                let room = self.room_by_id(room_id);
+                let label = room.map_or_else(
+                    || "Bot Room".to_string(),
+                    |r| format!("Bot Room · {}", r.display_name()),
+                );
+                let avatars =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(1.0))
+                        .children(room.into_iter().flat_map(|r| {
+                            r.members.iter().take(3).filter_map(|m| {
+                                let bot = self.bot(&m.bot_id)?;
+                                Some(crate::ui::figure::figure_still(
+                                    bot.figure(),
+                                    13.0,
+                                    self.bot_color(bot),
+                                ))
+                            })
+                        }));
+                div()
+                    .id(("automation-card-room", ix))
+                    .flex_none()
+                    .tooltip(Tooltip::text(label))
+                    .child(avatars)
+                    .into_any_element()
+            } else {
+                let model = catalog::display_label(&auto.harness, &auto.model);
+                div()
+                    .id(("automation-card-model", ix))
+                    .flex_none()
+                    .tooltip(Tooltip::text(model))
+                    .child(HarnessIcon::new(auto.harness.clone()).size(px(14.0)))
+                    .into_any_element()
+            };
         div()
             .flex()
             .items_center()
