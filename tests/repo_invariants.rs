@@ -363,6 +363,7 @@ fn no_discarded_db_or_git_results() {
 fn monocode_paths_confined_to_import_module() {
     let forbidden_literals = [
         "\"Application Support/MonoCode\"",
+        "\"com.monocode.desktop\"",
         "\"MonoCode\"",
         "\"monocode.db\"",
         "\".monocode\"",
@@ -476,5 +477,109 @@ fn bencode_ui_has_no_unreachable_files() {
         "crates/bencode-ui has files unreachable from src/ (run `cd crates/bencode-ui && python3 ../../scripts/ui-closure.py --apply`):\n{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn every_declared_command_is_handled() {
+    let root = repo_root();
+    let commands_rs = fs::read_to_string(root.join("src/app/commands.rs")).unwrap();
+    let start = commands_rs
+        .find("actions!(")
+        .expect("actions!( macro missing in src/app/commands.rs");
+    let after_open = &commands_rs[start..];
+    let bracket_start = after_open.find('[').unwrap() + 1;
+    let bracket_end = after_open[bracket_start..].find(']').unwrap();
+    let block = &after_open[bracket_start..bracket_start + bracket_end];
+
+    let declared: Vec<String> = block
+        .lines()
+        .map(|l| {
+            l.split("//")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(',')
+        })
+        .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .map(str::to_string)
+        .collect();
+    assert!(
+        !declared.is_empty(),
+        "expected declared actions in commands.rs"
+    );
+
+    let mut all_src = String::new();
+    for path in walk_rs(&root.join("src")) {
+        let src = fs::read_to_string(&path).unwrap();
+        for (_, line) in scan_lines(&src, true) {
+            all_src.push_str(&line);
+            all_src.push('\n');
+        }
+    }
+
+    let mut unhandled = Vec::new();
+    for name in declared {
+        // Every declared action must be bound by an `.on_action` handler somewhere in `src/`.
+        let handled = all_src.contains(&format!("_action: &{name}"))
+            || all_src.contains(&format!(": &{name}"))
+            || all_src.contains(&format!(": &crate::app::commands::{name}"))
+            || all_src.contains(&format!(": &commands::{name}"))
+            || all_src.contains(&format!(": &cmd::{name}"))
+            || all_src.contains(&format!("on_action::<{name}>"))
+            || all_src.contains(&format!("on_action::<commands::{name}>"))
+            || all_src.contains(&format!("on_action::<crate::app::commands::{name}>"));
+        if !handled {
+            unhandled.push(name);
+        }
+    }
+    assert!(
+        unhandled.is_empty(),
+        "Actions declared in src/app/commands.rs with no handler in src/:\n{}",
+        unhandled.join("\n")
+    );
+}
+
+#[test]
+fn markdown_doc_links_resolve() {
+    let root = repo_root();
+    let docs = [
+        "AGENTS.md",
+        "README.md",
+        "docs/readme/README.vi.md",
+        "docs/releasing.md",
+    ];
+    let mut broken = Vec::new();
+    for rel_doc in docs {
+        let doc_path = root.join(rel_doc);
+        let text = fs::read_to_string(&doc_path).unwrap();
+        let base_dir = doc_path.parent().unwrap();
+        for (idx, line) in text.lines().enumerate() {
+            let mut rest = line;
+            while let Some(open) = rest.find("](") {
+                let after = &rest[open + 2..];
+                let Some(close) = after.find(')') else {
+                    break;
+                };
+                let target = after[..close].split('#').next().unwrap_or("").trim();
+                rest = &after[close + 1..];
+                if target.is_empty()
+                    || target.starts_with("http://")
+                    || target.starts_with("https://")
+                    || target.starts_with("mailto:")
+                {
+                    continue;
+                }
+                let resolved = base_dir.join(target);
+                if !resolved.exists() {
+                    broken.push(format!("{rel_doc}:{}: broken link `{target}`", idx + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "Broken relative links in documentation:\n{}",
+        broken.join("\n")
     );
 }

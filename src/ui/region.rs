@@ -49,6 +49,10 @@ pub enum Region {
 }
 
 impl Region {
+    /// Both navigator views: use this instead of `[Region::Rail]` alone for
+    /// state that shows in both the expanded and collapsed sidebar.
+    pub const NAVIGATOR: [Region; 2] = [Region::Rail, Region::CompactRail];
+
     /// Where the busy marks the app's clock steps are drawn
     /// (`ui/spinner.rs`): the navigator's figures and thread cards, the
     /// title bar's tabs, the transcript's fold line, a Bot's figure.

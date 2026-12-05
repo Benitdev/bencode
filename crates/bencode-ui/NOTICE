@@ -4,8 +4,8 @@ Copyright (c) 2026 Ely GPUI Component contributors (LICENSE), as built by
 BenCode from the fork https://github.com/Benitdev/Ely-GPUI-Components at
 rev 0c7b0a80ceebaedecc927bc2ec471521875a8b45.
 
-BenCode keeps only what it uses and changes it freely; see
-docs/migration/ely-removal.md for what was cut and changed.
+BenCode keeps only what it uses and changes it freely; reachability is
+enforced by `scripts/ui-closure.py --check`.
 
 src/selection is adapted from gpui-kit's window text selection
 (gpui-base 0.8.1, src/text_selection.rs, selectable_text.rs and

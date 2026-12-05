@@ -548,10 +548,9 @@ mod tests {
 
 /// The whole path over real OpenSSH: Add machine (the host built here
 /// uploaded), the machine's git, the Explorer, and a turn of a fake Claude
-/// Code. Needs a loopback sshd on port 2299 that sets `HOME` to
-/// `$BENCODE_TEST_SSH_DIR/home` and trusts `client_key` there (see the
-/// remote section of `docs/remote-access.md`), and `cargo build -p
-/// bencode-host` first.
+/// Code. Needs `cargo build -p bencode-host` first and a loopback `sshd` on
+/// `127.0.0.1:2299` with `SetEnv HOME=$BENCODE_TEST_SSH_DIR/home
+/// BENCODE_HOST_KEEP_PATH=1`, `known_hosts`, and `client_key` authorized.
 #[cfg(test)]
 mod loopback {
     use std::os::unix::fs::PermissionsExt as _;

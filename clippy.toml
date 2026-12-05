@@ -1,6 +1,7 @@
 # Root-crate (`bencode`) Clippy rules replacing prose invariants from AGENTS.md.
-# Workspace member crates (`bencode-core`, `bencode-ui`, `bencode-host`) do not
-# inherit this file, so they remain free to use Tokio, raw `gpui::px`, etc.
+# Workspace member crates (`bencode-core`, `bencode-ui`, `bencode-host`) each
+# provide an empty `clippy.toml` override so they remain free to use Tokio,
+# raw `gpui::px`, etc.
 
 disallowed-methods = [
     { path = "gpui::px", reason = "Use crate::ui::scale::px for scaled UI lengths, or crate::ui::scale::real_px for unscaled device/window pixels." },

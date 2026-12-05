@@ -1,5 +1,5 @@
 //! Busy marks drawn over the regions, so the clock that steps them redraws
-//! a mark, not the region it sits in (`docs/regions.md`, stage 3).
+//! a mark, not the region it sits in (`ui/region.rs`).
 //!
 //! A mark is built from a function of the clock (`mark(build, cx)`). Laid
 //! out where it stands, it records its box, clip and text style instead of

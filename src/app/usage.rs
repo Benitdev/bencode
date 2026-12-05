@@ -55,7 +55,7 @@ pub struct UsageTarget {
 
 /// Each account's last usage and the reads running: a model, followed by
 /// the regions that show usage (`Region::Rail`, `CompactRail`, `Bot`), so a
-/// read landing redraws those and not the app (`docs/regions.md`). Settings ›
+/// read landing redraws those and not the app (`ui/region.rs`). Settings ›
 /// Providers observes it while open.
 #[derive(Default)]
 pub struct UsageSnapshots {

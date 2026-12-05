@@ -11,7 +11,7 @@
 //! already has, so nothing waits on a server. A source that needs an app
 //! token or OAuth of its own (Slack, Linear) would be a [`Source`] with its
 //! [`TriggerKind`]s and a poll module answering `Result<Vec<TriggerEvent>,
-//! String>`; `docs/migration/PARITY-BACKLOG.md` keeps that open.
+//! String>`.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;

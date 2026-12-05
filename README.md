@@ -163,7 +163,7 @@ Agents of your own that keep a soul and a memory and look after your projects. H
   and act on native controls exposed through Accessibility. One turn holds access
   at a time. Press ⌘⌥. to revoke access from any app while the shortcut is
   registered. The title bar and Settings also have a Stop button.
-- **Machines:** run agents on another Mac or Linux machine over SSH, with its threads, files, git and terminal in the same window. A turn goes on when the connection drops or BenCode quits ([remote access](docs/remote-access.md)).
+- **Machines:** run agents on another Mac or Linux machine over SSH, with its threads, files, git and terminal in the same window. A turn goes on when the connection drops or BenCode quits (`crates/bencode-host`, `src/remote/`).
 - **Inbox extras:** checks, comments, merge and asking an agent to fix CI on GitHub, each project with its own `gh` account; fields, status and comments edited in place on Backlog; status transitions, comments and ADF ↔ Markdown on Jira Cloud; built-in `bencode-backlog` and `bencode-jira` MCP servers while connected.
 - **Accounts and usage:** several Claude Code and Codex accounts, each thread pinned to one, with 5-hour, weekly and monthly usage at the foot of the navigator. A thread stopped by a usage limit can carry on as another account. Switch between saved Antigravity sign-ins.
 - **Sessions from outside:** Settings › Providers › Import sessions brings in what you ran in Claude Code or Codex as threads you can resume.
@@ -330,22 +330,19 @@ RUST_BACKTRACE=1 cargo run   # print a backtrace on panic
 ```
 bencode/
 ├── Cargo.toml
-├── AGENTS.md            the detailed guide for developers and AI agents
+├── AGENTS.md            principles and verification commands for developers and AI agents
 ├── CHANGELOG.md         changes in each release
 ├── assets/              SVG icons (extra Hugeicons, file icons, provider logos)
+├── clippy.toml          enforced root-crate Clippy rules
 ├── crates/
 │   ├── bencode-core/    what the app and its host share: harnesses, file index, search, remote protocol
 │   ├── bencode-host/    the daemon on a remote machine
 │   └── bencode-ui/      the components, theme and icons
-├── docs/code-map.md     where every module lives
-├── docs/regions.md      how the window is drawn in parts
-├── docs/remote-access.md  machines: connecting, what runs where
-├── docs/migration/      what is left open from the MonoCode port
 ├── docs/releasing.md    how to cut a release
 ├── packaging/           app icon, Info.plist, the .app / .dmg script, the host's archives
 ├── scripts/             launch benchmark, bencode-ui's closure
 ├── site/                landing page (GitHub Pages)
-├── tests/fixtures/      recorded CLI output for parser tests
+├── tests/               recorded CLI fixtures and executable repo invariants (`repo_invariants.rs`)
 ├── vendor/gpui-pre-apple/  GPUI's Metal renderer with the backdrop blur
 ├── vendor/gpui-pre-macos/  GPUI's macOS windows, with the browser's cutouts
 └── src/
@@ -383,7 +380,7 @@ A few core principles:
   SQLite work runs on GPUI's background executor, and views only read a
   snapshot (the `workspace_state` model).
 - **Regions are flat, cached views:** a change redraws only the parts of the
-  window that show it (`docs/regions.md`).
+  window that show it (`src/ui/region.rs`).
 - **Tokio is for harness processes only**
   (`crates/bencode-core/src/harness/runtime.rs`); GPUI's executor has no Tokio
   reactor.
@@ -405,16 +402,16 @@ A few core principles:
 
 ### Contributing
 
-1. Read [`AGENTS.md`](AGENTS.md) before changing code: it has the UI rules and
-   the common pitfalls.
+1. Read [`AGENTS.md`](AGENTS.md) before changing code; architectural invariants
+   are enforced by [`clippy.toml`](clippy.toml) and
+   [`tests/repo_invariants.rs`](tests/repo_invariants.rs).
 2. Check a new feature against the principles in `AGENTS.md`. When MonoCode
    has it, read its source in `reference/monocode` (a symlink, not tracked in
    git) first.
-3. Run `cargo test`, then run the app and exercise what you changed. `AGENTS.md`
-   explains how to take pictures of the window and measure frame and launch
-   cost on a copy of your data.
-4. What is open, sorted by those principles, is in
-   [`docs/migration/PARITY-BACKLOG.md`](docs/migration/PARITY-BACKLOG.md).
+3. Run `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`,
+   and `cargo test --locked`, then run the app and exercise what you changed.
+   See `src/app/snapshot.rs`, `src/app/frame_bench.rs`, and `scripts/startup-bench.py`
+   for off-screen UI snapshots and frame/launch benchmarks on a copied data dir.
 
 ### Releasing
 

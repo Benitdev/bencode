@@ -757,7 +757,7 @@ impl BenCodeApp {
         let menu_focus = cx.focus_handle();
         let menu_keys_focus = menu_focus.clone();
         let weak_app = cx.weak_entity();
-        // Models the regions follow (`docs/regions.md`, stage 5): a change
+        // Models the regions follow (`ui/region.rs`): a change
         // redraws the regions that show it, not the app.
         let usage_data = cx.new(|_| usage::UsageSnapshots::default());
         let inbox_state = cx.new(|_| crate::ui::inbox_view::InboxState::default());

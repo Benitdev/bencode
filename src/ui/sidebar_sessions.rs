@@ -141,7 +141,7 @@ impl BenCodeApp {
                 cx.background_executor().timer(AGE_TICK).await;
                 let ticked = this.update(cx, |app, cx| {
                     if app.is_rail_open || app.compact_rail_active() {
-                        app.redraw_regions(&[Region::Rail, Region::CompactRail], cx);
+                        app.redraw_regions(&Region::NAVIGATOR, cx);
                     }
                 });
                 if ticked.is_err() {

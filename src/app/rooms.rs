@@ -1155,7 +1155,7 @@ impl BenCodeApp {
                 Some("Stopped at gate by user."),
                 cx,
             );
-            self.redraw_regions(&[Region::Rail, Region::CompactRail], cx);
+            self.redraw_regions(&Region::NAVIGATOR, cx);
             self.redraw_thread(session_id, cx);
             cx.notify();
             return;

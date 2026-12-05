@@ -160,7 +160,7 @@ Agent của riêng bạn, có soul và bộ nhớ, trông coi các project. Giao
   có thể quản lý cửa sổ, chụp riêng cửa sổ, dùng các điều khiển Accessibility,
   giữ và nhả phím hoặc nút chuột và kéo giữa các màn hình. Dừng bằng ⌘⌥. khi
   phím tắt toàn hệ thống đang hoạt động, hoặc dùng nút Stop trên thanh tiêu đề.
-- **Máy từ xa:** chạy agent trên máy Mac hoặc Linux khác qua SSH, thread, file, git và terminal của máy đó nằm ngay trong cùng cửa sổ. Lượt chạy vẫn tiếp tục khi mất kết nối hay khi thoát BenCode ([tài liệu, tiếng Anh](../remote-access.md)).
+- **Máy từ xa:** chạy agent trên máy Mac hoặc Linux khác qua SSH, thread, file, git và terminal của máy đó nằm ngay trong cùng cửa sổ. Lượt chạy vẫn tiếp tục khi mất kết nối hay khi thoát BenCode (`crates/bencode-host`, `src/remote/`).
 - **Thêm cho Inbox:** checks, bình luận, merge và nhờ agent sửa CI trên GitHub, mỗi project dùng tài khoản `gh` riêng; sửa trường, trạng thái và bình luận ngay tại chỗ trên Backlog; chuyển trạng thái, bình luận và chuyển đổi ADF ↔ Markdown trên Jira Cloud; kèm sẵn MCP server `bencode-backlog` và `bencode-jira` khi kết nối.
 - **Tài khoản và mức dùng:** nhiều tài khoản Claude Code và Codex, mỗi thread gắn với một tài khoản, mức dùng 5 giờ, tuần và tháng hiện ở chân navigator. Thread bị dừng vì hết hạn mức có thể chạy tiếp bằng tài khoản khác. Chuyển qua lại giữa các lần đăng nhập Antigravity đã lưu.
 - **Session từ bên ngoài:** Settings › Providers › Import sessions đưa những gì bạn đã chạy trong Claude Code hoặc Codex vào thành thread và tiếp tục được.
@@ -314,15 +314,15 @@ xử lý một lượt chat.
 
 ### Đóng góp
 
-1. Đọc [`AGENTS.md`](../../AGENTS.md) trước khi sửa code.
+1. Đọc [`AGENTS.md`](../../AGENTS.md) trước khi sửa code; các bất biến kiến
+   trúc được kiểm tự động trong `clippy.toml` và `tests/repo_invariants.rs`.
 2. Đối chiếu tính năng mới với các nguyên tắc trong `AGENTS.md`. Nếu MonoCode
    đã có, đọc mã nguồn của nó trong `reference/monocode` (một symlink, không
    được git theo dõi) trước.
-3. Chạy `cargo test`, rồi chạy ứng dụng và thử đúng phần bạn đã sửa. `AGENTS.md`
-   có hướng dẫn chụp ảnh cửa sổ và đo chi phí khung hình, khởi động trên bản sao
-   dữ liệu của bạn.
-4. Những việc còn mở, sắp theo các nguyên tắc đó, nằm trong
-   [`docs/migration/PARITY-BACKLOG.md`](../migration/PARITY-BACKLOG.md).
+3. Chạy `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`
+   và `cargo test --locked`, rồi chạy ứng dụng và thử đúng phần bạn đã sửa. Xem
+   `src/app/snapshot.rs`, `src/app/frame_bench.rs` và `scripts/startup-bench.py`
+   để chụp ảnh cửa sổ hoặc đo chi phí khung hình và khởi động trên bản sao dữ liệu.
 
 ### Phát hành
 
