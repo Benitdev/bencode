@@ -139,9 +139,15 @@ impl BenCodeApp {
     /// What the app knows about a thread's run (the Agents section's view).
     pub(crate) fn run_flags(&self, id: &str) -> RunFlags {
         let run = self.runs.get(id);
+        let room_gate = self
+            .rooms
+            .runs
+            .get(id)
+            .is_some_and(|r| r.waiting_gate().is_some());
         RunFlags {
-            busy: run.is_some(),
-            needs_approval: run.is_some_and(|run| run.pending_permission().is_some()),
+            busy: run.is_some() || room_gate,
+            needs_approval: room_gate
+                || run.is_some_and(|run| run.pending_permission().is_some()),
             unseen_finished: self.unseen_agent_outcomes.get(id).copied(),
         }
     }

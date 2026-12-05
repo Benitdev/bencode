@@ -131,6 +131,7 @@ impl BenCodeApp {
                 session: conversation.clone(),
                 bot: bot.to_string(),
                 own: true,
+                room_session: None,
             };
             let request_id = start_request_id(&task.id);
             let session = format!("app-{conversation}-{request_id}");

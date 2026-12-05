@@ -202,7 +202,12 @@ impl BenCodeApp {
 
     fn agents_listed(&self, bots: bool) -> Vec<LiveAgent> {
         let unseen = &self.unseen_agent_outcomes;
-        if self.runs.is_empty() && unseen.is_empty() {
+        let has_room_gate = self
+            .rooms
+            .runs
+            .values()
+            .any(|r| r.waiting_gate().is_some());
+        if self.runs.is_empty() && unseen.is_empty() && !has_room_gate {
             return Vec::new();
         }
         let mut agents: Vec<LiveAgent> = self
@@ -220,7 +225,15 @@ impl BenCodeApp {
         if owner.is_some() && !bots {
             return None;
         }
-        let agent = live_agent(session, self.run_flags(&session.id))?;
+        let mut agent = live_agent(session, self.run_flags(&session.id))?;
+        if let Some(room_state) = self.rooms.runs.get(&session.id) {
+            if let Some(gate) = room_state.waiting_gate() {
+                agent.activity = format!("Gate: {}", gate.title);
+            } else if let Some(bot_id) = room_state.active_bot_id.as_deref() {
+                let name = crate::bots::rooms::bot_label(bot_id, &self.settings.bots);
+                agent.activity = format!("@{name} · {}", agent.activity);
+            }
+        }
         let Some(bot_id) = owner else {
             return Some(agent);
         };
@@ -251,11 +264,20 @@ impl BenCodeApp {
 
     /// A stable list of the threads that can be opened to answer a request.
     pub(crate) fn waiting_agents(&self) -> Vec<LiveAgent> {
-        let mut agents: Vec<_> = self
+        let mut ids: Vec<String> = self
             .runs
             .iter()
             .filter(|(_, run)| run.pending_permission().is_some())
-            .filter_map(|(id, _)| self.sessions.iter().find(|session| session.id == *id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for (id, state) in &self.rooms.runs {
+            if state.waiting_gate().is_some() && !ids.contains(id) {
+                ids.push(id.clone());
+            }
+        }
+        let mut agents: Vec<_> = ids
+            .iter()
+            .filter_map(|id| self.sessions.iter().find(|session| session.id == *id))
             .filter_map(|session| self.listed_agent(session, true))
             .filter(|agent| agent.needs_approval)
             .collect();
@@ -264,23 +286,35 @@ impl BenCodeApp {
     }
 
     pub(crate) fn select_waiting_agent(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(request) = self.pending_permission_for(id) else {
-            return;
-        };
-        let question = request.tool == crate::app::QUESTION_TOOL;
-        self.select_live_agent(id, cx);
-        // A habit's run asks in its Bot's chat, which ends on the request.
-        let shown = match self.habits.runs.get(id) {
-            Some(run) => run.bot_session.clone(),
-            None => {
-                self.question_focus_wanted = question;
-                id.to_string()
+        if let Some(request) = self.pending_permission_for(id) {
+            let question = request.tool == crate::app::QUESTION_TOOL;
+            self.select_live_agent(id, cx);
+            // A habit's run asks in its Bot's chat, which ends on the request.
+            let shown = match self.habits.runs.get(id) {
+                Some(run) => run.bot_session.clone(),
+                None => {
+                    self.question_focus_wanted = question;
+                    id.to_string()
+                }
+            };
+            if let Some(view) = self.transcripts.get(&shown) {
+                view.list.scroll_to_end();
             }
-        };
-        if let Some(view) = self.transcripts.get(&shown) {
-            view.list.scroll_to_end();
+            self.redraw_thread(&shown, cx);
+            return;
         }
-        self.redraw_thread(&shown, cx);
+        if self
+            .rooms
+            .runs
+            .get(id)
+            .is_some_and(|r| r.waiting_gate().is_some())
+        {
+            self.select_live_agent(id, cx);
+            if let Some(view) = self.transcripts.get(id) {
+                view.list.scroll_to_end();
+            }
+            self.redraw_thread(id, cx);
+        }
     }
 
     pub(crate) fn select_next_waiting_agent(&mut self, cx: &mut Context<Self>) {

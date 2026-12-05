@@ -47,9 +47,9 @@ pub struct BacklogState {
 impl BenCodeApp {
     /// How a turn's agent reaches Backlog: only while it is connected, so
     /// the tools cost no tokens otherwise.
-    pub(crate) fn backlog_mcp_launch(&self) -> Option<bencode_core::mcp::McpLaunch> {
+    pub(crate) fn backlog_mcp_launch(&self, read_only: bool) -> Option<bencode_core::mcp::McpLaunch> {
         self.backlog.account.as_ref()?;
-        backlog::mcp::launch(self.backlog.mcp_git)
+        backlog::mcp::launch(self.backlog.mcp_git, read_only)
             .map_err(|err| log::warn!("Backlog tools are off for this turn: {err:#}"))
             .ok()
     }

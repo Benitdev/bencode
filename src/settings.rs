@@ -195,6 +195,10 @@ pub struct AppSettings {
     /// name and the settings written before still read.
     #[serde(rename = "monos")]
     pub bots: Vec<crate::bots::Bot>,
+    /// Named teams of Bots that collaborate in one shared thread and worktree
+    /// (`bots/rooms.rs`). BenCode's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bot_rooms: Vec<crate::bots::rooms::BotRoom>,
     /// The floating Bot chat's width and height as last left, before the
     /// interface scale; `None` is the default. BenCode's own.
     #[serde(rename = "monoFloatSize")]
@@ -440,6 +444,24 @@ mod tests {
                     context_hash: "abc".into(),
                     memory_hash: "def".into(),
                 }),
+                ..Default::default()
+            }],
+            bot_rooms: vec![crate::bots::rooms::BotRoom {
+                id: "room-1".into(),
+                name: "Squad".into(),
+                members: vec![
+                    crate::bots::rooms::RoomMember {
+                        bot_id: "mono-1".into(),
+                        role: "Coder".into(),
+                    },
+                    crate::bots::rooms::RoomMember {
+                        bot_id: "mono-2".into(),
+                        role: "Reviewer".into(),
+                    },
+                ],
+                entry_bot_id: "mono-1".into(),
+                turn_budget: 6,
+                require_gate_before_external: true,
                 ..Default::default()
             }],
             bot_float_size: Some([480.0, 620.0]),

@@ -223,6 +223,7 @@ pub(crate) fn staged_run(id: u64, pending: Option<PermissionRequest>) -> AgentRu
         background: Vec::new(),
         answered: true,
         remote: None,
+        room_speaker: None,
     }
 }
 

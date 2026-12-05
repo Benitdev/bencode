@@ -264,15 +264,22 @@ pub(super) fn settings_differ(draft: &AutomationRow, auto: &AutomationRow) -> bo
         || draft.session_folder_id != auto.session_folder_id
         || draft.runtime_mode != auto.runtime_mode
         || draft.missed_run_grace_minutes != auto.missed_run_grace_minutes
+        || draft.room_id != auto.room_id
+        || draft.room_turn_budget != auto.room_turn_budget
 }
 
-/// MonoCode's `valid`: a name, instructions, a project, a model, and valid
-/// event trigger targets.
+/// MonoCode's `valid`: a name, instructions, a project, a model (or Bot Room),
+/// and valid event trigger targets.
 pub fn draft_is_valid(draft: &AutomationRow) -> bool {
+    let has_target = !draft.model.is_empty()
+        || draft
+            .room_id
+            .as_deref()
+            .is_some_and(|id| !id.trim().is_empty());
     !draft.name.trim().is_empty()
         && !draft.prompt.trim().is_empty()
         && !draft.cwd.is_empty()
-        && !draft.model.is_empty()
+        && has_target
         && schedule::event_triggers(draft)
             .iter()
             .all(|trigger| trigger.validation_error().is_none())
@@ -298,6 +305,42 @@ impl BenCodeApp {
         self.ensure_tracker_projects_loaded(cx);
         self.refresh_automations(cx);
         cx.notify();
+    }
+
+    pub(crate) fn set_automation_room(&mut self, room_id: Option<String>, cx: &mut Context<Self>) {
+        if let Some(draft) = self.automations.draft.as_mut() {
+            let room_id = room_id.filter(|id| !id.trim().is_empty());
+            draft.room_id = room_id.clone();
+            if room_id.is_some() {
+                // Multi-Bot rooms default to a fresh shared worktree per run.
+                draft.workspace_mode = Some(WorkingCopy::Worktree.id().to_string());
+                draft.reuse_session = Some(false);
+            } else {
+                draft.room_turn_budget = None;
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn step_automation_room_budget(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let default_budget = self
+            .automations
+            .draft
+            .as_ref()
+            .and_then(|d| d.room_id.as_deref())
+            .and_then(|id| self.room_by_id(id))
+            .map_or(crate::bots::rooms::DEFAULT_TURN_BUDGET, |r| {
+                r.clamped_budget()
+            });
+        if let Some(draft) = self.automations.draft.as_mut() {
+            let current = draft.room_turn_budget.unwrap_or(default_budget) as i32;
+            let next = (current + delta).clamp(
+                crate::bots::rooms::MIN_TURN_BUDGET as i32,
+                crate::bots::rooms::MAX_TURN_BUDGET as i32,
+            ) as u32;
+            draft.room_turn_budget = Some(next);
+            cx.notify();
+        }
     }
 
     /// Loads Backlog and Jira project lists when connected and not yet cached,

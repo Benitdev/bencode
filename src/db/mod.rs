@@ -131,6 +131,13 @@ pub struct AutomationRow {
     /// the one after it. BenCode's own: it lapses once that time passes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skipped_run_at: Option<i64>,
+    /// When set, runs launch a multi-Bot Room (`bots/rooms.rs`) on the shared
+    /// worktree instead of a single model/harness thread. BenCode's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
+    /// Optional per-automation override for the Room's turn budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_turn_budget: Option<u32>,
     /// Every MonoCode field BenCode does not model (modelSettings, ...).
     #[serde(flatten, default)]
     pub extra: Map<String, Value>,

@@ -159,6 +159,10 @@ pub const FIELDS: &[(&str, &[&str])] = &[
     ("report.ask", &["question", "options", "timeoutMs"]),
     ("report.wait", &["askId", "timeoutMs"]),
     ("report.escalate", &["reason"]),
+    ("room.mention", &["bot", "message"]),
+    ("room.gate", &["title", "summary", "choices"]),
+    ("room.done", &["summary"]),
+    ("room.status", &[]),
     (
         "chat.card",
         &[

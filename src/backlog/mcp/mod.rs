@@ -28,6 +28,7 @@ use super::{Config, Project, StatusOption, call, require_config, text};
 use crate::mcp::server::{self, Reply, Server};
 
 const MCP_ARG: &str = "--backlog-mcp";
+const READ_ONLY_ARG: &str = "--read-only";
 /// Toolsets enabled for agent turns by default: everything except Backlog's
 /// built-in Git/PR tools, keeping Backlog + Computer Use + Browser inside
 /// Antigravity's eager MCP schema budget so core issue tools never drop.
@@ -126,8 +127,11 @@ pub fn run_from_args() -> Option<i32> {
     }
     let mut toolsets_arg: Option<String> = None;
     let mut default_toolsets_arg: Option<String> = None;
+    let mut read_only = false;
     while let Some(arg) = args.next() {
-        if let Some(rest) = arg.strip_prefix("--toolsets=") {
+        if arg == READ_ONLY_ARG {
+            read_only = true;
+        } else if let Some(rest) = arg.strip_prefix("--toolsets=") {
             toolsets_arg = Some(rest.to_string());
         } else if arg == "--toolsets" || arg == "--enable-toolsets" {
             toolsets_arg = args.next();
@@ -149,12 +153,13 @@ pub fn run_from_args() -> Option<i32> {
     );
     let server = Backlog {
         enabled: EnabledToolsets::from_spec(&spec),
+        read_only,
     };
     Some(server::run(&server))
 }
 
 /// How an agent CLI starts the server.
-pub fn launch(include_git: bool) -> anyhow::Result<bencode_core::mcp::McpLaunch> {
+pub fn launch(include_git: bool, read_only: bool) -> anyhow::Result<bencode_core::mcp::McpLaunch> {
     use anyhow::Context as _;
     let exe = std::env::current_exe().context("cannot find BenCode's executable")?;
     let mut args = vec![MCP_ARG.to_string()];
@@ -163,6 +168,9 @@ pub fn launch(include_git: bool) -> anyhow::Result<bencode_core::mcp::McpLaunch>
         // or `ENABLE_TOOLSETS` still take precedence over the app's default.
         args.push(format!("--default-toolsets={DEFAULT_APP_TOOLSETS}"));
     }
+    if read_only {
+        args.push(READ_ONLY_ARG.to_string());
+    }
     Ok(bencode_core::mcp::McpLaunch {
         name: bencode_core::mcp::BACKLOG_SERVER.to_string(),
         command: exe.to_string_lossy().into_owned(),
@@ -170,8 +178,32 @@ pub fn launch(include_git: bool) -> anyhow::Result<bencode_core::mcp::McpLaunch>
     })
 }
 
+/// Fail-closed allowlist of read-only Backlog MCP tools.
+fn is_read_only_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "backlog_get_space"
+            | "backlog_list_projects"
+            | "backlog_get_project"
+            | "backlog_search_issues"
+            | "backlog_get_issue"
+            | "backlog_get_attachment"
+            | "backlog_list_wikis"
+            | "backlog_get_wiki"
+            | "backlog_get_document_tree"
+            | "backlog_list_documents"
+            | "backlog_get_document"
+            | "backlog_list_git_repositories"
+            | "backlog_list_pull_requests"
+            | "backlog_get_pull_request"
+            | "backlog_list_notifications"
+            | "backlog_list_watchings"
+    )
+}
+
 struct Backlog {
     enabled: EnabledToolsets,
+    read_only: bool,
 }
 
 impl Server for Backlog {
@@ -180,24 +212,36 @@ impl Server for Backlog {
     }
 
     fn instructions(&self) -> &'static str {
-        "These tools reach the Nulab Backlog space the user connected in BenCode, the app \
-        the user is talking to you from, as the user. They cover the space, projects (members, \
-        statuses, types, categories, milestones, custom fields), issues, comments, attachments, \
-        related issues, wikis, documents, Git repositories, pull requests, notifications and \
-        watchings. When the user names a Backlog issue (PROJ-123, or a link to …/view/PROJ-123), \
-        read it with backlog_get_issue (comments: true for its discussion) before working on it. \
-        Use backlog_search_issues to list/filter issues (pass includeClosed: true or statuses to \
-        include resolved/closed ones), backlog_get_space (activities: true, user: \"me\") for \
-        recent user updates, and backlog_get_project to discover a project's members, categories, \
-        milestones, issue types and custom fields. Perform write operations (create, update, \
-        delete, comment, mark read, watch) only when the user asked you to."
+        if self.read_only {
+            "Connected to Nulab Backlog in READ-ONLY mode (gated room run). You may inspect \
+             space, projects, issues, comments, attachments, wikis and documents, but all write \
+             tools are locked until the user approves a room gate."
+        } else {
+            "These tools reach the Nulab Backlog space the user connected in BenCode, the app \
+            the user is talking to you from, as the user. They cover the space, projects (members, \
+            statuses, types, categories, milestones, custom fields), issues, comments, attachments, \
+            related issues, wikis, documents, Git repositories, pull requests, notifications and \
+            watchings. When the user names a Backlog issue (PROJ-123, or a link to …/view/PROJ-123), \
+            read it with backlog_get_issue (comments: true for its discussion) before working on it. \
+            Use backlog_search_issues to list/filter issues (pass includeClosed: true or statuses to \
+            include resolved/closed ones), backlog_get_space (activities: true, user: \"me\") for \
+            recent user updates, and backlog_get_project to discover a project's members, categories, \
+            milestones, issue types and custom fields. Perform write operations (create, update, \
+            delete, comment, mark read, watch) only when the user asked you to."
+        }
     }
 
     fn tools(&self) -> Value {
         Value::Array(
             schemas::all_tools()
                 .into_iter()
-                .filter(|(toolset, _)| self.enabled.contains(*toolset))
+                .filter(|(toolset, schema)| {
+                    self.enabled.contains(*toolset)
+                        && (!self.read_only
+                            || schema["name"]
+                                .as_str()
+                                .is_some_and(is_read_only_tool))
+                })
                 .map(|(_, schema)| schema)
                 .collect(),
         )
@@ -208,6 +252,11 @@ impl Server for Backlog {
             && !self.enabled.contains(toolset)
         {
             return Reply::error(format!("Tool {tool} is disabled by toolset configuration"));
+        }
+        if self.read_only && !is_read_only_tool(tool) {
+            return Reply::error(format!(
+                "Tool {tool} is locked in read-only mode until the user approves a room gate."
+            ));
         }
         // Special-case attachment download so raster images return native MCP image content.
         if tool == "backlog_get_attachment" {
@@ -872,6 +921,7 @@ mod tests {
         }
         let full = Backlog {
             enabled: EnabledToolsets::all(),
+            read_only: false,
         };
         let reply =
             server::handle(&full, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
@@ -894,6 +944,7 @@ mod tests {
         );
         let default_app = Backlog {
             enabled: EnabledToolsets::from_spec(DEFAULT_APP_TOOLSETS),
+            read_only: false,
         };
         let default_reply = server::handle(
             &default_app,
@@ -911,6 +962,7 @@ mod tests {
     fn tools_are_listed_with_schemas_and_toolset_filtering_works() {
         let full = Backlog {
             enabled: EnabledToolsets::all(),
+            read_only: false,
         };
         let reply =
             server::handle(&full, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
@@ -938,6 +990,7 @@ mod tests {
         // Filtered server exposes only the selected toolsets and rejects others.
         let wiki_only = Backlog {
             enabled: EnabledToolsets::from_spec("wiki"),
+            read_only: false,
         };
         let filtered = server::handle(
             &wiki_only,
@@ -989,8 +1042,8 @@ mod tests {
             resolve_toolsets_spec(None, Some("  "), None, Some(DEFAULT_APP_TOOLSETS)),
             DEFAULT_APP_TOOLSETS
         );
-        // `launch(false)` emits `--default-toolsets=...`, never overriding env.
-        let launched = launch(false).unwrap();
+        // `launch(false, false)` emits `--default-toolsets=...`, never overriding env.
+        let launched = launch(false, false).unwrap();
         assert!(
             launched
                 .args
@@ -1112,5 +1165,28 @@ mod tests {
         );
         assert!(super::super::require_segment("../etc", "repo").is_err());
         assert!(super::super::require_segment("a/b", "repo").is_err());
+    }
+
+    #[test]
+    fn read_only_mode_hides_and_blocks_write_tools() {
+        let server = Backlog {
+            enabled: EnabledToolsets::all(),
+            read_only: true,
+        };
+        let advertised: Vec<String> = server
+            .tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert!(advertised.contains(&"backlog_get_issue".to_string()));
+        assert!(advertised.contains(&"backlog_search_issues".to_string()));
+        assert!(!advertised.contains(&"backlog_add_comment".to_string()));
+        assert!(!advertised.contains(&"backlog_update_issue".to_string()));
+        assert!(!advertised.contains(&"backlog_create_pull_request".to_string()));
+        assert!(!server.call("backlog_add_comment", &json!({})).ok);
+        assert!(!server.call("backlog_update_issue", &json!({})).ok);
+        assert!(!server.call("backlog_delete_issue", &json!({})).ok);
     }
 }

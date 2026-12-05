@@ -47,6 +47,35 @@ pub const NEW_SESSION_TITLE: &str = "New AI Thread";
 
 /// One in-flight agent turn; each thread runs its own. `id` guards against
 /// late events from a run that was already stopped or superseded.
+/// Per-turn harness/model/session override when a Bot speaks inside a Room
+/// thread (`app/rooms.rs`), keeping each Bot's provider session isolated.
+#[derive(Clone, Debug)]
+pub struct RoomTurnOverride {
+    pub bot_id: String,
+    pub bot_name: String,
+    pub handoff_from: Option<String>,
+    pub handoff_from_name: Option<String>,
+    pub harness: String,
+    pub model: String,
+    pub model_settings: Option<serde_json::Map<String, Value>>,
+    pub provider_session_id: Option<String>,
+    pub provider_account_id: Option<String>,
+    pub permission_mode: Option<PermissionMode>,
+    pub system_prompt: Option<String>,
+}
+
+/// Speaker metadata attached to a live `AgentRun` during a Room turn.
+#[derive(Clone, Debug)]
+pub struct RoomSpeakerInfo {
+    pub bot_id: String,
+    pub bot_name: String,
+    pub handoff_from: Option<String>,
+    pub handoff_from_name: Option<String>,
+    pub harness: String,
+    pub model: String,
+    pub stamped_handoff: bool,
+}
+
 /// What one turn sends: the text, attached files, and MonoCode Plan mode.
 #[derive(Clone, Debug, Default)]
 pub struct TurnInput {
@@ -67,6 +96,8 @@ pub struct TurnInput {
     /// Sent with nobody there to answer (an automation, a bot's habit or
     /// its report): the turn is not offered the desktop.
     pub unattended: bool,
+    /// Per-turn override when a Bot speaks in a Room thread.
+    pub room_override: Option<RoomTurnOverride>,
 }
 
 /// Claude's clarifying-question tool, answered in the composer.
@@ -107,6 +138,8 @@ pub struct AgentRun {
     /// A turn a machine runs (`remote::spawn`): quitting leaves it running
     /// there, and the next launch follows it again (`app/remote_runs.rs`).
     pub remote: Option<crate::app::remote_runs::RemoteRunRef>,
+    /// Active Bot speaker when this run belongs to a Bot Room thread.
+    pub room_speaker: Option<RoomSpeakerInfo>,
 }
 
 impl AgentRun {
@@ -142,6 +175,7 @@ struct RunRequest {
     plan: bool,
     purpose: RunPurpose,
     unattended: bool,
+    room_override: Option<RoomTurnOverride>,
 }
 
 /// The command a harness compacts its context with, and MonoCode's
@@ -704,6 +738,7 @@ impl BenCodeApp {
             untrusted_suffix: None,
             extra: Default::default(),
             unattended: false,
+            room_override: None,
         };
         self.sync_prompt_placeholder(cx);
         self.prompt_input
@@ -887,6 +922,7 @@ impl BenCodeApp {
             untrusted_suffix: None,
             extra: Default::default(),
             unattended: false,
+            room_override: None,
         })
     }
 
@@ -912,17 +948,26 @@ impl BenCodeApp {
     }
 
     pub fn send_turn(&mut self, session_id: &str, input: TurnInput, cx: &mut Context<Self>) {
+        if input.room_override.is_none() && self.is_room_run(session_id) {
+            self.send_room_user_message(session_id, input, cx);
+            return;
+        }
         if let Some(why) = self.turn_blocked(session_id) {
             log::warn!("thread {session_id} {why}; turn not sent");
             return;
         }
         // Before the prompt lands: a thread with a user block and no account
         // reads as one from before accounts, and would run as the default.
-        let pinned = self.pin_session_account(session_id);
+        let pinned = if input.room_override.is_some() {
+            Ok(())
+        } else {
+            self.pin_session_account(session_id)
+        };
         // Another agent picked mid-thread starts with the recap
         // (`transfer.rs`); a Bot briefs its own, a card or a prompt of its
         // own says what the agent reads.
-        let transfer = (input.card.is_none()
+        let transfer = (input.room_override.is_none()
+            && input.card.is_none()
             && input.agent_prompt.is_none()
             && !self.is_bot_session(session_id))
         .then(|| self.sessions.iter().find(|s| s.id == session_id))
@@ -1007,6 +1052,7 @@ impl BenCodeApp {
             plan: input.plan,
             purpose: RunPurpose::Turn,
             unattended: input.unattended,
+            room_override: input.room_override,
         };
         self.start_run(session_id, request, pinned, cx);
         let link_source = if has_untrusted_suffix {
@@ -1047,6 +1093,7 @@ impl BenCodeApp {
             plan: false,
             purpose: RunPurpose::Compact,
             unattended: false,
+            room_override: None,
         };
         let pinned = self.pin_session_account(session_id);
         self.start_run(session_id, request, pinned, cx);
@@ -1061,7 +1108,13 @@ impl BenCodeApp {
         pinned: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        let mode = self.session_permission_mode(self.sessions.iter().find(|s| s.id == session_id));
+        let mode = request
+            .room_override
+            .as_ref()
+            .and_then(|o| o.permission_mode)
+            .unwrap_or_else(|| {
+                self.session_permission_mode(self.sessions.iter().find(|s| s.id == session_id))
+            });
         // A Bot's turn reaches the app through `bencode app`.
         let app = self
             .sessions
@@ -1069,12 +1122,17 @@ impl BenCodeApp {
             .find(|s| s.id == session_id)
             .map(|s| s.work_dir().to_string())
             .and_then(|cwd| self.app_access_for(session_id, &cwd));
-        if app.is_some() {
+        if app.is_some() && !self.is_room_run(session_id) {
             // A session a Bot started is watched for silence while it works.
             self.follow_worker_turn(session_id, cx);
         }
         // A Bot's standing rules, for a harness that holds them.
-        let system_prompt = self.bot_system_prompt(session_id);
+        let system_prompt = request
+            .room_override
+            .as_ref()
+            .and_then(|o| o.system_prompt.clone())
+            .or_else(|| self.bot_system_prompt(session_id));
+        let mcp_read_only = self.room_mcp_read_only(session_id);
         let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
             return;
         };
@@ -1099,7 +1157,13 @@ impl BenCodeApp {
         let browser_turn = browser.as_ref().map(|(_, token)| token.clone());
         let spawn = pinned
             .and_then(|()| {
-                spawn_request(session, &request.prompt, mode, self.claude_hooks_disabled)
+                spawn_request_with_override(
+                    session,
+                    request.room_override.as_ref(),
+                    &request.prompt,
+                    mode,
+                    self.claude_hooks_disabled,
+                )
             })
             .map(|spawn| SpawnRequest {
                 attachments: request.attachments.clone(),
@@ -1109,8 +1173,8 @@ impl BenCodeApp {
                 mcp_servers: if request.purpose == RunPurpose::Turn && !remote {
                     [
                         browser.map(|(launch, _)| launch),
-                        self.backlog_mcp_launch(),
-                        self.jira_mcp_launch(),
+                        self.backlog_mcp_launch(mcp_read_only),
+                        self.jira_mcp_launch(mcp_read_only),
                         computer.map(|(launch, _)| launch),
                     ]
                     .into_iter()
@@ -1164,6 +1228,15 @@ impl BenCodeApp {
                     run.can_steer = steers && request.purpose == RunPurpose::Turn;
                     run.purpose = request.purpose;
                     run.remote = remote.clone();
+                    run.room_speaker = request.room_override.as_ref().map(|o| RoomSpeakerInfo {
+                        bot_id: o.bot_id.clone(),
+                        bot_name: o.bot_name.clone(),
+                        handoff_from: o.handoff_from.clone(),
+                        handoff_from_name: o.handoff_from_name.clone(),
+                        harness: o.harness.clone(),
+                        model: o.model.clone(),
+                        stamped_handoff: false,
+                    });
                 }
                 if let Some(remote) = remote {
                     self.remember_remote_run(
@@ -1188,6 +1261,9 @@ impl BenCodeApp {
                     finish_turn(session, now);
                 }
                 self.persist_session(session_id);
+                if self.is_room_run(session_id) {
+                    self.on_room_turn_failed(session_id, &message, cx);
+                }
             }
         }
         cx.notify();
@@ -1224,6 +1300,7 @@ impl BenCodeApp {
                 background: Vec::new(),
                 answered: false,
                 remote: None,
+                room_speaker: None,
             },
         );
 
@@ -1379,7 +1456,20 @@ impl BenCodeApp {
                 if save {
                     run.last_saved = Instant::now();
                 }
-                if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+                let room_speaker = run.room_speaker.clone();
+                let mut stamped_handoff = false;
+                if let Some(ref speaker) = room_speaker
+                    && let AgentEvent::SessionStarted {
+                        provider_session_id,
+                    } = event
+                {
+                    self.record_room_provider_session(
+                        session_id,
+                        &speaker.bot_id,
+                        provider_session_id,
+                    );
+                } else if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id)
+                {
                     if let Some((paths, completed)) = checkpoint.filter(|_| tracked) {
                         let cwd = session.work_dir();
                         if completed {
@@ -1388,7 +1478,55 @@ impl BenCodeApp {
                             self.checkpoints.prepare(session_id, cwd, paths);
                         }
                     }
+                    let before = session.blocks.len();
                     apply_event(session, event, now_ms());
+                    if let Some(ref speaker) = room_speaker
+                        && session.blocks.len() > before
+                    {
+                        let mut first_handoff = !speaker.stamped_handoff;
+                        for block in &mut session.blocks[before..] {
+                            let b = Arc::make_mut(block);
+                            if matches!(b.role.as_str(), "assistant" | "reasoning" | "tool") {
+                                b.extra.insert(
+                                    crate::bots::rooms::SPEAKER_KEY.into(),
+                                    json!(speaker.bot_id),
+                                );
+                                b.extra.insert(
+                                    crate::bots::rooms::SPEAKER_NAME_KEY.into(),
+                                    json!(speaker.bot_name),
+                                );
+                                if b.role == "assistant" {
+                                    b.turn_model = Some(TurnModel {
+                                        harness: Some(speaker.harness.clone()),
+                                        id: Some(speaker.model.clone()),
+                                        name: Some(catalog::label_for(&speaker.model)),
+                                    });
+                                    if first_handoff {
+                                        if let Some(ref from) = speaker.handoff_from {
+                                            b.extra.insert(
+                                                crate::bots::rooms::HANDOFF_FROM_KEY.into(),
+                                                json!(from),
+                                            );
+                                        }
+                                        if let Some(ref from_name) = speaker.handoff_from_name {
+                                            b.extra.insert(
+                                                crate::bots::rooms::HANDOFF_FROM_NAME_KEY.into(),
+                                                json!(from_name),
+                                            );
+                                        }
+                                        first_handoff = false;
+                                        stamped_handoff = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if stamped_handoff
+                    && let Some(run) = self.current_run(session_id, run_id)
+                    && let Some(speaker) = run.room_speaker.as_mut()
+                {
+                    speaker.stamped_handoff = true;
                 }
                 if save {
                     self.persist_session(session_id);
@@ -1442,7 +1580,10 @@ impl BenCodeApp {
             }
         }
         self.persist_session(session_id);
-        self.close_automation_run(&run, automation_status(run.outcome), cx);
+        let is_room = self.is_room_run(session_id);
+        if !is_room {
+            self.close_automation_run(&run, automation_status(run.outcome), cx);
+        }
         if run.purpose == RunPurpose::Turn {
             // A turn that ended badly after the provider answered it still
             // reached the provider, context and all.
@@ -1453,6 +1594,20 @@ impl BenCodeApp {
         }
         if compacted {
             self.forget_bot_context(session_id, cx);
+        }
+        if is_room && run.purpose == RunPurpose::Turn {
+            let accepted = run.outcome == Some(DoneStatus::Completed) || run.answered;
+            let room_continues =
+                self.on_room_turn_settled(session_id, run.outcome, accepted, cx);
+            self.workspace_mut(cx, |cache| cache.turn_ended.insert(session_id.to_string()));
+            self.refresh_workspace(cx);
+            self.load_session_review(session_id, cx);
+            self.refresh_git_actions(session_id, cx);
+            if !room_continues {
+                self.announce_turn_finished(session_id, cx);
+            }
+            cx.notify();
+            return;
         }
         if run.purpose == RunPurpose::Turn {
             self.note_bot_reply(session_id, cx);
@@ -1523,7 +1678,11 @@ impl BenCodeApp {
         self.record_agent_outcome(session_id, DoneStatus::Cancelled);
         self.drop_bot_context(session_id);
         self.note_bot_turn_end(session_id, None);
-        self.close_automation_run(&run, RunStatus::Cancelled, cx);
+        if self.is_room_run(session_id) {
+            self.on_room_turn_stopped(session_id, cx);
+        } else {
+            self.close_automation_run(&run, RunStatus::Cancelled, cx);
+        }
         self.session_turn_stopped(session_id, cx);
         if let Some(thread) = self.threads.get_mut(session_id)
             && !thread.queue.is_empty()
@@ -1730,38 +1889,58 @@ impl BenCodeApp {
     }
 }
 
+#[cfg(test)]
 fn spawn_request(
     session: &SessionRow,
     prompt: &str,
     mode: PermissionMode,
     disable_hooks: bool,
 ) -> Result<SpawnRequest, String> {
-    let harness = HarnessKind::from_id(&session.harness).ok_or_else(|| {
-        format!(
-            "BenCode cannot drive the `{}` harness yet.",
-            session.harness
-        )
-    })?;
+    spawn_request_with_override(session, None, prompt, mode, disable_hooks)
+}
+
+fn spawn_request_with_override(
+    session: &SessionRow,
+    room_override: Option<&RoomTurnOverride>,
+    prompt: &str,
+    mode: PermissionMode,
+    disable_hooks: bool,
+) -> Result<SpawnRequest, String> {
+    let harness_id = room_override
+        .map(|o| o.harness.as_str())
+        .unwrap_or(&session.harness);
+    let model = room_override
+        .map(|o| o.model.as_str())
+        .unwrap_or(&session.model);
+    let model_settings = room_override
+        .map(|o| o.model_settings.as_ref())
+        .unwrap_or(session.model_settings.as_ref());
+    let resume_id = room_override
+        .map(|o| o.provider_session_id.clone())
+        .unwrap_or_else(|| session.provider_session_id.clone())
+        .filter(|id| !id.is_empty());
+    let account_id = room_override
+        .map(|o| o.provider_account_id.as_deref())
+        .unwrap_or(session.provider_account_id.as_deref());
+    let harness = HarnessKind::from_id(harness_id)
+        .ok_or_else(|| format!("BenCode cannot drive the `{harness_id}` harness yet."))?;
     Ok(SpawnRequest {
         harness,
         cwd: session.work_dir().to_string(),
         prompt: prompt.to_string(),
-        model: catalog::cli_model_id(&session.model),
+        model: catalog::cli_model_id(model),
         permission: mode.policy(),
-        resume_id: session
-            .provider_session_id
-            .clone()
-            .filter(|id| !id.is_empty()),
+        resume_id,
         disable_hooks,
         attachments: Vec::new(),
         plan: false,
         compact: false,
-        settings: catalog::resolved_settings(&session.model, session.model_settings.as_ref()),
+        settings: catalog::resolved_settings(model, model_settings),
         // On a machine the CLI runs under that machine's own sign-in.
         account: if crate::remote::is_remote(session.work_dir()) {
             None
         } else {
-            AccountProfile::resolve(&session.harness, session.provider_account_id.as_deref())
+            AccountProfile::resolve(harness_id, account_id)
         },
         computer_turn: None,
         browser_turn: None,

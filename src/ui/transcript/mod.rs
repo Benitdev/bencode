@@ -15,6 +15,7 @@ mod outline;
 pub mod outline_model;
 mod provider_switch;
 mod review_card;
+mod room;
 pub mod selection;
 mod selection_ui;
 mod subagents;
@@ -529,11 +530,13 @@ impl BenCodeApp {
         // and the git pill under it.
         let review = !waiting && self.session_review_shown(session_id);
         let git_pill = !waiting && self.git_pill_shown(session_id);
+        let is_room = self.is_room_run(session_id);
         let review_stamp = self
             .checkpoints
             .reviews
             .get(session_id)
             .map_or(0, |review| review.stamp)
+            ^ self.room_trailer_stamp(session_id)
             ^ {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::hash::DefaultHasher::new();
@@ -553,7 +556,7 @@ impl BenCodeApp {
         let session = self.sessions.iter().find(|s| s.id == session_id);
         let open = &self.transcript_ui.open_folds;
         let reflow = self.transcript_ui.reflow;
-        let trailer = waiting || review || git_pill;
+        let trailer = waiting || review || git_pill || is_room;
         // A Bot's chat keeps its shape; the setting is the threads'.
         let unfolded = self.finished_work_unfolded && !bot;
         let key = session.map(|s| {
@@ -798,14 +801,19 @@ impl BenCodeApp {
                 .children(relays)
                 .into_any_element();
         }
+        let room_bar = self.render_room_status_bar(&session.id, cx);
         if let Some(prompt) = self.render_permission_prompt(&session.id, cx) {
-            return prompt;
+            return div()
+                .children(room_bar)
+                .child(prompt)
+                .into_any_element();
         }
         // A question is answered in the composer's form.
         let review = self
             .session_review_shown(&session.id)
             .then(|| self.render_session_review(&session.id, cx));
         div()
+            .children(room_bar)
             .children(review)
             .children(self.render_git_pill(&session.id, cx))
             .into_any_element()

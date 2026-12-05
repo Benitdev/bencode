@@ -67,6 +67,7 @@ pub mod relative_time;
 pub mod reminder_notices;
 pub mod remote_folder;
 pub mod resume_interrupted;
+mod room_settings;
 pub mod rows;
 pub mod scale;
 pub mod scrollbar;

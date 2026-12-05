@@ -277,7 +277,15 @@ impl BenCodeApp {
         }
         // The worktree comes first: a run that cannot have one leaves no
         // empty thread behind.
-        let (project, branch) = (auto.cwd.clone(), run_branch(run_id, now_ms()));
+        let fallback_branch = run_branch(run_id, now_ms());
+        let ticket_key = event.as_ref().and_then(|e| {
+            e.link
+                .as_ref()
+                .map(|link| link.identifier())
+                .filter(|id| !id.is_empty())
+        });
+        let branch = crate::bots::rooms::ticket_branch_name(ticket_key.as_deref(), &fallback_branch);
+        let project = auto.cwd.clone();
         let create = cx
             .background_executor()
             .spawn(async move { create_worktree(&project, &branch, "HEAD", false) });
@@ -377,6 +385,34 @@ impl BenCodeApp {
         event: Option<EventRun>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(room_id) = auto
+            .room_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        {
+            let (display_text, prompt_text, untrusted_suffix, link) = match event {
+                Some(ev) => (
+                    ev.display_text,
+                    auto.prompt.clone(),
+                    Some(ev.event_block),
+                    ev.link,
+                ),
+                None => (auto.prompt.clone(), auto.prompt.clone(), None, None),
+            };
+            self.begin_room_automation_run(
+                &auto.id,
+                room_id,
+                auto.room_turn_budget,
+                session_id,
+                run_id,
+                display_text,
+                prompt_text,
+                untrusted_suffix,
+                link,
+                cx,
+            );
+            return;
+        }
         if let Some(link) = event.as_ref().and_then(|e| e.link.clone()) {
             let unlinked = self
                 .sessions

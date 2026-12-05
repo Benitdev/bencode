@@ -180,6 +180,10 @@ impl BenCodeApp {
                     .into_any_element()
             }))
         };
-        SettingsTab::Bots.page().group(switches).group(list)
+        SettingsTab::Bots
+            .page()
+            .group(switches)
+            .group(list)
+            .group(self.render_settings_bot_rooms(cx))
     }
 }

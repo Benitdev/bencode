@@ -138,6 +138,18 @@ Actions:
                    "summary":"Merge queue and blockers",
                    "body":"<complete Markdown>"}
                   Save a document and attach its card below your chat reply.
+  room.mention   {"bot":"<Name or id>","message":"<concise hand-off>"}
+                  Bot Room only. Hand off the next turn on the shared worktree
+                  to another member of this room (within the turn budget).
+  room.gate      {"title":"...","summary":"...","choices":["Approve","Stop"]}
+                  Bot Room only. Pause the room run and ask the user for
+                  approval (e.g. before pushing, opening a PR, or writing to
+                  Jira/Backlog).
+  room.done      {"summary":"..."}
+                  Bot Room only. Mark this room run complete and stop.
+  room.status    {}
+                  Bot Room only. Inspect room members, remaining turn budget,
+                  and external write lock state.
                   kind "html" saves a visual instead: a complete,
                   self-contained HTML page the user opens beside the chat.
                   Artifacts are separate from Notes. Reply briefly; do not

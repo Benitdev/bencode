@@ -23,6 +23,7 @@ pub mod figure;
 pub mod files;
 pub mod habits;
 pub mod memory;
+pub mod rooms;
 pub mod rotation;
 pub mod templates;
 pub mod triggers;

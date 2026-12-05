@@ -270,6 +270,7 @@ impl BenCodeApp {
             provider_accounts: self.settings.provider_accounts.clone(),
             provider_account_selections: self.settings.provider_account_selections.clone(),
             bots: self.settings.bots.clone(),
+            bot_rooms: self.settings.bot_rooms.clone(),
             bot_float_size: self.settings.bot_float_size,
             bots_off: self.settings.bots_off,
             rail_bots_pinned: self.settings.rail_bots_pinned,
@@ -352,6 +353,21 @@ impl BenCodeApp {
         }
         self.write_settings(next, cx);
         self.sync_bot_menu_bar(cx);
+        cx.notify();
+    }
+
+    /// Updates `settings.bot_rooms` and persists `settings.json` when changed.
+    pub fn update_bot_rooms(
+        &mut self,
+        update: impl FnOnce(&mut Vec<crate::bots::rooms::BotRoom>),
+        cx: &mut Context<Self>,
+    ) {
+        let mut next = self.current_settings(cx);
+        update(&mut next.bot_rooms);
+        if next == self.settings {
+            return;
+        }
+        self.write_settings(next, cx);
         cx.notify();
     }
 

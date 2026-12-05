@@ -26,6 +26,7 @@ pub mod bot_overview;
 pub mod bot_sessions;
 mod bot_templates;
 pub mod bots;
+pub mod rooms;
 pub mod browser;
 pub mod browser_sign_in;
 mod browser_tools;
@@ -555,6 +556,8 @@ pub struct BenCodeApp {
     pub rail_ui: crate::ui::rail::RailUi,
     /// The Bot in view, its details panel and its soul.
     pub bots: bots::BotsState,
+    /// Multi-Bot Rooms: shared-worktree squad runs and room editor dialog.
+    pub rooms: rooms::RoomsState,
     /// Settings › Connections, the folder dialog and the machines' catalogs.
     pub remote: remote::RemoteUi,
     /// The turns machines run for this BenCode (`remote-runs.json`).
@@ -1651,6 +1654,7 @@ impl BenCodeApp {
             is_rail_open: true,
             rail_ui,
             bots: bots::BotsState::new(window, cx),
+            rooms: rooms::RoomsState::default(),
             remote: remote::RemoteUi::new(window, cx),
             remote_runs: Vec::new(),
             theme_preference: Default::default(),
@@ -1711,6 +1715,7 @@ impl BenCodeApp {
         app.listen_for_bot_menu_bar(window.window_handle(), cx);
         app.listen_for_summon(window.window_handle(), cx);
         app.load_backlog_account(cx);
+        app.load_room_runs(cx);
         app.load_jira_account(cx);
         app.start_inbox_poll(cx);
         app.start_update_probe(cx);
@@ -1946,6 +1951,7 @@ impl Render for BenCodeApp {
             any_elements(self.render_quit_confirm(cx)),
             any_elements(self.render_bot_settings(cx)),
             any_elements(self.render_bot_dialogs(cx)),
+            self.render_room_dialogs(cx),
             any_elements(self.render_bot_background_dialog(cx)),
             any_elements(self.render_project_theme_dialog(cx)),
             any_elements(self.render_artifact_delete(cx)),

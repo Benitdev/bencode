@@ -71,12 +71,14 @@ impl AppAccessState {
 }
 
 /// Who a call comes from: the Bot it works for, and whether it is that
-/// Bot's own conversation (else a habit's run).
+/// Bot's own conversation (else a habit's run or a Bot Room run).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Caller {
     pub session: String,
     pub bot: String,
     pub own: bool,
+    /// Set when the Bot is speaking inside a multi-Bot Room thread.
+    pub room_session: Option<String>,
 }
 
 impl BenCodeApp {
@@ -128,6 +130,15 @@ impl BenCodeApp {
                 session: session_id.to_string(),
                 bot: bot.id.clone(),
                 own: true,
+                room_session: None,
+            });
+        }
+        if let Some(bot) = self.room_active_bot(session_id) {
+            return Some(Caller {
+                session: session_id.to_string(),
+                bot: bot.to_string(),
+                own: false,
+                room_session: Some(session_id.to_string()),
             });
         }
         let bot = self.habit_run_bot(session_id)?;
@@ -135,6 +146,7 @@ impl BenCodeApp {
             session: session_id.to_string(),
             bot,
             own: false,
+            room_session: None,
         })
     }
 
@@ -196,7 +208,34 @@ impl BenCodeApp {
             return;
         };
         let domain = action.split('.').next().unwrap_or("");
+        if caller.room_session.is_some() {
+            match domain {
+                "room" => {
+                    self.room_call(caller, &action, input, call, cx);
+                    return;
+                }
+                "soul" if action == "soul.read" => {
+                    self.bot_file_call(caller, &action, input, call, cx);
+                    return;
+                }
+                "memory" if matches!(action.as_str(), "memory.read" | "memory.search") => {
+                    self.bot_file_call(caller, &action, input, call, cx);
+                    return;
+                }
+                "artifacts" | "notes" => {}
+                _ => {
+                    call.fail(
+                        format!(
+                            "Action `{action}` is disabled inside a Bot Room run; collaborate in the shared worktree using `room.mention`, `room.gate`, `room.done`, or `room.status`."
+                        ),
+                        true,
+                    );
+                    return;
+                }
+            }
+        }
         match domain {
+            "room" => call.fail("`room.*` actions are only available inside a Bot Room run", true),
             "artifacts" => self.artifact_call(caller.session, call, cx),
             "soul" if !caller.own => {
                 call.fail("Only a bot's own conversation can manage its soul", true)

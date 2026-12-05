@@ -245,19 +245,34 @@ impl BenCodeApp {
         }
         match block.role.as_str() {
             "user" => self.render_user_message(session, ix, cx),
-            "system" => notice(
-                turns::text(block),
-                self.seg_ctx(&session.id, ix, false, cx),
-                cx,
-            ),
-            _ => prose(
-                session,
-                ix,
-                live,
-                under_work,
-                self.seg_ctx(&session.id, ix, !live, cx),
-                cx,
-            ),
+            "system" => {
+                if let Some(raw_gate) = block.extra.get(crate::bots::rooms::GATE_KEY)
+                    && let Ok(gate) =
+                        serde_json::from_value::<crate::bots::rooms::RoomGate>(raw_gate.clone())
+                {
+                    return self.render_room_gate_card(&session.id, &gate, cx);
+                }
+                notice(
+                    turns::text(block),
+                    self.seg_ctx(&session.id, ix, false, cx),
+                    cx,
+                )
+            }
+            _ => {
+                let body = prose(
+                    session,
+                    ix,
+                    live,
+                    under_work,
+                    self.seg_ctx(&session.id, ix, !live, cx),
+                    cx,
+                );
+                if let Some(header) = self.render_room_speaker_header(session, ix, cx) {
+                    div().child(header).child(body).into_any_element()
+                } else {
+                    body
+                }
+            }
         }
     }
 

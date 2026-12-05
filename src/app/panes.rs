@@ -494,6 +494,7 @@ impl BenCodeApp {
         self.transcripts.remove(id);
         self.sync_selection(cx);
         self.forget_thread_state(id);
+        self.remove_room_run_state(id, cx);
         let row = id.to_string();
         let id = id.to_string();
         self.db_then(

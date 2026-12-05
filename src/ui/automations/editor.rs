@@ -386,7 +386,33 @@ impl BenCodeApp {
                 self.rail_project_label(&draft.cwd),
             )
         };
-        let model = if draft.model.is_empty() {
+        let model = if let Some(room_id) = draft
+            .room_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+        {
+            let room = self.room_by_id(room_id);
+            let label = room.map_or_else(
+                || "Bot Room".to_string(),
+                |r| r.display_name().to_string(),
+            );
+            let avatars = div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .children(room.into_iter().flat_map(|r| {
+                    r.members.iter().take(3).filter_map(|m| {
+                        let bot = self.bot(&m.bot_id)?;
+                        Some(crate::ui::figure::figure_still(
+                            bot.figure(),
+                            14.0,
+                            self.bot_color(bot),
+                        ))
+                    })
+                }))
+                .into_any_element();
+            item(avatars, label).flex_none()
+        } else if draft.model.is_empty() {
             item(icon(IconName::Bot), "No model".to_string())
         } else {
             item(

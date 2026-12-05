@@ -2,7 +2,8 @@
 //! and Backlog / Jira / GitHub event triggers), instructions with model
 //! and access, session, advanced.
 
-use bencode_ui::buttons::{ButtonVariant, IconButton, Toggles};
+use bencode_ui::buttons::{Button, ButtonVariant, IconButton, SegmentedControl, Toggles};
+use bencode_ui::data_display::Badge;
 use bencode_ui::forms::{Choice, Input, Select, TimePicker};
 use bencode_ui::menus::{DropdownMenu, Menu, MenuItem};
 use bencode_ui::primitives::{Icon, IconName};
@@ -612,6 +613,181 @@ impl BenCodeApp {
     ) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let (fg, muted) = (colors.fg, colors.fg_muted);
+        let selected_room_id = draft.room_id.as_deref().filter(|id| !id.trim().is_empty());
+        let is_room_mode = selected_room_id.is_some();
+        let default_room_id = self
+            .settings
+            .bot_rooms
+            .first()
+            .map(|r| r.id.clone());
+
+        let target_toggle = SegmentedControl::new(
+            "automation-target-mode",
+            if is_room_mode { "room" } else { "single" },
+        )
+        .size(ControlSize::Sm)
+        .segment("single", "Single agent", None)
+        .segment("room", "Bot Room", None)
+        .on_change(cx.listener(move |this, mode: &gpui::SharedString, window, cx| {
+            if mode.as_ref() == "room" {
+                if let Some(id) = default_room_id.clone() {
+                    this.set_automation_room(Some(id), cx);
+                } else {
+                    // No rooms yet — open the New Room dialog directly.
+                    this.open_new_room_editor(window, cx);
+                }
+            } else {
+                this.set_automation_room(None, cx);
+            }
+        }));
+
+        let controls_row = if let Some(room_id) = selected_room_id {
+            let room_choices: Vec<Choice> = self
+                .settings
+                .bot_rooms
+                .iter()
+                .map(|r| {
+                    let count = r.members.len();
+                    Choice::new(r.id.clone(), r.display_name().to_string())
+                        .note(format!("{count} bots · {} turns", r.clamped_budget()))
+                })
+                .collect();
+            let room = self.room_by_id(room_id);
+            let budget = draft.room_turn_budget.unwrap_or_else(|| {
+                room.map_or(crate::bots::rooms::DEFAULT_TURN_BUDGET, |r| {
+                    r.clamped_budget()
+                })
+            });
+            let lock_on = room.is_some_and(|r| r.require_gate_before_external);
+            let avatars = div()
+                .flex()
+                .items_center()
+                .gap(px(3.0))
+                .children(room.into_iter().flat_map(|r| {
+                    r.members.iter().filter_map(|m| {
+                        let bot = self.bot(&m.bot_id)?;
+                        Some(crate::ui::figure::figure_still(
+                            bot.figure(),
+                            14.0,
+                            self.bot_color(bot),
+                        ))
+                    })
+                }));
+
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_2()
+                .pb_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(target_toggle)
+                        .child(
+                            div().w(px(190.0)).child(
+                                Select::new("automation-room-select", room_choices)
+                                    .label("Bot Room")
+                                    .size(ControlSize::Sm)
+                                    .placeholder("Choose a room…")
+                                    .disabled(self.settings.bot_rooms.is_empty())
+                                    .selected(room_id.to_string())
+                                    .on_change(on_value(cx, |this, val, cx| {
+                                        this.set_automation_room(Some(val.to_string()), cx);
+                                    })),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    IconButton::new("auto-room-budget-dec", IconName::Minus)
+                                        .size(ControlSize::Sm)
+                                        .variant(ButtonVariant::Ghost)
+                                        .disabled(budget <= crate::bots::rooms::MIN_TURN_BUDGET)
+                                        .tooltip("Decrease turn budget")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.step_automation_room_budget(-1, cx)
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(Text::Sm.px())
+                                        .text_color(fg.ink(Ink::Secondary))
+                                        .child(format!("{budget} turns")),
+                                )
+                                .child(
+                                    IconButton::new("auto-room-budget-inc", IconName::Plus)
+                                        .size(ControlSize::Sm)
+                                        .variant(ButtonVariant::Ghost)
+                                        .disabled(budget >= crate::bots::rooms::MAX_TURN_BUDGET)
+                                        .tooltip("Increase turn budget")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.step_automation_room_budget(1, cx)
+                                        })),
+                                ),
+                        )
+                        .child(self.render_automation_access(access_mode(draft), cx))
+                        .child(
+                            Button::new("auto-room-new", "New room")
+                                .size(ControlSize::Sm)
+                                .variant(ButtonVariant::Ghost)
+                                .icon(IconName::Plus)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_new_room_editor(window, cx)
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_1()
+                        .child(avatars)
+                        .when_some(room, |el, r| {
+                            let chain: String = r
+                                .members
+                                .iter()
+                                .map(|m| {
+                                    format!(
+                                        "@{}",
+                                        crate::bots::rooms::bot_label(
+                                            &m.bot_id,
+                                            &self.settings.bots
+                                        )
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · ");
+                            el.child(
+                                div()
+                                    .text_size(Text::Sm.px())
+                                    .text_color(fg.ink(Ink::Muted))
+                                    .truncate()
+                                    .child(chain),
+                            )
+                        })
+                        .when(lock_on, |el| el.child(Badge::new("MCP Read-Only until gate"))),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_1p5()
+                .px_2()
+                .pb_2()
+                .child(target_toggle)
+                .child(self.render_automation_model(&draft.harness, &draft.model, cx))
+                .child(self.render_automation_access(access_mode(draft), cx))
+        };
+
         div()
             .flex()
             .flex_col()
@@ -629,23 +805,18 @@ impl BenCodeApp {
                             .text_color(fg)
                             .child(self.automations.prompt_input.clone()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .pb_2()
-                            .child(self.render_automation_model(&draft.harness, &draft.model, cx))
-                            .child(self.render_automation_access(access_mode(draft), cx)),
-                    ),
+                    .child(controls_row),
             )
             .child(
                 div()
                     .px_1()
                     .text_size(Text::Sm.px())
                     .text_color(fg.ink(Ink::Faint))
-                    .child("Skills work here: start a line with /skill-name."),
+                    .child(if is_room_mode {
+                        "Runs start in a shared worktree; bots hand off with `room.mention` and pause at `room.gate`."
+                    } else {
+                        "Skills work here: start a line with /skill-name."
+                    }),
             )
     }
 

@@ -17,6 +17,7 @@ use super::{
 use crate::mcp::server::{self, Reply, Server};
 
 const MCP_ARG: &str = "--jira-mcp";
+const READ_ONLY_ARG: &str = "--read-only";
 const DEFAULT_LIMIT: u64 = 20;
 const MAX_LIMIT: u64 = 100;
 
@@ -27,20 +28,40 @@ pub fn run_from_args() -> Option<i32> {
     if args.next().as_deref() != Some(MCP_ARG) {
         return None;
     }
-    Some(server::run(&JiraServer))
+    let read_only = args.any(|arg| arg == READ_ONLY_ARG);
+    Some(server::run(&JiraServer { read_only }))
 }
 
 /// How an agent CLI starts this server (this binary with `--jira-mcp`).
-pub fn launch() -> anyhow::Result<bencode_core::mcp::McpLaunch> {
+pub fn launch(read_only: bool) -> anyhow::Result<bencode_core::mcp::McpLaunch> {
     let exe = std::env::current_exe()?;
+    let mut args = vec![MCP_ARG.to_string()];
+    if read_only {
+        args.push(READ_ONLY_ARG.to_string());
+    }
     Ok(bencode_core::mcp::McpLaunch {
         name: bencode_core::mcp::JIRA_SERVER.to_string(),
         command: exe.to_string_lossy().into_owned(),
-        args: vec![MCP_ARG.to_string()],
+        args,
     })
 }
 
-struct JiraServer;
+/// Fail-closed allowlist of read-only Jira MCP tools.
+fn is_read_only_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "jira_get_myself"
+            | "jira_list_projects"
+            | "jira_search_issues"
+            | "jira_get_issue"
+            | "jira_list_transitions"
+            | "jira_search_users"
+    )
+}
+
+struct JiraServer {
+    read_only: bool,
+}
 
 impl Server for JiraServer {
     fn name(&self) -> &'static str {
@@ -48,17 +69,39 @@ impl Server for JiraServer {
     }
 
     fn instructions(&self) -> &'static str {
-        "Connected to the user's Jira Cloud site. Use these tools to read projects, search issues \
-         (via JQL or filters), inspect issue details, comments and available transitions, or find \
-         assignable users. Only create or edit issues, change status transitions, or post comments \
-         when the user asked for it."
+        if self.read_only {
+            "Connected to the user's Jira Cloud site in READ-ONLY mode (gated room run). You may \
+             read projects, search and inspect issues, comments, transitions and users, but all \
+             write operations are locked until the user approves a room gate."
+        } else {
+            "Connected to the user's Jira Cloud site. Use these tools to read projects, search issues \
+             (via JQL or filters), inspect issue details, comments and available transitions, or find \
+             assignable users. Only create or edit issues, change status transitions, or post comments \
+             when the user asked for it."
+        }
     }
 
     fn tools(&self) -> Value {
-        schemas()
+        let all = schemas();
+        if !self.read_only {
+            return all;
+        }
+        let filtered = all
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|schema| schema["name"].as_str().is_some_and(is_read_only_tool))
+            .collect();
+        Value::Array(filtered)
     }
 
     fn call(&self, tool: &str, args: &Value) -> Reply {
+        if self.read_only && !is_read_only_tool(tool) {
+            return Reply::error(format!(
+                "Tool {tool} is locked in read-only mode until the user approves a room gate."
+            ));
+        }
         let result = match tool {
             "jira_get_myself" => tool_get_myself(),
             "jira_list_projects" => tool_list_projects(),
@@ -728,5 +771,23 @@ mod tests {
             assert!(tool["name"].as_str().unwrap().starts_with("jira_"));
             assert_eq!(tool["inputSchema"]["type"], "object");
         }
+    }
+
+    #[test]
+    fn read_only_mode_hides_and_blocks_write_tools() {
+        let ro = JiraServer { read_only: true };
+        let advertised: Vec<String> = ro
+            .tools()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(advertised.len(), 6);
+        assert!(advertised.contains(&"jira_get_issue".to_string()));
+        assert!(!advertised.contains(&"jira_add_comment".to_string()));
+        assert!(!advertised.contains(&"jira_transition_issue".to_string()));
+        assert!(!ro.call("jira_add_comment", &json!({})).ok);
+        assert!(!ro.call("jira_update_issue", &json!({})).ok);
     }
 }

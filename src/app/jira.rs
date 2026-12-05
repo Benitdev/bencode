@@ -41,9 +41,9 @@ pub struct JiraState {
 impl BenCodeApp {
     /// How a turn's agent reaches Jira: only while it is connected, so
     /// the tools cost no tokens otherwise.
-    pub(crate) fn jira_mcp_launch(&self) -> Option<bencode_core::mcp::McpLaunch> {
+    pub(crate) fn jira_mcp_launch(&self, read_only: bool) -> Option<bencode_core::mcp::McpLaunch> {
         self.jira.account.as_ref()?;
-        jira::mcp::launch()
+        jira::mcp::launch(read_only)
             .map_err(|err| log::warn!("Jira tools are off for this turn: {err:#}"))
             .ok()
     }

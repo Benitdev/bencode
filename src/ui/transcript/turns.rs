@@ -62,9 +62,11 @@ pub fn is_prose(block: &Block) -> bool {
     block.role == "assistant" && !text(block).trim().is_empty()
 }
 
-/// An error or interruption the reader must see (MonoCode `isNoticeBlock`).
+/// An error, interruption, or Room approval gate the reader must see.
 pub fn is_notice(block: &Block) -> bool {
-    block.role == "system" && block.extra.contains_key("notice")
+    block.role == "system"
+        && (block.extra.contains_key("notice")
+            || block.extra.contains_key(crate::bots::rooms::GATE_KEY))
 }
 
 pub fn tool_state(block: &Block) -> ToolState {
