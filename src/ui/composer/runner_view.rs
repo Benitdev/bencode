@@ -423,6 +423,10 @@ impl Render for RunnerLayer {
 
         let app = self.app.clone();
         let comets = self.comets.clone();
+        // Priority 0, the lowest: deferred draws paint by priority, ties in
+        // the order they were made, and this layer comes before the app in
+        // `WindowRoot`. So the ember paints over the regions but under every
+        // dialog (`Backdrop` raises at 0), menu and popover.
         deferred(
             canvas(
                 |_, _, _| (),
@@ -435,7 +439,7 @@ impl Render for RunnerLayer {
             .absolute()
             .size_full(),
         )
-        .with_priority(1)
+        .with_priority(0)
         .into_any_element()
     }
 }

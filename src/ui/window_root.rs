@@ -49,7 +49,8 @@ impl Render for WindowRoot {
         }
         // The selection's layer goes first, so that its listeners run
         // after every element's. The runner defers painting until the
-        // visible composers have measured their boxes.
+        // visible composers have measured their boxes; coming before the
+        // app, it paints under the app's dialogs and menus.
         div()
             .size_full()
             .relative()
