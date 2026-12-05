@@ -4,6 +4,19 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.18] - 2026-12-05
+
+- **Smooth scrolling on long transcripts:** open activity phases, individual
+  tool/reasoning steps, and long settled Markdown replies are now virtualized
+  as separate list rows with cached Markdown parsing and precomputed phase
+  state, eliminating scroll lag on threads with hundreds of tool steps or
+  multi-kilobyte answers. `⌘A`/`⌘C` copy preserves undrawn parts of long
+  replies (including content after Mermaid diagrams and formulas in lists),
+  Find scrolls directly to and highlights the matching section even for
+  raw Markdown queries, and live ACP tool-kind updates refresh phase icons.
+- **Composer ember layering:** the running agent's ember indicator now draws
+  beneath dialogs and menus instead of overlapping them.
+
 ## [0.2.17] - 2026-12-05
 
 - **Bot Rooms:** run a squad of two or more Bots (even across different
