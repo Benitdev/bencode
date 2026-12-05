@@ -22,7 +22,7 @@ bencode/
 │   ├── icons/                extra Hugeicons SVGs bencode-ui does not ship (ui/icons.rs)
 │   ├── file-icons/           Material Icon Theme SVGs and lookup tables (ui/file_tree/icons.rs)
 │   └── providers/            harness brand icons (ui/provider_icon.rs)
-├── docs/design/              designs not built yet (bot rooms, mobile companion)
+├── docs/design/              designs not built yet (bot rooms, mobile companion, windows build)
 ├── docs/migration/           what is left open from the MonoCode port, migration notes
 ├── docs/releasing.md         cutting a release; signing and notarization
 ├── docs/remote-access.md     machines: connecting, what runs where, the loopback SSH test
