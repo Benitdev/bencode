@@ -710,6 +710,8 @@ impl BenCodeApp {
         let folder_keys_input = folder_search_input.clone();
         let branch_search_input = text_input(window, cx, "Search or create a branch...");
         let branch_keys_input = branch_search_input.clone();
+        let bot_chat_search_input = text_input(window, cx, "Filter chats…");
+        let bot_chat_keys_input = bot_chat_search_input.clone();
         let branch_create_input = text_input(window, cx, "feature/my-branch");
         let inbox_search_input = text_input(window, cx, "Filter inbox");
         let inbox_comment_input = multiline_input(window, cx, "Leave a comment (⌘↩)", (2, 8));
@@ -934,6 +936,14 @@ impl BenCodeApp {
                 |this: &mut Self, _, event: &InputEvent, cx| {
                     if *event == InputEvent::Changed {
                         this.on_branch_query_changed(cx);
+                    }
+                },
+            ),
+            cx.subscribe(
+                &bot_chat_search_input,
+                |this: &mut Self, _, event: &InputEvent, cx| {
+                    if *event == InputEvent::Changed {
+                        this.on_bot_chat_query_changed(cx);
                     }
                 },
             ),
@@ -1303,6 +1313,22 @@ impl BenCodeApp {
                 }
                 return;
             }
+            if bot_chat_keys_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+            {
+                let key = event.keystroke.key.as_str();
+                if !event.keystroke.modifiers.modified()
+                    && matches!(
+                        weak_app.update(cx, |this, cx| this.bot_chat_picker_key(key, cx)),
+                        Ok(true)
+                    )
+                {
+                    cx.stop_propagation();
+                }
+                return;
+            }
             // MonoCode `CreateSkillForm`: Esc goes back to the list.
             if event.keystroke.key == "escape"
                 && skill_keys_input
@@ -1660,7 +1686,7 @@ impl BenCodeApp {
             inspector_open: false,
             is_rail_open: true,
             rail_ui,
-            bots: bots::BotsState::new(window, cx),
+            bots: bots::BotsState::new(window, bot_chat_search_input, cx),
             rooms: rooms::RoomsState::default(),
             remote: remote::RemoteUi::new(window, cx),
             remote_runs: Vec::new(),

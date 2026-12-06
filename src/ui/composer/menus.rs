@@ -93,7 +93,7 @@ pub(super) fn over_composer(popover: impl IntoElement) -> gpui::Deferred {
 
 /// Makes `el` part of the open popover: mouse-downs on it never dismiss,
 /// mouse-downs outside it do unless they land on another part.
-pub(super) fn popover_surface<E: InteractiveElement>(el: E, cx: &Context<BenCodeApp>) -> E {
+pub(crate) fn popover_surface<E: InteractiveElement>(el: E, cx: &Context<BenCodeApp>) -> E {
     popover_anchor(el, cx)
         // Drawn over the transcript: a press here must not reach what is under it.
         .occlude()
@@ -104,7 +104,7 @@ pub(super) fn popover_surface<E: InteractiveElement>(el: E, cx: &Context<BenCode
 
 /// A chip that toggles a popover: clicking it never counts as outside, so
 /// its own click can close the popover instead of reopening it.
-pub(super) fn popover_anchor<E: InteractiveElement>(el: E, cx: &Context<BenCodeApp>) -> E {
+pub(crate) fn popover_anchor<E: InteractiveElement>(el: E, cx: &Context<BenCodeApp>) -> E {
     el.capture_any_mouse_down(cx.listener(|this, _, window, cx| {
         this.composer_menus.click_inside = true;
         this.queue_outside_check(window, cx);
@@ -143,6 +143,7 @@ impl BenCodeApp {
             || self.rail_menu_open()
             || self.tab_menu_open()
             || self.pane_tab_menu_open()
+            || self.bot_chat_picker_open()
             || self.terminal_menu_open(cx)
     }
 
@@ -162,6 +163,8 @@ impl BenCodeApp {
             self.tab_menu_key(key, cx)
         } else if self.pane_tab_menu_open() {
             self.pane_tab_menu_key(key, cx)
+        } else if self.bot_chat_picker_open() {
+            self.bot_chat_picker_key(key, cx)
         } else if self.terminal_menu_open(cx) {
             self.terminal_menu_key(key, cx)
         } else if self.composer_menus.handoff.is_some() {

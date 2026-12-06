@@ -100,12 +100,16 @@ pub fn toggle_target(last: Option<&str>, roster: &[Bot]) -> Option<String> {
 }
 
 impl BotsState {
-    pub fn new(window: &mut Window, cx: &mut Context<BenCodeApp>) -> Self {
+    pub fn new(
+        window: &mut Window,
+        chat_search_input: gpui::Entity<bencode_ui::forms::TextInput>,
+        cx: &mut Context<BenCodeApp>,
+    ) -> Self {
         let (files, subscriptions) = FilesState::new(window, cx);
         let changes = crate::app::bot_changes::ChangesState::new(window, cx);
         Self {
             view: None,
-            item_chats: Default::default(),
+            item_chats: super::bot_item_chats::State::new(chat_search_input),
             overview_open: true,
             settings_open: false,
             settings_section: SettingsSection::General,
@@ -623,6 +627,7 @@ impl BenCodeApp {
             }
         }
         let chat_changed = self.bots.item_chats.view != item_session;
+        self.bots.item_chats.close_picker();
         self.bots.view = Some(id.to_string());
         self.bots.item_chats.view = item_session;
         if chat_changed {
@@ -659,6 +664,7 @@ impl BenCodeApp {
     /// does, and syncs the selection.
     pub(crate) fn leave_bot_view(&mut self, cx: &mut Context<Self>) -> bool {
         self.bots.item_chats.cancel_open();
+        self.bots.item_chats.close_picker();
         if self.bots.view.is_none() {
             return false;
         }

@@ -3,7 +3,8 @@
 
 use std::collections::HashMap;
 
-use gpui::Context;
+use bencode_ui::forms::TextInput;
+use gpui::{Context, Entity, ScrollHandle};
 
 use super::BenCodeApp;
 use crate::db::bot_item_chats::{BotItemChat, ChatSummary};
@@ -18,7 +19,13 @@ pub(super) fn is_item_chat_id(id: &str) -> bool {
         .is_some_and(|suffix| suffix.starts_with('-'))
 }
 
-#[derive(Default)]
+pub(crate) struct ChatPicker {
+    pub open: bool,
+    pub active: Option<usize>,
+    pub scroll: ScrollHandle,
+    pub search_input: Entity<TextInput>,
+}
+
 pub(crate) struct State {
     owners: HashMap<String, String>,
     chats: HashMap<String, Vec<ChatSummary>>,
@@ -26,9 +33,32 @@ pub(crate) struct State {
     pub(super) navigation: u64,
     pub(crate) opening: bool,
     pub(crate) error: Option<String>,
+    pub(crate) picker: ChatPicker,
 }
 
 impl State {
+    pub(super) fn new(search_input: Entity<TextInput>) -> Self {
+        Self {
+            owners: HashMap::new(),
+            chats: HashMap::new(),
+            view: None,
+            navigation: 0,
+            opening: false,
+            error: None,
+            picker: ChatPicker {
+                open: false,
+                active: None,
+                scroll: ScrollHandle::new(),
+                search_input,
+            },
+        }
+    }
+
+    pub(crate) fn close_picker(&mut self) -> bool {
+        let was_open = std::mem::take(&mut self.picker.open);
+        self.picker.active = None;
+        was_open
+    }
     fn register(&mut self, row: &SessionRow) {
         if let Some(chat) = &row.bot_item_chat {
             self.owners.insert(row.id.clone(), chat.bot_id.clone());

@@ -1089,13 +1089,15 @@ impl BenCodeApp {
             || self.composer_menus.workspace_menu.is_some()
             || self.composer_menus.context_pinned
             || self.composer_menus.pill_menu.is_some()
-            || self.bots.emoji.is_open();
+            || self.bots.emoji.is_open()
+            || self.bots.item_chats.picker.open;
         if open {
             self.composer_menus.context_pinned = false;
             self.composer_menus.pill_menu = None;
             self.composer_menus.models_only = None;
             self.composer_menus.access_automation = false;
             self.bots.emoji.close();
+            self.bots.item_chats.close_picker();
             self.composer_menus.workspace_menu = None;
             self.composer_menus.recent_open = false;
             self.composer_menus.model_hovered = None;
