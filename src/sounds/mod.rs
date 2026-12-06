@@ -54,9 +54,31 @@ pub fn play(cue: Cue) {
     platform::play(cue, wav(cue));
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     pub fn play(_: super::Cue, _: &[u8]) {}
+}
+
+/// `PlaySoundW` from memory, without waiting: one cue at a time, a new one
+/// cutting the last short (they are a fraction of a second long).
+#[cfg(windows)]
+mod platform {
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+
+    pub fn play(cue: super::Cue, wav: &'static [u8]) {
+        // SAFETY: with SND_MEMORY the "name" is the WAV's bytes, which are
+        // static, so they outlive the asynchronous playback.
+        let played = unsafe {
+            PlaySoundW(
+                wav.as_ptr().cast(),
+                std::ptr::null_mut(),
+                SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
+            )
+        };
+        if played == 0 {
+            log::debug!("sounds: {cue:?} did not play");
+        }
+    }
 }
 
 // objc 0.2's `msg_send!` expands to a `cargo-clippy` feature check.

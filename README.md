@@ -170,7 +170,7 @@ Agents of your own that keep a soul and a memory and look after your projects. H
 - **Composer:** `@` to mention files and notes, `/` for skills and `/mcp`, attachments, editing and resending the last prompt.
 - **Search (⌘K)** across threads, files and projects; **find in conversation (⌘F)** and a prompt outline. Replies draw Mermaid diagrams and math.
 - **Organise:** thread folders, pins, archive, reminders, and opening the project in VS Code, Cursor, Zed and others.
-- **Alerts:** sounds and macOS notifications for finished turns, approvals, questions and reminders.
+- **Alerts:** sounds and desktop notifications (macOS and Windows) for finished turns, approvals, questions and reminders.
 - **Updates itself** from GitHub Releases: the navigator shows **Update to X**, or use **BenCode › Check for Updates…**
 
 ---

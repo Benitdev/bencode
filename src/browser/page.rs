@@ -113,6 +113,8 @@ impl Page {
             .context("the web view could not be created")?;
         #[cfg(target_os = "macos")]
         container.fill(&view);
+        #[cfg(windows)]
+        super::snapshot::watch(&view);
         #[cfg(any(target_os = "macos", windows))]
         super::auth::watch(&view, move |asked| on_sign_in(PageEvent::SignIn(asked)));
         #[cfg(not(any(target_os = "macos", windows)))]
@@ -161,9 +163,9 @@ impl Page {
     /// A reload that asks the server for every file again, the ones the
     /// cache may keep without asking too.
     pub fn reload_from_origin(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         return super::snapshot::reload_from_origin(&self.view);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         self.reload()
     }
 
@@ -179,17 +181,17 @@ impl Page {
     /// that finishes, never one that fails (a server that is not running):
     /// this going false with no finish is that failure.
     pub fn is_loading(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         return super::snapshot::is_loading(&self.view);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         false
     }
 
     /// Whether the page has the keyboard (the user pressed in it last).
     pub fn has_keys(&self) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         return super::snapshot::has_keys(&self.view);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         false
     }
 
@@ -292,7 +294,10 @@ impl Page {
     pub fn box_has_keys(&self) -> bool {
         #[cfg(target_os = "macos")]
         return self.container.has_keys();
-        #[cfg(not(target_os = "macos"))]
+        // An inspector opens in its own window here.
+        #[cfg(windows)]
+        return self.has_keys();
+        #[cfg(not(any(target_os = "macos", windows)))]
         false
     }
 
@@ -324,7 +329,7 @@ impl Page {
     /// A PNG of what the page shows, at the screen's resolution or no
     /// wider than `max_width` pixels.
     pub fn snapshot(&self, max_width: Option<u32>, done: impl FnOnce(Result<Vec<u8>>) + 'static) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let limit = max_width
                 .zip(self.bounds())
@@ -334,10 +339,12 @@ impl Page {
                 });
             super::snapshot::take(&self.view, limit, done);
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         {
             let _ = max_width;
-            done(Err(anyhow::anyhow!("Snapshots need macOS for now.")));
+            done(Err(anyhow::anyhow!(
+                "Snapshots need macOS or Windows for now."
+            )));
         }
     }
 }
@@ -347,6 +354,8 @@ impl Drop for Page {
         // WebKit and WebView2 must hear back on every sign-in they asked for.
         #[cfg(any(target_os = "macos", windows))]
         super::auth::forget(&self.view);
+        #[cfg(windows)]
+        super::snapshot::forget(&self.view);
         // An inspector in its own window would outlive its tab.
         if self.view.is_devtools_open() {
             self.view.close_devtools();

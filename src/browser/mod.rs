@@ -21,6 +21,9 @@ pub mod scripts;
 pub mod scripts_ext;
 #[cfg(target_os = "macos")]
 mod snapshot;
+#[cfg(windows)]
+#[path = "snapshot_windows.rs"]
+mod snapshot;
 
 const MCP_ARG: &str = "--browser-mcp";
 
