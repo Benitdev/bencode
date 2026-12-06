@@ -6,7 +6,7 @@
 use gpui::{App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, Window};
 
 use super::PERMISSION_MODES;
-use super::model_picker::{ModelTab, ModelsAnchor, Submenu};
+use super::model_picker::{ModelTab, ModelsAnchor};
 use crate::app::BenCodeApp;
 use crate::ui::composer::ComposerPopover;
 use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView};
@@ -25,12 +25,10 @@ pub struct MenuState {
     pub access_index: usize,
     /// The access picker was opened by the automation being edited.
     pub access_automation: bool,
-    /// Model menu: highlighted row, open flyout, highlighted choice in a
-    /// setting flyout, and the provider tab of the models flyout.
-    pub model_entry: Option<usize>,
-    pub model_submenu: Option<Submenu>,
-    pub setting_index: usize,
+    /// Active provider tab of the model picker.
     pub model_tab: ModelTab,
+    /// Model hovered or highlighted in the picker, previewed in the side settings pane.
+    pub model_hovered: Option<String>,
     /// Whether the model menus should draw their keyboard cursor.
     pub model_keyboard_highlight: bool,
     /// The models opened on their own, and by which trigger.
@@ -59,10 +57,8 @@ impl MenuState {
             focus,
             access_index: 0,
             access_automation: false,
-            model_entry: None,
-            model_submenu: None,
-            setting_index: 0,
             model_tab: ModelTab::default(),
+            model_hovered: None,
             model_keyboard_highlight: false,
             models_only: None,
             pill_menu: None,

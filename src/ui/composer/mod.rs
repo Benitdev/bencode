@@ -341,6 +341,32 @@ pub(crate) fn permission_entry(mode: PermissionMode) -> (&'static str, IconName)
 
 /// MonoCode's model chip title: "Harness · Provider · Model · Effort",
 /// then how to reach the recent models.
+fn model_chip_detail(
+    key: &str,
+    account_id: Option<&str>,
+    values: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Option<String> {
+    let settings = catalog::picker_settings_for(key, account_id);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(effort) = settings.iter().find(|s| s.is_effort()) {
+        parts.push(effort.value_label(values).to_string());
+    } else if let Some(thinking) = settings.iter().find(|s| s.id == "thinking")
+        && thinking.value(values) == "true"
+    {
+        parts.push(thinking.menu_label().to_string());
+    }
+    if let Some(fast) = settings.iter().find(|s| s.id == "fast")
+        && fast.value(values) == "true"
+    {
+        parts.push(fast.menu_label().to_string());
+    } else if let Some(tier) = settings.iter().find(|s| s.id == "serviceTier")
+        && tier.value(values) != tier.default
+    {
+        parts.push(tier.value_label(values).to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 fn model_chip_tooltip(
     key: &str,
     account_id: Option<&str>,
@@ -917,13 +943,7 @@ impl BenCodeApp {
                 icon: HarnessIcon::new(&harness).size(px(16.0)).into_any_element(),
                 icon_size: px(16.0),
                 label: catalog::label_for(key),
-                detail: catalog::effort_setting_for(key, account.as_deref()).map(|effort| {
-                    effort
-                        .value_label(session.map_or(Some(&self.last_model_settings), |s| {
-                            s.model_settings.as_ref()
-                        }))
-                        .to_string()
-                }),
+                detail: model_chip_detail(key, account.as_deref(), values),
                 open: self.popover_open(ComposerPopover::Model) || self.composer_menus.recent_open,
                 max_width: 260.0,
             },
@@ -947,12 +967,7 @@ impl BenCodeApp {
                 focused
                     && self.popover_open(ComposerPopover::Model)
                     && self.composer_menus.models_only.is_none(),
-                |el| {
-                    el.child(over_composer(popover_surface(
-                        self.render_model_picker_popover(key, cx),
-                        cx,
-                    )))
-                },
+                |el| el.child(over_composer(self.render_model_picker_popover(key, cx))),
             )
             .when(focused && self.composer_menus.recent_open, |el| {
                 el.child(over_composer(popover_surface(
@@ -1083,7 +1098,7 @@ impl BenCodeApp {
             self.bots.emoji.close();
             self.composer_menus.workspace_menu = None;
             self.composer_menus.recent_open = false;
-            self.composer_menus.model_submenu = None;
+            self.composer_menus.model_hovered = None;
             self.composer_popover = None;
             cx.notify();
         }

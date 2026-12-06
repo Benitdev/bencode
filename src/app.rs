@@ -860,6 +860,7 @@ impl BenCodeApp {
                 |this: &mut Self, _, event: &InputEvent, cx| match event {
                     // MonoCode re-highlights the current model as the list changes.
                     InputEvent::Changed => {
+                        this.composer_menus.model_hovered = None;
                         this.highlight_current_model(cx);
                         cx.notify();
                     }
