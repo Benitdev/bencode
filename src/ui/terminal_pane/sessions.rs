@@ -165,7 +165,7 @@ impl BenCodeApp {
         session: String,
         cx: &mut Context<Self>,
     ) {
-        // No host on Windows; the tab took its shell's pid when it started.
+        // On Windows the tab took its shell's pid from the host's answer.
         if cfg!(windows) {
             return;
         }

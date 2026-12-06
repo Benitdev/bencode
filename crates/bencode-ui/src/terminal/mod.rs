@@ -20,6 +20,6 @@ pub use input::CONTEXT as KEY_CONTEXT;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use input::bind_keys;
 pub use links::{Target, links};
-pub use pty::Launch;
+pub use pty::{Launch, Remote, RemoteInput, RemoteOutput};
 #[cfg(not(target_family = "wasm"))]
 pub use view::{Terminal, TerminalEvent};

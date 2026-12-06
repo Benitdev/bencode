@@ -5,15 +5,9 @@
 //! Its own end (the tab closed, the app gone) leaves the session running.
 
 use std::io::{self, Read, Write};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt as _;
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use super::protocol::{AttachRequest, Frame, PROTOCOL_VERSION, read_frame, write_frame};
-
-/// How long a host just started has to listen.
-const HOST_START: Duration = Duration::from_secs(5);
+use super::protocol::{AttachRequest, Frame, read_frame, write_frame};
 /// How often the terminal's size is read.
 const SIZE_POLL: Duration = Duration::from_millis(100);
 
@@ -36,7 +30,7 @@ pub fn run(id: &str, cwd: &str) -> i32 {
 }
 
 fn attach(id: &str, cwd: &str) -> anyhow::Result<i32> {
-    let mut stream = connect_or_start()?;
+    let mut stream = super::client::connect_or_start()?;
     let (cols, rows) = terminal_size().unwrap_or((80, 24));
     let request = AttachRequest {
         id: id.to_string(),
@@ -112,64 +106,6 @@ fn attach(id: &str, cwd: &str) -> anyhow::Result<i32> {
             }
         }
     }
-}
-
-/// The host's socket, after starting a host when none answers.
-fn connect_or_start() -> anyhow::Result<UnixStream> {
-    let hello = |mut stream: UnixStream| -> anyhow::Result<UnixStream> {
-        match read_frame(&mut stream)? {
-            Some(Frame::Hello(PROTOCOL_VERSION)) => Ok(stream),
-            Some(Frame::Error(message)) => anyhow::bail!(message),
-            other => anyhow::bail!("unexpected greeting from the terminal host: {other:?}"),
-        }
-    };
-    match super::connect() {
-        Ok(stream) => return hello(stream),
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) => {}
-        Err(err) => return Err(err.into()),
-    }
-    start_host()?;
-    let started = Instant::now();
-    loop {
-        match super::connect() {
-            Ok(stream) => return hello(stream),
-            Err(err) if started.elapsed() >= HOST_START => {
-                return Err(anyhow::anyhow!("the terminal host did not start: {err}"));
-            }
-            Err(_) => std::thread::sleep(Duration::from_millis(25)),
-        }
-    }
-}
-
-/// Starts `bencode --pty-host` on its own: a session of its own, away from
-/// this terminal, so neither this process nor the app ending ends it.
-fn start_host() -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut command = bencode_core::platform::command(exe);
-    command
-        .arg(super::HOST_ARG)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    if let Some(dir) = crate::storage::data_dir() {
-        command.current_dir(dir);
-    }
-    // SAFETY: `setsid` is async-signal-safe.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    // Not waited on: it outlives this process, and launchd reaps it.
-    command.spawn()?;
-    Ok(())
 }
 
 /// This terminal's columns and rows.

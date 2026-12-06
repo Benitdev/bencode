@@ -119,6 +119,9 @@ entry): the app checks its signature and `VERSION`, moves its running files
 aside as `*.old` (Windows renames a running exe but will not overwrite it),
 puts the new ones in place and restarts; the next launch removes the `*.old`
 files. A folder without `VERSION` (`cargo run`) does not update itself.
+The terminal host (`bencode.exe --pty-host`, which keeps the dock's shells
+across the restart) runs on from the old executable until its shells end;
+that `bencode.exe.old` is removed on a later launch.
 
 On the next launch the rail shows an "Updated to X / What's new" card. The
 notes come from the `CHANGELOG.md` embedded in the app.

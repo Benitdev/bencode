@@ -223,9 +223,10 @@ After that BenCode keeps itself up to date.
 unzip it into a folder you can write to (say `%LOCALAPPDATA%\Programs`) and run
 `BenCode\bencode.exe`. The build is not code-signed yet, so SmartScreen asks once:
 **More info › Run anyway**. It updates itself in that folder. WebView2 (for the
-browser) ships with Windows 11 and current Windows 10. On Windows, machines
-(BenCode Host) still run on a Mac or Linux machine, and dock terminals end
-with the app instead of outliving it.
+browser) ships with Windows 11 and current Windows 10. Dock terminals run
+PowerShell (7 when installed) and outlive a restart, as on the Mac. On
+Windows, machines (BenCode Host) still run on a Mac or Linux machine, and
+Computer Use is macOS only.
 
 ### Requirements
 

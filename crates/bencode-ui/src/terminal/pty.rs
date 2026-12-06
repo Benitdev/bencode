@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+use alacritty_terminal::vte::ansi::Processor;
 use alacritty_terminal::{
     event::{Event, EventListener, WindowSize},
     event_loop::{EventLoop, Notifier},
@@ -29,10 +30,42 @@ pub struct Launch {
     pub env: Vec<(String, String)>,
 }
 
+/// Where a terminal's typing and size go: its own pseudo-terminal, or a
+/// session held elsewhere ([`Remote`]).
+pub(crate) enum Io {
+    Pty(Notifier),
+    Remote(Box<dyn RemoteInput>),
+}
+
+/// What a program held elsewhere sends a terminal.
+#[derive(Debug)]
+pub enum RemoteOutput {
+    /// Its output, escape codes and all.
+    Bytes(Vec<u8>),
+    /// It ended with this code.
+    Exited(i32),
+}
+
+/// Where a remote terminal's typing and size go. Dropped with the
+/// terminal: the implementation lets the session go then.
+pub trait RemoteInput: Send {
+    fn write(&mut self, bytes: &[u8]);
+    fn resize(&mut self, columns: u16, lines: u16);
+}
+
+/// A program on a pseudo-terminal of another process (the app's terminal
+/// host), reached through `input` and `output`.
+pub struct Remote {
+    /// The program's process, for what the dock shows it running.
+    pub pid: Option<u32>,
+    pub input: Box<dyn RemoteInput>,
+    pub output: std::sync::mpsc::Receiver<RemoteOutput>,
+}
+
 /// A grid, the channel of its events, and the pseudo-terminal that feeds it when one does.
 pub(crate) struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
-    pub pty: Option<Notifier>,
+    pub pty: Option<Io>,
     /// The process the pseudo-terminal started.
     pub pid: Option<u32>,
     pub events: UnboundedReceiver<Event>,
@@ -100,10 +133,65 @@ pub(crate) fn spawn(launch: &Launch, size: TermSize, cell: (u16, u16)) -> anyhow
     log::info!("terminal: started {:?}", launch.program);
     Ok(Session {
         term,
-        pty: Some(pty),
+        pty: Some(Io::Pty(pty)),
         pid,
         events,
     })
+}
+
+/// A grid fed by `remote`'s output on a thread of its own, as the event
+/// loop feeds one from a pseudo-terminal.
+pub(crate) fn remote(remote: Remote, size: TermSize) -> Session {
+    let (sender, events) = unbounded();
+    let listener = Listener(sender);
+    let term = Arc::new(FairMutex::new(Term::new(
+        Config::default(),
+        &size,
+        listener.clone(),
+    )));
+    let Remote { pid, input, output } = remote;
+    let fed = term.clone();
+    let started = std::thread::Builder::new()
+        .name("terminal-remote".into())
+        .spawn(move || {
+            let mut parser: Processor = Processor::new();
+            for message in output {
+                match message {
+                    RemoteOutput::Bytes(bytes) => {
+                        parser.advance(&mut *fed.lock(), &bytes);
+                        listener.send_event(Event::Wakeup);
+                    }
+                    RemoteOutput::Exited(code) => {
+                        listener.send_event(Event::ChildExit(exit_status(code)));
+                        break;
+                    }
+                }
+            }
+        });
+    if let Err(error) = started {
+        log::error!("terminal: no reader for a remote session: {error}");
+    }
+    log::info!("terminal: attached to a remote session (pid {pid:?})");
+    Session {
+        term,
+        pty: Some(Io::Remote(input)),
+        pid,
+        events,
+    }
+}
+
+/// An exit code as the platform's status.
+fn exit_status(code: i32) -> std::process::ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw((code & 0xff) << 8)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt as _;
+        std::process::ExitStatus::from_raw(code as u32)
+    }
 }
 
 pub(crate) fn window_size(size: &TermSize, cell: (u16, u16)) -> WindowSize {

@@ -2,7 +2,6 @@ use std::{borrow::Cow, process::ExitStatus, rc::Rc, sync::Arc};
 
 use alacritty_terminal::{
     event::{Event, Notify, OnResize},
-    event_loop::Notifier,
     grid::Scroll,
     sync::FairMutex,
     term::{Term, test::TermSize},
@@ -50,7 +49,7 @@ pub enum TerminalEvent {
 /// A terminal: a program on a pseudo-terminal, or replayed output, drawn cell by cell. Type to it, drag to select, Cmd-press a link.
 pub struct Terminal {
     pub(crate) term: Arc<FairMutex<Term<Listener>>>,
-    pub(crate) pty: Option<Notifier>,
+    pub(crate) pty: Option<pty::Io>,
     pid: Option<u32>,
     pub(crate) focus: FocusHandle,
     /// Its right click's Copy, Paste and Clear, while open.
@@ -95,6 +94,14 @@ impl Terminal {
         let size = (80, 24);
         let session = pty::spawn(&launch, TermSize::new(size.0, size.1), (8, 16))?;
         Ok(Self::new(session, size, "Terminal".into(), cx))
+    }
+
+    /// A program held by another process (`remote`'s input and output); the
+    /// first layout sizes its grid to the box.
+    pub fn remote(remote: pty::Remote, cx: &mut Context<Self>) -> Self {
+        let size = (80, 24);
+        let session = pty::remote(remote, TermSize::new(size.0, size.1));
+        Self::new(session, size, "Terminal".into(), cx)
     }
 
     /// Output recorded elsewhere, escape codes and all, on a grid of `columns` by `lines` no process feeds.
@@ -168,8 +175,9 @@ impl Terminal {
 
     /// Sends bytes to the program, as typing would.
     pub fn write(&mut self, bytes: impl Into<Cow<'static, [u8]>>) {
-        match &self.pty {
-            Some(pty) => pty.notify(bytes),
+        match &mut self.pty {
+            Some(pty::Io::Pty(pty)) => pty.notify(bytes),
+            Some(pty::Io::Remote(remote)) => remote.write(&bytes.into()),
             None => log::debug!("terminal: input to a replayed grid"),
         }
     }
@@ -208,8 +216,15 @@ impl Terminal {
             f32::from(self.cell.width).round() as u16,
             f32::from(self.cell.height).round() as u16,
         );
-        if let Some(pty) = &mut self.pty {
-            pty.on_resize(pty::window_size(&TermSize::new(size.0, size.1), cell));
+        match &mut self.pty {
+            Some(pty::Io::Pty(pty)) => {
+                pty.on_resize(pty::window_size(&TermSize::new(size.0, size.1), cell));
+            }
+            Some(pty::Io::Remote(remote)) => remote.resize(
+                u16::try_from(size.0).unwrap_or(u16::MAX),
+                u16::try_from(size.1).unwrap_or(u16::MAX),
+            ),
+            None => {}
         }
         log::debug!("terminal: {columns} by {lines}");
     }
@@ -273,7 +288,7 @@ fn size_of_cell() -> Size<Pixels> {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        if let Some(pty) = &self.pty
+        if let Some(pty::Io::Pty(pty)) = &self.pty
             && pty
                 .0
                 .send(alacritty_terminal::event_loop::Msg::Shutdown)

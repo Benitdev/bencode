@@ -243,9 +243,16 @@ fn spawn_attached(session: &str, cwd: &str, cx: &mut Context<Terminal>) -> Termi
             log::warn!("terminal in {cwd}: {err}");
             return Terminal::replay(format!("{err}\r\n").as_bytes(), 80, 24, cx);
         }
-        // No terminal host on Windows: the tab's shell is its own, and
-        // ends with the app.
-        None if cfg!(windows) => None,
+        // On Windows the tab is the host's client itself.
+        #[cfg(windows)]
+        None => match crate::pty_host::open(session, cwd, 80, 24) {
+            Ok(remote) => return Terminal::remote(remote, cx),
+            Err(err) => {
+                log::error!("terminal {session}: {err:#}; a shell of its own instead");
+                None
+            }
+        },
+        #[cfg(unix)]
         None => crate::pty_host::attach_command(session, cwd)
             .inspect_err(|err| {
                 log::error!("terminal {session}: {err:#}; a shell of its own instead")
@@ -364,7 +371,7 @@ impl BenCodeApp {
     ) -> u64 {
         let cwd = cwd.to_string();
         let entity = cx.new(|cx| spawn_attached(&session, &cwd, cx));
-        // Without the host, the shell is the pseudo-terminal's own process.
+        // On Windows the terminal knows its session's shell (or its own).
         let pid = if cfg!(windows) {
             entity.read(cx).pid()
         } else {

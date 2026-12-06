@@ -213,7 +213,8 @@ mod sys {
 
 /// Windows has no process groups or foreground job: a tab's job is the
 /// newest program its shell started, named by its executable (the snapshot
-/// holds no command lines). The shell's folder is not read.
+/// holds no command lines). The shell's folder is what its prompt last
+/// wrote (the host's PowerShell hook, `pty_host/pty.rs`).
 #[cfg(windows)]
 mod sys {
     use std::mem::{size_of, zeroed};
@@ -325,8 +326,11 @@ mod sys {
         children(shell).pop()
     }
 
-    pub fn cwd(_: u32) -> Option<String> {
-        None
+    pub fn cwd(shell: u32) -> Option<String> {
+        let path = crate::storage::runtime_dir().join(format!("cwd-{shell}"));
+        let dir = std::fs::read_to_string(path).ok()?;
+        let dir = dir.trim();
+        (!dir.is_empty()).then(|| dir.to_string())
     }
 
     /// The executable's name: the snapshot has no command line.

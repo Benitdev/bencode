@@ -10,6 +10,9 @@
 pub mod artifact;
 #[cfg(target_os = "macos")]
 mod auth;
+#[cfg(windows)]
+#[path = "auth_windows.rs"]
+mod auth;
 #[cfg(target_os = "macos")]
 mod container;
 pub mod mcp;

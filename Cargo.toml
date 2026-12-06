@@ -79,6 +79,10 @@ uds_windows = "1"
 # Win32 calls the app makes itself (process times, shell, console); the
 # version gpui's Windows backend already builds.
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# WebView2's sign-in requests (browser/auth_windows.rs); wry's own version.
+webview2-com = "0.39"
+# The terminal host's ConPTY sessions (pty_host/pty.rs).
+portable-pty = "0.9"
 # The Bots tray icon (bot_menu_bar.rs).
 tray-icon = { version = "0.21", default-features = false }
 # WinRT toasts (notifications.rs) and the process's AppUserModelID.

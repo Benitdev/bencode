@@ -33,8 +33,8 @@ pub enum PageEvent {
     /// A message from BenCode's scripts in the page (`picked`, …).
     Message(Value),
     /// The site asks for a user name and password; the page waits for
-    /// `Page::sign_in`. macOS only: WebView2 shows its own prompt.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// `Page::sign_in`.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     SignIn(SignIn),
 }
 
@@ -113,9 +113,9 @@ impl Page {
             .context("the web view could not be created")?;
         #[cfg(target_os = "macos")]
         container.fill(&view);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         super::auth::watch(&view, move |asked| on_sign_in(PageEvent::SignIn(asked)));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         drop(on_sign_in);
         Ok(Self {
             view,
@@ -134,9 +134,9 @@ impl Page {
     /// Answers the site's sign-in: `None` goes on without one (the
     /// server's own page for it).
     pub fn sign_in(&self, credential: Option<(&str, &str)>) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         super::auth::answer(&self.view, credential);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = credential;
     }
 
@@ -344,8 +344,8 @@ impl Page {
 
 impl Drop for Page {
     fn drop(&mut self) {
-        // WebKit must hear back on every sign-in it asked for.
-        #[cfg(target_os = "macos")]
+        // WebKit and WebView2 must hear back on every sign-in they asked for.
+        #[cfg(any(target_os = "macos", windows))]
         super::auth::forget(&self.view);
         // An inspector in its own window would outlive its tab.
         if self.view.is_devtools_open() {

@@ -6,16 +6,22 @@
 //! starts the host when none runs. ⌘Q ends the app's sessions; the app
 //! does that, the host only ends with its last one.
 //!
+//! On Windows a tab is the host's client itself (`client::open`), and the
+//! host's shells run on ConPTY (`pty.rs`).
+//!
 //! One host serves a data folder: it holds `pty-host.lock` while it runs,
 //! so only it ever touches the socket's name.
 
 #[cfg(unix)]
 mod attach;
-#[cfg(unix)]
+mod client;
 mod host;
 mod protocol;
-#[cfg(unix)]
+mod pty;
 mod screen;
+
+#[cfg(windows)]
+pub use client::open;
 
 use std::io;
 
@@ -29,7 +35,6 @@ pub use protocol::{ControlReply, ControlRequest, SessionInfo};
 use protocol::{Frame, PROTOCOL_VERSION, read_frame, write_frame};
 
 const SOCKET: &str = "pty.sock";
-#[cfg(unix)]
 const LOCK: &str = "pty-host.lock";
 const HOST_ARG: &str = "--pty-host";
 const ATTACH_ARG: &str = "--pty-attach";
@@ -41,7 +46,6 @@ fn socket_path() -> Option<PathBuf> {
     crate::storage::data_dir().map(|dir| dir.join(SOCKET))
 }
 
-#[cfg(unix)]
 fn lock_path() -> Option<PathBuf> {
     crate::storage::data_dir().map(|dir| dir.join(LOCK))
 }
@@ -51,7 +55,6 @@ fn lock_path() -> Option<PathBuf> {
 pub fn run_from_args() -> Option<i32> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
-        #[cfg(unix)]
         Some(HOST_ARG) => Some(host::run()),
         #[cfg(unix)]
         Some(ATTACH_ARG) => {
@@ -60,16 +63,14 @@ pub fn run_from_args() -> Option<i32> {
             Some(attach::run(&id, &cwd))
         }
         #[cfg(not(unix))]
-        Some(HOST_ARG | ATTACH_ARG) => Some(2),
+        Some(ATTACH_ARG) => Some(2),
         _ => None,
     }
 }
 
 /// What a dock tab runs to show session `id`, started in `cwd` when new.
+#[cfg(unix)]
 pub fn attach_command(id: &str, cwd: &str) -> Result<(String, Vec<String>)> {
-    if cfg!(not(unix)) {
-        bail!("the terminal host runs on Unix only");
-    }
     let exe = std::env::current_exe().context("cannot find BenCode's executable")?;
     Ok((
         exe.to_string_lossy().into_owned(),
@@ -103,14 +104,7 @@ fn connect() -> io::Result<UnixStream> {
 pub fn control(request: &ControlRequest) -> Result<Option<ControlReply>> {
     let mut stream = match connect() {
         Ok(stream) => stream,
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            return Ok(None);
-        }
+        Err(err) if client::no_host(&err) => return Ok(None),
         Err(err) => return Err(err).context("could not reach the terminal host"),
     };
     stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
