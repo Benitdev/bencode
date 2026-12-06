@@ -28,7 +28,7 @@ use crate::ui::frost::{POPOVER_RADIUS, frost};
 use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
 
 const RECENT_MENU_WIDTH: f32 = 260.0;
-const MODEL_MENU_WIDTH: f32 = 320.0;
+const MODEL_MENU_WIDTH: f32 = 280.0;
 const SETTINGS_PANEL_WIDTH: f32 = 236.0;
 const CARD_GAP: f32 = 6.0;
 const CARD_BORDER: f32 = 1.0;
