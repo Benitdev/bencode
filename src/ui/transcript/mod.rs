@@ -970,6 +970,7 @@ impl BenCodeApp {
             .child(
                 div()
                     .w_full()
+                    .min_w_0()
                     .max_w(px(MESSAGE_MAX_WIDTH))
                     .when(find_hit, |el| {
                         el.rounded(px(8.0))

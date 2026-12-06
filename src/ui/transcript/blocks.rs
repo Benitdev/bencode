@@ -404,10 +404,15 @@ impl BenCodeApp {
         let link_chip = link
             .map(|(item, _)| self.work_item_chip(&session.id, &key, session.work_dir(), item, cx));
         // A pill only for one short line with nothing attached.
-        let single_line = chips.is_none()
+        let single_line = note.is_none()
+            && chips.is_none()
             && link_chip.is_none()
             && !text.contains('\n')
             && text.chars().count() <= CHARS_PER_LINE;
+        let show_text = !link_alone
+            && (!text.is_empty() || (note.is_none() && chips.is_none() && link_chip.is_none()));
+        let has_below_note = chips.is_some() || link_chip.is_some() || show_text;
+        let has_below_chips = link_chip.is_some() || show_text;
         let group = SharedString::from(format!("user-msg-{key}"));
         let accent = crate::ui::appearance::user_accent(cx);
         // A Bot's reaction sits on the message it answers (MonoCode
@@ -444,7 +449,7 @@ impl BenCodeApp {
         let bubble = div()
             .relative()
             .min_w_0()
-            .max_w(px(USER_BUBBLE_MAX_WIDTH))
+            .max_w_full()
             .px_3()
             .py_2()
             .bg(muted(colors.fg, 0.1))
@@ -454,12 +459,29 @@ impl BenCodeApp {
             .text_size(Text::Lg.px())
             .line_height(px(LINE_HEIGHT))
             .text_color(colors.fg)
-            .children(note.map(|card| div().when(!text.is_empty(), |el| el.mb_2()).child(card)))
-            .children(chips.map(|chips| div().when(!text.is_empty(), |el| el.mb_2()).child(chips)))
-            .children(
-                link_chip.map(|chip| div().flex().when(!link_alone, |el| el.mb_2()).child(chip)),
-            )
-            .when(!link_alone, |el| {
+            .children(note.map(|card| {
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .when(has_below_note, |el| el.mb_2())
+                    .child(card)
+            }))
+            .children(chips.map(|chips| {
+                div()
+                    .min_w_0()
+                    .max_w_full()
+                    .when(has_below_chips, |el| el.mb_2())
+                    .child(chips)
+            }))
+            .children(link_chip.map(|chip| {
+                div()
+                    .flex()
+                    .min_w_0()
+                    .max_w_full()
+                    .when(show_text, |el| el.mb_2())
+                    .child(chip)
+            }))
+            .when(show_text, |el| {
                 el.child(
                     div()
                         // Cut by height, not `line_clamp`: GPUI caches a line's
@@ -512,6 +534,7 @@ impl BenCodeApp {
             .id(SharedString::from(format!("user-row-{key}")))
             .group(group.clone())
             .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .items_end()
@@ -520,7 +543,18 @@ impl BenCodeApp {
             .pr_4()
             .pb_1()
             .pl(px(56.0))
-            .child(bubble)
+            // Clamp to `min(100%, USER_BUBBLE_MAX_WIDTH)` so cards and
+            // truncated rows stay inside narrow split panes.
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(USER_BUBBLE_MAX_WIDTH))
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .child(bubble),
+            )
             .child(if draft {
                 self.draft_actions(session, ix, cx).into_any_element()
             } else {
@@ -529,7 +563,12 @@ impl BenCodeApp {
             });
         // A Bot's chat has one agent to the reader, whatever runs it.
         match self.provider_divider(session, ix, cx).filter(|_| !bot_chat) {
-            Some(divider) => div().w_full().child(divider).child(row).into_any_element(),
+            Some(divider) => div()
+                .w_full()
+                .min_w_0()
+                .child(divider)
+                .child(row)
+                .into_any_element(),
             None => row.into_any_element(),
         }
     }

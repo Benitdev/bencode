@@ -166,12 +166,18 @@ pub fn git_turn_card(block: &Block, cx: &Context<BenCodeApp>) -> Option<AnyEleme
                 div()
                     .mt_1()
                     .flex()
+                    .min_w_0()
                     .items_center()
                     .gap_1p5()
                     .text_size(Text::Sm.px())
                     .text_color(fg.ink(Ink::Muted))
                     .child(Icon::new(IconName::CloudUpload).size(IconSize::Xs))
-                    .child(format!("Pushed to {upstream}"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("Pushed to {upstream}")),
+                    )
             }))
             .when(nothing, |el| {
                 el.child(

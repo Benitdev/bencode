@@ -100,6 +100,8 @@ pub fn card_frame(id: &str, on_dismiss: Option<OnRemove>, cx: &Context<BenCodeAp
     let hover = fg.fill(Fill::Strong);
     div()
         .relative()
+        .min_w_0()
+        .max_w_full()
         .rounded(px(6.0))
         .border_1()
         .border_color(fg.fill(Fill::Strong))
