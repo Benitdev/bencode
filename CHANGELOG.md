@@ -4,6 +4,22 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.20] - 2026-12-06
+
+- **Monochrome app icon:** redesigned the BenCode app icon as a two-module
+  porcelain-white `B` on a dark glass squircle with negative-space `>` and `_`
+  cutouts for cleaner legibility in the macOS Dock and at small sizes.
+- **Bot chat breadcrumb & model picker polish:** clamped the Bot chat
+  breadcrumb trigger on narrow windows with truncating status text, refocused
+  the composer prompt when returning to `Home chat`, surfaced freshly opened
+  item chats immediately before the chat list finishes loading, kept popover
+  focus tracking consistent across the search threshold, eliminated per-frame
+  unread-count allocations, and refined the composer model picker width.
+- **Updated landing page:** reworked the website into a calm, monochrome
+  product-led layout set in Geist and Geist Mono to match the new app icon,
+  with interactive agent approval previews, a screenshot tour, live GitHub
+  Releases changelog, and fuller SEO metadata.
+
 ## [0.2.19] - 2026-12-06
 
 - **Redesigned model picker:** opening the composer's model chip now goes
