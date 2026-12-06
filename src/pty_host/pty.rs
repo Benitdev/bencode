@@ -24,6 +24,9 @@ pub trait Backend: Sized + Send + Sync {
     fn resize(&self, cols: u16, rows: u16);
     /// Ends the shell and what it runs, as closing a terminal window does.
     fn hang_up(&self);
+    /// Ends the shell and its process group at once, with no say in it (a
+    /// duplicate no one will see).
+    fn kill(&self);
     /// After the output ended: the shell's exit code (-1 when unknown).
     fn reap(&self) -> i32;
 }
@@ -192,6 +195,19 @@ mod unix {
                 } else {
                     log::debug!("pty host: SIGHUP to group -{}: {err}", self.pid);
                 }
+            }
+        }
+
+        fn kill(&self) {
+            let child = lock(&self.child);
+            if child.is_none() {
+                return;
+            }
+            // SAFETY: as in `hang_up`: a group the shell leads, not reaped.
+            let pid = self.pid as libc::pid_t;
+            if unsafe { libc::kill(-pid, libc::SIGKILL) } == -1 {
+                // SAFETY: the shell itself, still not reaped.
+                let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
             }
         }
 
@@ -400,6 +416,11 @@ mod windows {
             if let Err(err) = bencode_core::platform::kill_tree(self.pid) {
                 log::debug!("pty host: ending {}: {err}", self.pid);
             }
+        }
+
+        fn kill(&self) {
+            // `hang_up` already ends the tree outright here.
+            self.hang_up();
         }
 
         fn reap(&self) -> i32 {

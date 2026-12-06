@@ -292,8 +292,28 @@ pub fn normalize_note_tags<S: AsRef<str>>(tags: &[S]) -> Vec<String> {
 /// MonoCode `looksLikeProject`: a folder a note can belong to, so not the
 /// root, the home folder or the inside of an app bundle.
 fn looks_like_project(path: &str, home: Option<&str>) -> bool {
-    let trimmed = path.trim_end_matches('/');
-    !(trimmed.is_empty() || trimmed == "~" || home == Some(trimmed) || path.contains(".app/"))
+    looks_like_project_in(path, home, SEPARATORS)
+}
+
+/// What ends a path's parts: Windows takes `\` as well as `/`.
+const SEPARATORS: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
+
+fn looks_like_project_in(path: &str, home: Option<&str>, separators: &[char]) -> bool {
+    let trimmed = path.trim_end_matches(separators);
+    let is_home = home.is_some_and(|home| {
+        let home = home.trim_end_matches(separators);
+        // Windows' paths do not care about case.
+        home == trimmed || (separators.len() > 1 && home.eq_ignore_ascii_case(trimmed))
+    });
+    !(trimmed.is_empty() || trimmed == "~" || is_home || path.contains(".app/"))
+}
+
+/// The last part of `cwd`, its folder's name.
+fn folder_name<'a>(cwd: &'a str, separators: &[char]) -> Option<&'a str> {
+    cwd.trim_end_matches(separators)
+        .rsplit(separators)
+        .next()
+        .filter(|name| !name.is_empty())
 }
 
 /// `looks_like_project` for the home folder of this user.
@@ -306,8 +326,8 @@ pub fn is_project_folder(path: &str) -> bool {
 pub fn note_project(note: &Note) -> Option<&str> {
     let cwd = note.source_cwd.as_deref()?;
     let home = bencode_core::paths::home_var().ok();
-    let name = cwd.trim_end_matches('/').rsplit('/').next()?;
-    (looks_like_project(cwd, home.as_deref()) && !name.is_empty()).then_some(name)
+    let name = folder_name(cwd, SEPARATORS)?;
+    looks_like_project(cwd, home.as_deref()).then_some(name)
 }
 
 /// MonoCode's filter: title, body, slug, tags (with or without `#`) and
@@ -966,6 +986,18 @@ mod tests {
             assert!(!looks_like_project(path, home), "{path}");
         }
         assert_eq!(note_project(&note("t", "", &[])), Some("storefront"));
+    }
+
+    #[test]
+    fn windows_paths_name_their_folder_and_spot_home() {
+        let windows: &[char] = &['/', '\\'];
+        let home = Some(r"C:\Users\Me");
+        assert_eq!(folder_name(r"C:\Users\Me\proj\", windows), Some("proj"));
+        assert_eq!(folder_name("C:/Users/Me/proj", windows), Some("proj"));
+        assert!(looks_like_project_in(r"C:\Users\Me\proj", home, windows));
+        for path in [r"C:\Users\Me", r"C:\Users\Me\", r"c:\users\me"] {
+            assert!(!looks_like_project_in(path, home, windows), "{path}");
+        }
     }
 
     #[test]

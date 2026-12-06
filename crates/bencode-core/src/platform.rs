@@ -119,9 +119,10 @@ pub fn is_process_running(pid: u32) -> bool {
 }
 
 /// Asks process `pid` and everything it started to stop: `SIGTERM` to its
-/// process group on Unix (the child must lead one), a console `Ctrl+Break`
-/// to its process group on Windows (the child must have been started with
-/// `CREATE_NEW_PROCESS_GROUP`, see [`new_process_group`]).
+/// process group on Unix (the child must lead one). Windows has no such
+/// ask: a console `Ctrl+Break` reaches only processes on the sender's own
+/// console, and children run on hidden consoles of their own
+/// (`CREATE_NO_WINDOW`), so the tree is killed as [`kill_tree`] does.
 pub fn terminate_tree(pid: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -134,7 +135,7 @@ pub fn terminate_tree(pid: u32) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        windows::ctrl_break(pid)
+        kill_tree(pid)
     }
 }
 
@@ -350,7 +351,6 @@ mod windows {
     use std::path::{Path, PathBuf};
 
     use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, STILL_ACTIVE};
-    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
@@ -430,15 +430,6 @@ mod windows {
             return path;
         }
         PathBuf::from(plain)
-    }
-
-    pub fn ctrl_break(pid: u32) -> io::Result<()> {
-        // SAFETY: plain values; the group id is the child's pid, which leads
-        // the group `CREATE_NEW_PROCESS_GROUP` made.
-        if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
     }
 }
 

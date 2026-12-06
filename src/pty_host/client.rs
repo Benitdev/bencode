@@ -104,7 +104,7 @@ pub use remote::open;
 
 #[cfg(windows)]
 mod remote {
-    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 
     use anyhow::{Context as _, Result, bail};
     use bencode_ui::terminal::{Remote, RemoteInput, RemoteOutput};
@@ -116,8 +116,11 @@ mod remote {
     const ENV: [(&str, &str); 2] = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
 
     /// Session `id` (started in `cwd` when new) as a terminal's remote end.
+    /// Returns at once: reaching the host (starting one when none runs,
+    /// which can take seconds) happens on the reader's thread, and what is
+    /// typed meanwhile waits for it. The shell's pid comes from the host's
+    /// session list, as for the Mac's attached tabs.
     pub fn open(id: &str, cwd: &str, cols: u16, rows: u16) -> Result<Remote> {
-        let mut stream = super::connect_or_start()?;
         let request = AttachRequest {
             id: id.to_string(),
             cwd: cwd.to_string(),
@@ -128,19 +131,32 @@ mod remote {
             cols,
             rows,
         };
-        write_frame(&mut stream, &Frame::Attach(serde_json::to_vec(&request)?))?;
-        let attached: Attached = match read_frame(&mut stream)? {
-            Some(Frame::Attached(body)) => serde_json::from_slice(&body)?,
-            Some(Frame::Error(message)) => bail!(message),
-            other => bail!("unexpected answer from the terminal host: {other:?}"),
-        };
         let (sender, output) = mpsc::channel();
-        let mut reader = stream.try_clone()?;
+        let link = Arc::new(Mutex::new(Link::Connecting {
+            pending: Vec::new(),
+            size: None,
+        }));
+        let shared = link.clone();
         let session = id.to_string();
         std::thread::Builder::new()
             .name("pty-client".into())
             .spawn(move || {
                 let send = |message| sender.send(message).is_ok();
+                let mut reader = match attach(&request) {
+                    Ok(stream) => stream,
+                    Err(err) => {
+                        log::error!("terminal {session}: {err:#}");
+                        *lock(&shared) = Link::Closed;
+                        let text = format!("\r\n[BenCode's terminal host: {err:#}]\r\n");
+                        send(RemoteOutput::Bytes(text.into_bytes()));
+                        send(RemoteOutput::Exited(1));
+                        return;
+                    }
+                };
+                if !hand_over(&shared, &reader) {
+                    // The tab closed while it connected.
+                    return;
+                }
                 loop {
                     let alive = match read_frame(&mut reader) {
                         Ok(Some(Frame::Output(bytes))) => send(RemoteOutput::Bytes(bytes)),
@@ -170,34 +186,106 @@ mod remote {
             })
             .context("could not read the terminal session")?;
         Ok(Remote {
-            pid: Some(attached.pid),
-            input: Box::new(Input(stream)),
+            pid: None,
+            input: Box::new(Input(link)),
             output,
         })
     }
 
+    /// The host's socket, attached to the session.
+    fn attach(request: &AttachRequest) -> Result<UnixStream> {
+        let mut stream = super::connect_or_start()?;
+        write_frame(&mut stream, &Frame::Attach(serde_json::to_vec(request)?))?;
+        match read_frame(&mut stream)? {
+            Some(Frame::Attached(body)) => {
+                let _: Attached = serde_json::from_slice(&body)?;
+                Ok(stream)
+            }
+            Some(Frame::Error(message)) => bail!(message),
+            other => bail!("unexpected answer from the terminal host: {other:?}"),
+        }
+    }
+
+    /// Gives the tab its writing end, with what it typed while connecting;
+    /// false when the tab has gone.
+    fn hand_over(link: &Mutex<Link>, reader: &UnixStream) -> bool {
+        let mut link = lock(link);
+        let Link::Connecting { pending, size } = std::mem::replace(&mut *link, Link::Closed) else {
+            close(reader);
+            return false;
+        };
+        let mut writer = match reader.try_clone() {
+            Ok(writer) => writer,
+            Err(err) => {
+                log::warn!("pty client: no writing end: {err}");
+                close(reader);
+                return false;
+            }
+        };
+        if let Some((cols, rows)) = size {
+            send_frame(&mut writer, &Frame::Resize(cols, rows));
+        }
+        if !pending.is_empty() {
+            send_frame(&mut writer, &Frame::Input(pending));
+        }
+        *link = Link::Open(writer);
+        true
+    }
+
+    /// The tab's way to the session.
+    enum Link {
+        /// Reaching the host: keys and the last size wait.
+        Connecting {
+            pending: Vec<u8>,
+            size: Option<(u16, u16)>,
+        },
+        Open(UnixStream),
+        /// The tab went, or the host could not be reached.
+        Closed,
+    }
+
+    fn lock(link: &Mutex<Link>) -> MutexGuard<'_, Link> {
+        link.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn send_frame(stream: &mut UnixStream, frame: &Frame) {
+        if let Err(err) = write_frame(stream, frame) {
+            log::debug!("pty client: lost a frame: {err}");
+        }
+    }
+
+    fn close(stream: &UnixStream) {
+        if let Err(err) = stream.shutdown(std::net::Shutdown::Both) {
+            log::debug!("pty client: closing: {err}");
+        }
+    }
+
     /// Keys and sizes to the session. Dropped with the tab: the connection
     /// closes and the session runs on, for the next window to show.
-    struct Input(UnixStream);
+    struct Input(Arc<Mutex<Link>>);
 
     impl RemoteInput for Input {
         fn write(&mut self, bytes: &[u8]) {
-            if let Err(err) = write_frame(&mut self.0, &Frame::Input(bytes.to_vec())) {
-                log::debug!("pty client: input lost: {err}");
+            match &mut *lock(&self.0) {
+                Link::Connecting { pending, .. } => pending.extend_from_slice(bytes),
+                Link::Open(stream) => send_frame(stream, &Frame::Input(bytes.to_vec())),
+                Link::Closed => {}
             }
         }
 
         fn resize(&mut self, columns: u16, lines: u16) {
-            if let Err(err) = write_frame(&mut self.0, &Frame::Resize(columns, lines)) {
-                log::debug!("pty client: resize lost: {err}");
+            match &mut *lock(&self.0) {
+                Link::Connecting { size, .. } => *size = Some((columns, lines)),
+                Link::Open(stream) => send_frame(stream, &Frame::Resize(columns, lines)),
+                Link::Closed => {}
             }
         }
     }
 
     impl Drop for Input {
         fn drop(&mut self) {
-            if let Err(err) = self.0.shutdown(std::net::Shutdown::Both) {
-                log::debug!("pty client: closing: {err}");
+            if let Link::Open(stream) = std::mem::replace(&mut *lock(&self.0), Link::Closed) {
+                close(&stream);
             }
         }
     }

@@ -165,10 +165,6 @@ impl BenCodeApp {
         session: String,
         cx: &mut Context<Self>,
     ) {
-        // On Windows the tab took its shell's pid from the host's answer.
-        if cfg!(windows) {
-            return;
-        }
         let executor = cx.background_executor().clone();
         let task = cx.background_executor().spawn(async move {
             let started = std::time::Instant::now();

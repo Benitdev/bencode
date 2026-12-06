@@ -62,7 +62,9 @@ impl BenCodeApp {
                         .disabled(!enabled),
                     ),
             );
-        let switches = if cfg!(target_os = "macos") {
+        // Both have the system-wide shortcut (hotkey.rs) and the tray icon
+        // (bot_menu_bar.rs).
+        let switches = if cfg!(any(target_os = "macos", windows)) {
             let entity = cx.entity().downgrade();
             let summon = crate::app::summon::summon_key(self.settings.summon_key.as_deref())
                 .map_or(crate::app::summon::SUMMON_OFF, |key| key.id);
@@ -95,10 +97,13 @@ impl BenCodeApp {
                 .control(picker);
             switches.row(summon_row).row(
                 SettingsRow::new("Menu bar icon")
-                    .description(
+                    .description(if cfg!(windows) {
+                        "Chat with a bot from the taskbar's notification area. Turn this \
+                         off to hide the icon."
+                    } else {
                         "Chat with a bot from the macOS menu bar. Turn this off to hide \
-                             the icon.",
-                    )
+                         the icon."
+                    })
                     .control(
                         toggle(
                             "bot-menu-bar-icon",

@@ -156,6 +156,19 @@ macro_rules! secondary {
     };
 }
 
+/// `cmd-alt-…` on the Mac; `alt-shift-…` elsewhere, as Windows reports
+/// AltGr as Ctrl+Alt: a `ctrl-alt-<letter>` chord would take the character
+/// AltGr types on many layouts (Polish `ą`, German `@`).
+macro_rules! secondary_alt {
+    ($rest:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-alt-", $rest)
+        } else {
+            concat!("alt-shift-", $rest)
+        }
+    };
+}
+
 pub(crate) fn keymap() -> Vec<KeyBinding> {
     let mut keys = vec![
         KeyBinding::new(secondary!("q"), Quit, None),
@@ -174,7 +187,7 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("shift-f"), FindInProject, None),
         KeyBinding::new(secondary!("p"), GoToFile, None),
         KeyBinding::new(secondary!("shift-p"), CommandPalette, None),
-        KeyBinding::new(secondary!("alt-h"), ShowFileHistory, None),
+        KeyBinding::new(secondary_alt!("h"), ShowFileHistory, None),
         KeyBinding::new("f12", GoToDefinition, None),
         KeyBinding::new(secondary!("g"), FindNext, None),
         // Windows keeps Ctrl+Shift+G for Changes (Source Control, as VS
@@ -258,7 +271,7 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("alt-right"), FocusRight, None),
         KeyBinding::new(secondary!("alt-up"), FocusUp, None),
         KeyBinding::new(secondary!("alt-down"), FocusDown, None),
-        KeyBinding::new(secondary!("alt-s"), SwapFilePaneSide, None),
+        KeyBinding::new(secondary_alt!("s"), SwapFilePaneSide, None),
         KeyBinding::new(secondary!("shift-]"), NextTab, None),
         KeyBinding::new(secondary!("shift-["), PreviousTab, None),
         // The same chords as the layout reports them with Shift held.
@@ -266,7 +279,7 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("{"), PreviousTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new(secondary!("alt-t"), CloseOtherTabs, None),
+        KeyBinding::new(secondary_alt!("t"), CloseOtherTabs, None),
         KeyBinding::new(secondary!("shift-w"), CloseAllTabs, None),
         KeyBinding::new(secondary!("shift-a"), ArchiveSession, None),
         // Stepping through the sidebar's threads and the rail's projects.
@@ -281,8 +294,17 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new(secondary!("alt-shift-up"), MoveProjectUp, None),
         KeyBinding::new(secondary!("alt-shift-down"), MoveProjectDown, None),
         // The Agents section's threads, those waiting on you first.
-        KeyBinding::new(secondary!("alt-a"), NextAgent, None),
-        KeyBinding::new(secondary!("alt-shift-a"), NextWaitingAgent, None),
+        KeyBinding::new(secondary_alt!("a"), NextAgent, None),
+        KeyBinding::new(
+            // `alt-shift-a` is the next agent off the Mac; W for waiting.
+            if cfg!(target_os = "macos") {
+                "cmd-alt-shift-a"
+            } else {
+                "alt-shift-w"
+            },
+            NextWaitingAgent,
+            None,
+        ),
         // MonoCode session cards: F2 renames, ⌫ deletes, Esc drops the picks.
         KeyBinding::new("f2", RenameSelectedSession, Some("SessionList")),
         KeyBinding::new("backspace", DeleteSelectedSessions, Some("SessionList")),

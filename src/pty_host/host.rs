@@ -233,8 +233,9 @@ impl Host {
                             let winner = slot.get().clone();
                             drop(sessions);
                             // Another attach raced and created this id first;
-                            // terminate and reap the duplicate shell.
-                            session.hang_up();
+                            // kill and reap the duplicate shell (SIGHUP
+                            // alone can be trapped, leaving it unlisted).
+                            session.pty.kill();
                             let reaped = session.clone();
                             std::thread::spawn(move || reaped.pump());
                             (winner, false)

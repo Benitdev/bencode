@@ -20,8 +20,8 @@ pub struct SummonKey {
     modifiers: u32,
 }
 
-/// The shortcuts offered, the default first. ⌃Space is left out: macOS
-/// switches input sources with it.
+/// The shortcuts offered (the default is `default_key`). ⌃Space is left
+/// out: macOS switches input sources with it.
 pub const SUMMON_KEYS: [SummonKey; 3] = [
     SummonKey {
         id: "alt-space",
@@ -43,6 +43,13 @@ pub const SUMMON_KEYS: [SummonKey; 3] = [
     },
 ];
 
+/// The shortcut used until Settings picks another: ⌥Space on the Mac, and
+/// Ctrl+Alt+Space on Windows, where Alt+Space opens every window's system
+/// menu (and PowerToys Run).
+pub fn default_key() -> &'static SummonKey {
+    &SUMMON_KEYS[if cfg!(windows) { 1 } else { 0 }]
+}
+
 /// `summonKey` when the user wants no shortcut.
 pub const SUMMON_OFF: &str = "off";
 
@@ -54,8 +61,8 @@ pub fn summon_key(saved: Option<&str>) -> Option<&'static SummonKey> {
         Some(id) => SUMMON_KEYS
             .iter()
             .find(|key| key.id == id)
-            .or(SUMMON_KEYS.first()),
-        None => SUMMON_KEYS.first(),
+            .or(Some(default_key())),
+        None => Some(default_key()),
     }
 }
 
@@ -159,12 +166,17 @@ mod tests {
 
     #[test]
     fn a_saved_key_names_a_shortcut_or_none() {
-        assert_eq!(summon_key(None).map(|k| k.id), Some("alt-space"));
+        let default = if cfg!(windows) {
+            "ctrl-alt-space"
+        } else {
+            "alt-space"
+        };
+        assert_eq!(summon_key(None).map(|k| k.id), Some(default));
         assert_eq!(
             summon_key(Some("ctrl-alt-space")).map(|k| k.label),
             Some("⌃⌥Space")
         );
-        assert_eq!(summon_key(Some("gone")).map(|k| k.id), Some("alt-space"));
+        assert_eq!(summon_key(Some("gone")).map(|k| k.id), Some(default));
         assert_eq!(summon_key(Some(SUMMON_OFF)), None);
     }
 }

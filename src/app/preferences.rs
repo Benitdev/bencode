@@ -435,7 +435,7 @@ impl BenCodeApp {
     /// (`app/summon.rs`), or `SUMMON_OFF`.
     pub fn set_summon_key(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut next = self.current_settings(cx);
-        let default = crate::app::summon::SUMMON_KEYS[0].id;
+        let default = crate::app::summon::default_key().id;
         next.summon_key = (id != default).then(|| id.to_string());
         if next != self.settings {
             self.write_settings(next, cx);
