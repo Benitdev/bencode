@@ -1,4 +1,4 @@
-use std::{ops::Range, rc::Rc};
+use std::rc::Rc;
 
 use gpui::{
     App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
@@ -6,54 +6,15 @@ use gpui::{
 
 use crate::{
     buttons::{Button, ButtonVariant},
-    primitives::{Icon, IconName, Severity},
+    primitives::{Icon, IconName},
     theme::{ActiveTheme, ControlSize, IconSize, TextSize},
 };
-
-/// A problem in a span of code: squiggled under it and marked in the gutter.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Diagnostic {
-    pub range: Range<usize>,
-    pub severity: Severity,
-    pub message: SharedString,
-}
 
 /// A note set into the code at an offset, such as an inferred type or a parameter name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InlayHint {
     pub offset: usize,
     pub text: SharedString,
-}
-
-/// Actions over a line, such as "3 references" or "Run test", in a quiet row above it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CodeLens {
-    pub line: usize,
-    pub items: Vec<SharedString>,
-}
-
-/// A suggestion shown in grey at an offset; its first line continues the line, the rest follow below.
-#[derive(Clone, Debug, PartialEq)]
-pub struct GhostText {
-    pub offset: usize,
-    pub text: SharedString,
-}
-
-/// A change against the saved text: lines added from `line` on, and the lines they replaced, shown above them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DiffHunk {
-    pub line: usize,
-    pub added: usize,
-    pub removed: Vec<SharedString>,
-}
-
-/// A line's state against version control.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GitMark {
-    Added,
-    Modified,
-    /// Lines were removed just below this one.
-    Deleted,
 }
 
 type OnUnlock = Rc<dyn Fn(&mut Window, &mut App)>;

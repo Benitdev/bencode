@@ -274,13 +274,7 @@ pub(crate) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<CodeEditor
     let root = on!(root, AddCursorAbove, |e, _, cx| e.add_cursor(false, cx));
     let root = on!(root, AddCursorBelow, |e, _, cx| e.add_cursor(true, cx));
     let root = on!(root, SelectNext, |e, _, cx| e.select_next(cx));
-    let root = on!(root, SingleCursor, |e, window, cx| {
-        if e.marks.chat.is_some() {
-            e.set_chat(None, window, cx)
-        } else {
-            e.single_cursor(cx)
-        }
-    });
+    let root = on!(root, SingleCursor, |e, _, cx| e.single_cursor(cx));
     let root = on!(root, ToggleComment, |e, _, cx| e.toggle_comment(cx));
     let root = on!(root, Fold, |e, _, cx| {
         let line = e.buffer.line_of(e.primary().head);

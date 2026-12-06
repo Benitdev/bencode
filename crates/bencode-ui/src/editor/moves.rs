@@ -95,10 +95,9 @@ impl CodeEditor {
         self.reveal(true, cx);
     }
 
-    /// Escape: one cursor again, where the primary one was, and no ghost text.
+    /// Escape: one cursor again, where the primary one was.
     pub(crate) fn single_cursor(&mut self, cx: &mut Context<Self>) {
         let primary = self.primary();
-        self.marks.ghost = None;
         self.set_selections(vec![Selection::caret(primary.head)], cx);
     }
 
@@ -154,7 +153,7 @@ impl CodeEditor {
     pub(crate) fn primary_row(&self) -> usize {
         let line = self.buffer.line_of(self.primary().head);
         let hide = hidden(self.buffer.lines(), &folds(&self.buffer), &self.folded);
-        rows(&self.buffer, &hide, &self.marks)
+        rows(&self.buffer, &hide)
             .iter()
             .rposition(|row| matches!(row, Row::Line(shown) if *shown <= line))
             .unwrap_or(0)

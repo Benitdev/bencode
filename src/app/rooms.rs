@@ -654,11 +654,8 @@ impl BenCodeApp {
 
         if let Some(run_state) = self.rooms.runs.get_mut(session_id) {
             // Interactive follow-up: ensure enough budget for the addressed bots
-            // plus a few hand-offs.
-            let needed = run_state.turns_used + targets.len().max(2) as u32;
-            if run_state.turn_budget < needed {
-                run_state.turn_budget = needed.min(MAX_TURN_BUDGET);
-            }
+            // plus a few hand-offs, even past the autonomous 20-turn ceiling.
+            run_state.grant_turns(targets.len().max(2) as u32);
             // User is actively steering now; keep external write lock unless
             // explicitly unlocked or interactive.
             run_state.status = RoomRunStatus::Running;
@@ -1165,7 +1162,7 @@ impl BenCodeApp {
             state.external_writes_approved = true;
             state.status = RoomRunStatus::Running;
             if state.turns_used >= state.turn_budget {
-                state.turn_budget = (state.turns_used + 2).min(MAX_TURN_BUDGET);
+                state.grant_turns(2);
             }
             state.queue.push_back(QueuedRoomTurn {
                 bot_id: gate.bot_id.clone(),
@@ -1194,7 +1191,7 @@ impl BenCodeApp {
             let Some(state) = self.rooms.runs.get_mut(session_id) else {
                 return;
             };
-            state.turn_budget = (state.turn_budget + 2).min(MAX_TURN_BUDGET);
+            state.grant_turns(2);
             state.status = RoomRunStatus::Running;
             state.entry_bot_id.clone()
         };

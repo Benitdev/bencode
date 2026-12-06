@@ -585,6 +585,7 @@ impl AppDb {
         );
         // Sargable binary prefix range: ASCII `'0'` is `'/' + 1`.
         let base = cwd.trim_end_matches('/');
+        let exact = if base.is_empty() { cwd } else { base };
         let (prefix, prefix_end) = if cwd.is_empty() {
             ("\0".to_string(), "\0".to_string())
         } else {
@@ -593,7 +594,7 @@ impl AppDb {
         let exclude = serde_json::to_string(exclude)?;
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            rusqlite::params![cwd, prefix, prefix_end, limit as i64, exclude],
+            rusqlite::params![exact, prefix, prefix_end, limit as i64, exclude],
             unparsed_session,
         )?;
         Ok(sessions_from_rows(rows)?)
@@ -607,13 +608,14 @@ impl AppDb {
              AND inbox_ask IS NULL AND bot_item_chat_json IS NULL \
              AND NOT EXISTS (SELECT 1 FROM orchestration_workers w WHERE w.session_id = sessions.id)";
         let base = cwd.trim_end_matches('/');
+        let exact = if base.is_empty() { cwd } else { base };
         let (prefix, prefix_end) = if cwd.is_empty() {
             ("\0".to_string(), "\0".to_string())
         } else {
             (format!("{base}/"), format!("{base}0"))
         };
         let mut stmt = self.conn.prepare(sql)?;
-        let rows = stmt.query_map(rusqlite::params![cwd, prefix, prefix_end], |row| {
+        let rows = stmt.query_map(rusqlite::params![exact, prefix, prefix_end], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?;
         rows.collect::<rusqlite::Result<Vec<_>>>()

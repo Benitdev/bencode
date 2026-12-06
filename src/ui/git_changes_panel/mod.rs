@@ -1206,29 +1206,7 @@ impl BenCodeApp {
         // `hidden group-hover:flex`: no room is kept while hidden.
         let hovered = self.changes_ui.hovered_row.as_ref() == Some(&group);
         let action = |key: &str, icon: IconName, tip: String| {
-            let action_hover = fg.fill(Fill::Strong);
-            let action_group = SharedString::from(format!("{group}-{key}"));
-            div()
-                .id(action_group.clone())
-                .group(action_group.clone())
-                .size(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .when(busy, |el| el.opacity(0.4))
-                .when(!busy, |el| {
-                    el.cursor_pointer().hover(move |s| s.bg(action_hover))
-                })
-                // The row folds the folder; a press here is not for it.
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .tooltip(Tooltip::text(tip))
-                .child(
-                    Icon::new(icon)
-                        .size(IconSize::Sm)
-                        .color(fg.ink(Ink::Secondary))
-                        .group_hover_color(action_group, fg),
-                )
+            change_row_action(&group, key, icon, tip, busy, fg)
         };
         let mut folder_actions = div().flex().flex_none().items_center();
         if side == Side::Unstaged {
@@ -1370,29 +1348,7 @@ impl BenCodeApp {
         let selection = fg.fill(Fill::Selected);
         let hover = fg.fill(Fill::Hover);
         let action = |key: &str, icon: IconName, tip: &'static str| {
-            let action_hover = fg.fill(Fill::Strong);
-            let action_group = SharedString::from(format!("{group}-{key}"));
-            div()
-                .id(action_group.clone())
-                .group(action_group.clone())
-                .size(px(20.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(4.0))
-                .when(busy, |el| el.opacity(0.4))
-                .when(!busy, |el| {
-                    el.cursor_pointer().hover(move |s| s.bg(action_hover))
-                })
-                // The row opens the file; a press here is not for it.
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .tooltip(Tooltip::text(tip))
-                .child(
-                    Icon::new(icon)
-                        .size(IconSize::Sm)
-                        .color(fg.ink(Ink::Secondary))
-                        .group_hover_color(action_group, fg),
-                )
+            change_row_action(&group, key, icon, tip, busy, fg)
         };
         let (open_path, discard_path, toggle_path) =
             (file.path.clone(), file.path.clone(), file.path.clone());
@@ -1507,6 +1463,39 @@ impl BenCodeApp {
             )
             .into_any_element()
     }
+}
+
+fn change_row_action(
+    group: &SharedString,
+    key: &str,
+    icon: IconName,
+    tip: impl Into<SharedString> + 'static,
+    busy: bool,
+    fg: Hsla,
+) -> gpui::Stateful<gpui::Div> {
+    let action_hover = fg.fill(Fill::Strong);
+    let action_group = SharedString::from(format!("{group}-{key}"));
+    div()
+        .id(action_group.clone())
+        .group(action_group.clone())
+        .size(px(20.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .when(busy, |el| el.opacity(0.4))
+        .when(!busy, |el| {
+            el.cursor_pointer().hover(move |s| s.bg(action_hover))
+        })
+        // A press on an inline action button never folds the folder or opens the file.
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .tooltip(Tooltip::text(tip))
+        .child(
+            Icon::new(icon)
+                .size(IconSize::Sm)
+                .color(fg.ink(Ink::Secondary))
+                .group_hover_color(action_group, fg),
+        )
 }
 
 #[cfg(test)]

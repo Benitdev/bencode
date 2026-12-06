@@ -197,15 +197,10 @@ impl CodeEditor {
         lines
     }
 
-    /// Tab: takes ghost text when there is some, indents touched lines when a selection spans lines, or fills to the next tab stop.
+    /// Tab: indents touched lines when a selection spans lines, or fills to the next tab stop.
     pub(crate) fn indent(&mut self, cx: &mut Context<Self>) {
         if !self.editable() {
             return;
-        }
-        if let Some(ghost) = self.marks.ghost.take() {
-            log::info!("code editor: ghost text taken");
-            self.set_selections(vec![Selection::caret(ghost.offset)], cx);
-            return self.insert(&ghost.text, false, cx);
         }
         let tab = self.options.tab;
         let spans_lines = self.selections.iter().any(|selection| {

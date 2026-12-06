@@ -405,6 +405,17 @@ impl RoomRunState {
             .saturating_sub(self.turns_used.saturating_add(self.queue.len() as u32))
     }
 
+    /// Ensures at least `extra` turns remain above `turns_used` when the user
+    /// explicitly sends a follow-up, approves a gate, or extends the budget.
+    /// Unlike the autonomous per-wave cap (`MAX_TURN_BUDGET`), explicit user
+    /// actions never get hard-locked once a thread crosses 20 lifetime turns.
+    pub fn grant_turns(&mut self, extra: u32) {
+        let needed = self.turns_used.saturating_add(extra.max(1));
+        if self.turn_budget < needed {
+            self.turn_budget = needed;
+        }
+    }
+
     pub fn waiting_gate(&self) -> Option<&RoomGate> {
         match &self.status {
             RoomRunStatus::WaitingGate { gate } => Some(gate),
@@ -451,7 +462,10 @@ pub fn parse_user_mentions(text: &str, members: &[RoomMember], roster: &[Bot]) -
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'@' {
-            let boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let boundary = text[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|ch| !ch.is_alphanumeric());
             if boundary {
                 let rest = &text[i + 1..];
                 let token_end = rest
@@ -673,9 +687,10 @@ pub fn build_room_delta(blocks: &[std::sync::Arc<Block>], since_block_idx: usize
         return String::new();
     }
     let joined = parts.join("\n\n");
-    let truncated: String = if joined.chars().count() > DELTA_MAX_CHARS {
-        let kept: String = joined.chars().take(DELTA_MAX_CHARS).collect();
-        format!("{kept}\n[truncated earlier room messages]")
+    let total_chars = joined.chars().count();
+    let truncated: String = if total_chars > DELTA_MAX_CHARS {
+        let kept: String = joined.chars().skip(total_chars - DELTA_MAX_CHARS).collect();
+        format!("[truncated earlier room messages]\n{kept}")
     } else {
         joined
     };
@@ -941,5 +956,40 @@ mod tests {
         delete_run_state(&dir, "sess-abc").unwrap();
         assert!(load_all_run_states(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grant_turns_never_hard_locks_at_max_turn_budget() {
+        let (room, _) = sample_room();
+        let mut state = RoomRunState::new("s1".into(), &room, Some(MAX_TURN_BUDGET), true, None);
+        state.turns_used = MAX_TURN_BUDGET;
+        assert_eq!(state.remaining_budget(), 0);
+        state.grant_turns(2);
+        assert_eq!(state.turn_budget, MAX_TURN_BUDGET + 2);
+        assert_eq!(state.remaining_budget(), 2);
+    }
+
+    #[test]
+    fn room_delta_truncates_earlier_messages_and_keeps_latest() {
+        let blocks = vec![
+            std::sync::Arc::new(Block::new("1", "user", "EARLY_MARKER ".repeat(1_200))),
+            std::sync::Arc::new(Block::new("2", "assistant", "LATEST_HANDOFF_TOKEN")),
+        ];
+        let delta = build_room_delta(&blocks, 0);
+        assert!(delta.contains("[truncated earlier room messages]"));
+        assert!(
+            delta.contains("LATEST_HANDOFF_TOKEN"),
+            "latest hand-off must survive truncation"
+        );
+    }
+
+    #[test]
+    fn parse_user_mentions_respects_unicode_word_boundaries() {
+        let (room, roster) = sample_room();
+        assert!(parse_user_mentions("héllo@Reviewer", &room.members, &roster).is_empty());
+        assert_eq!(
+            parse_user_mentions("chào @Reviewer!", &room.members, &roster),
+            vec!["b2".to_string()]
+        );
     }
 }

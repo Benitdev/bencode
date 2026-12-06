@@ -231,9 +231,15 @@ pub fn read_file(path: &str, max: u64) -> Result<FileWire> {
     }
     let max = max.min(MAX_READ_BYTES);
     let mut bytes = Vec::new();
-    (&mut file).take(max).read_to_end(&mut bytes)?;
+    (&mut file)
+        .take(max.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() as u64 > max;
+    if truncated {
+        bytes.truncate(max as usize);
+    }
     Ok(FileWire {
-        truncated: meta.len() > bytes.len() as u64,
+        truncated,
         meta: meta_of(Path::new(&path), &meta),
         bytes: B64(bytes),
     })
@@ -243,7 +249,7 @@ pub fn read_file(path: &str, max: u64) -> Result<FileWire> {
 /// an existing file keeps its permissions.
 pub fn write_file(path: &str, bytes: &[u8], create_new: bool) -> Result<()> {
     let path = PathBuf::from(absolute(path)?);
-    let existing = std::fs::metadata(&path).ok();
+    let existing = std::fs::symlink_metadata(&path).ok();
     if create_new && existing.is_some() {
         bail!("{} already exists", path.display());
     }
@@ -257,10 +263,19 @@ pub fn write_file(path: &str, bytes: &[u8], create_new: bool) -> Result<()> {
             .open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        if let Some(meta) = &existing {
+        if let Some(meta) = &existing
+            && !meta.file_type().is_symlink()
+        {
             std::fs::set_permissions(&tmp, meta.permissions())?;
         }
-        std::fs::rename(&tmp, &path)?;
+        if create_new {
+            // `hard_link` fails atomically with `AlreadyExists` if another caller
+            // raced us (including a dangling symlink), unlike `rename`.
+            std::fs::hard_link(&tmp, &path)?;
+            let _ = std::fs::remove_file(&tmp);
+        } else {
+            std::fs::rename(&tmp, &path)?;
+        }
         Ok(())
     })();
     if result.is_err() {
@@ -276,7 +291,7 @@ pub fn create_dir(path: &str) -> Result<()> {
 
 pub fn rename(from: &str, to: &str) -> Result<()> {
     let (from, to) = (absolute(from)?, absolute(to)?);
-    if Path::new(&to).exists() {
+    if std::fs::symlink_metadata(&to).is_ok() {
         bail!("{to} already exists");
     }
     std::fs::rename(&from, &to).with_context(|| format!("cannot move {from} to {to}"))
@@ -298,10 +313,16 @@ pub fn remove(path: &str) -> Result<()> {
 
 pub fn copy(from: &str, to: &str) -> Result<()> {
     let (from, to) = (PathBuf::from(absolute(from)?), PathBuf::from(absolute(to)?));
-    if to.exists() {
+    if std::fs::symlink_metadata(&to).is_ok() {
         bail!("{} already exists", to.display());
     }
     if to.starts_with(&from) {
+        bail!("cannot copy a folder into itself");
+    }
+    if let (Ok(canon_from), Some(to_parent)) = (std::fs::canonicalize(&from), to.parent())
+        && let Ok(canon_parent) = std::fs::canonicalize(to_parent)
+        && canon_parent.starts_with(&canon_from)
+    {
         bail!("cannot copy a folder into itself");
     }
     copy_tree(&from, &to)
@@ -456,5 +477,39 @@ mod tests {
         let final_content = std::fs::read_to_string(&target).unwrap();
         assert!(final_content.starts_with("writer-"));
         assert_eq!(final_content.len(), "writer-0-".len() + 4096);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_new_rename_and_copy_do_not_clobber_dangling_symlinks_or_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).unwrap();
+        let dangling_str = dangling.to_string_lossy().into_owned();
+        let src = format!("{root}/src.txt");
+        write_file(&src, b"hi", true).unwrap();
+
+        assert!(write_file(&dangling_str, b"nope", true).is_err());
+        assert!(rename(&src, &dangling_str).is_err());
+        assert!(copy(&src, &dangling_str).is_err());
+        assert!(
+            std::fs::symlink_metadata(&dangling)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&folder, &alias).unwrap();
+        assert!(
+            copy(
+                &folder.to_string_lossy(),
+                &alias.join("child").to_string_lossy()
+            )
+            .is_err()
+        );
     }
 }

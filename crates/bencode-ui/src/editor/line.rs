@@ -2,13 +2,12 @@ use std::ops::Range;
 
 use gpui::{
     AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Stateful, Styled, StyledText, UnderlineStyle,
-    Window, canvas, div, prelude::*,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Stateful, Styled, StyledText, Window, canvas,
+    div, prelude::*,
 };
 
 use super::{
     cursor::Selection,
-    gutter::Cell,
     keys::{Copy, Cut, Paste, Redo, SelectAll, Undo},
     layout::{Shown, stack},
     measure::Measured,
@@ -62,38 +61,6 @@ impl CodeEditor {
                 local(span),
                 HighlightStyle {
                     background_color: Some(colors.selection.opacity(0.45)),
-                    ..HighlightStyle::default()
-                },
-            ));
-        }
-        for (span, color) in self
-            .marks
-            .backgrounds
-            .iter()
-            .filter(|(span, _)| touches(span))
-        {
-            spans.push((
-                local(span),
-                HighlightStyle {
-                    background_color: Some(*color),
-                    ..HighlightStyle::default()
-                },
-            ));
-        }
-        for diagnostic in self
-            .marks
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| touches(&diagnostic.range))
-        {
-            spans.push((
-                local(&diagnostic.range),
-                HighlightStyle {
-                    underline: Some(UnderlineStyle {
-                        thickness: cx.theme().underline_thickness(),
-                        color: Some(diagnostic.severity.color(colors)),
-                        wavy: true,
-                    }),
                     ..HighlightStyle::default()
                 },
             ));
@@ -312,11 +279,6 @@ impl CodeEditor {
                     entity.update(cx, |editor, cx| editor.toggle_fold(line, cx));
                 })
         });
-        let added = self
-            .marks
-            .hunks
-            .iter()
-            .any(|hunk| (hunk.line..hunk.line + hunk.added).contains(&line));
         let entity = cx.entity();
         let left = x(0);
         let code = div()
@@ -326,7 +288,6 @@ impl CodeEditor {
             .h_full()
             .overflow_hidden()
             .when(current && focused, |code| code.bg(colors.hover))
-            .when(added, |code| code.bg(colors.success.opacity(0.08)))
             .children(selections)
             .children(guides)
             .children(rulers)
@@ -381,7 +342,7 @@ impl CodeEditor {
                     editor.drag(line, event, window, cx)
                 }),
             );
-        base.child(self.gutter(Cell::Line(line), row, cx))
+        base.child(self.gutter(line, row, cx))
             .child(code)
             .into_any_element()
     }

@@ -128,22 +128,7 @@ fn require_config() -> Result<Config, String> {
 
 /// Written for the owner only: the file holds the API key.
 fn write_config(config: &Config) -> Result<(), String> {
-    use std::io::Write;
-    let path = config_path()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    let json = serde_json::to_string(config).map_err(|err| err.to_string())?;
-    let mut options = std::fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&path).map_err(|err| err.to_string())?;
-    file.write_all(json.as_bytes())
-        .map_err(|err| err.to_string())
+    crate::storage::write_private_json(&config_path()?, config)
 }
 
 fn forget_catalog() {

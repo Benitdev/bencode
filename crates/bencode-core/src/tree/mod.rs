@@ -187,20 +187,32 @@ fn gitignore_names(dir: &Path, names: &[&str]) -> HashSet<String> {
         .collect()
 }
 
-/// `*` matches any run of characters, `?` one.
+/// `*` matches any run of characters, `?` one. Iterative two-pointer matching
+/// runs in $O(|p| \cdot |t|)$ worst case without exponential backtracking.
 fn glob_match(pattern: &str, text: &str) -> bool {
-    fn go(p: &[char], t: &[char]) -> bool {
-        match (p.first(), t.first()) {
-            (None, None) => true,
-            (Some('*'), _) => go(&p[1..], t) || (!t.is_empty() && go(p, &t[1..])),
-            (Some('?'), Some(_)) => go(&p[1..], &t[1..]),
-            (Some(a), Some(b)) if a == b => go(&p[1..], &t[1..]),
-            _ => false,
-        }
-    }
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
-    go(&p, &t)
+    let (mut pi, mut ti) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, ti));
+            pi += 1;
+        } else if let Some((star_pi, star_ti)) = star {
+            pi = star_pi + 1;
+            ti = star_ti + 1;
+            star = Some((star_pi, ti));
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 /// MonoCode `compare_natural_names`: digit runs compare by value
@@ -217,12 +229,12 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
             while j < b.len() && b[j].is_ascii_digit() {
                 j += 1;
             }
-            let strip = |d: &[u8]| -> Vec<u8> {
+            fn strip_zeros(d: &[u8]) -> &[u8] {
                 let start = d.iter().position(|c| *c != b'0').unwrap_or(d.len());
-                d[start..].to_vec()
-            };
-            let (va, vb) = (strip(&a[sa..i]), strip(&b[sb..j]));
-            let order = va.len().cmp(&vb.len()).then_with(|| va.cmp(&vb));
+                &d[start..]
+            }
+            let (va, vb) = (strip_zeros(&a[sa..i]), strip_zeros(&b[sb..j]));
+            let order = va.len().cmp(&vb.len()).then_with(|| va.cmp(vb));
             if order != Ordering::Equal {
                 return order;
             }
@@ -669,5 +681,37 @@ mod tests {
 
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn glob_match_does_not_backtrack_exponentially() {
+        assert!(!glob_match("*a*a*a*a*a*a*a*a*a*a*b", &"a".repeat(40)));
+        assert!(glob_match("*a*b*c*", "xxaxxbxxcxx"));
+        assert!(glob_match("?a*", "ba"));
+        assert!(!glob_match("?a", "a"));
+    }
+
+    #[test]
+    fn natural_cmp_is_a_total_order() {
+        let samples = [
+            "0", "00", "01", "1", "01a", "1a", "1!", "2", "10", "a1", "A01", "a01", "a2", "a10",
+        ];
+        for &a in &samples {
+            assert_eq!(natural_cmp(a, a), Ordering::Equal);
+            for &b in &samples {
+                assert_eq!(natural_cmp(a, b), natural_cmp(b, a).reverse());
+                for &c in &samples {
+                    if natural_cmp(a, b) != Ordering::Greater
+                        && natural_cmp(b, c) != Ordering::Greater
+                    {
+                        assert_ne!(
+                            natural_cmp(a, c),
+                            Ordering::Greater,
+                            "non-transitive: {a:?} <= {b:?} <= {c:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

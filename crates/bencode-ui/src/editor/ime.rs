@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, EntityInputHandler, FontStyle, HighlightStyle, Pixels,
-    Point, UTF16Selection, Window, point,
+    App, Bounds, ClipboardItem, Context, EntityInputHandler, HighlightStyle, Pixels, Point,
+    UTF16Selection, Window, point,
 };
 
 use super::{
@@ -17,7 +17,7 @@ use crate::{
 };
 
 impl CodeEditor {
-    /// Notes set into a line: inlay hints, and the ghost text's first line.
+    /// Notes set into a line: inlay hints.
     pub(crate) fn notes(&self, line: usize, cx: &App) -> Vec<(usize, String, HighlightStyle)> {
         let colors = &cx.theme().colors;
         let range = self.row_range(line);
@@ -26,36 +26,16 @@ impl CodeEditor {
             background_color: Some(colors.hover),
             ..HighlightStyle::default()
         };
-        let mut notes: Vec<(usize, String, HighlightStyle)> = self
-            .marks
+        self.marks
             .hints
             .iter()
             .filter(|hint| range.contains(&hint.offset) || hint.offset == range.end)
             .map(|note| (note.offset - range.start, note.text.to_string(), hint))
-            .collect();
-        if let Some(ghost) = &self.marks.ghost
-            && self.buffer.line_of(ghost.offset) == line
-        {
-            let first = ghost.text.split('\n').next().unwrap_or_default();
-            let style = HighlightStyle {
-                color: Some(colors.fg_subtle),
-                font_style: Some(FontStyle::Italic),
-                ..HighlightStyle::default()
-            };
-            notes.push((ghost.offset - range.start, first.to_string(), style));
-        }
-        notes
+            .collect()
     }
 
-    /// A line's bytes as its row shows them: a multi-line ghost cuts the rest to follow its last line.
     pub(crate) fn row_range(&self, line: usize) -> Range<usize> {
-        let range = self.buffer.line_range(line);
-        match &self.marks.ghost {
-            Some(ghost) if ghost.text.contains('\n') && range.contains(&ghost.offset) => {
-                range.start..ghost.offset
-            }
-            _ => range,
-        }
+        self.buffer.line_range(line)
     }
 
     pub(crate) fn row_text(&self, line: usize) -> &str {

@@ -2,7 +2,8 @@
 //! Nothing here is shared with MonoCode; what a MonoCode install held is
 //! copied in once (`monocode_import`).
 
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 
 const DB_FILE: &str = "bencode.db";
 
@@ -90,4 +91,95 @@ fn pick_runtime_dir() -> PathBuf {
 #[cfg(not(unix))]
 fn pick_runtime_dir() -> PathBuf {
     std::env::temp_dir()
+}
+
+/// Writes `value` as JSON for the owner only (`0o600` on Unix), creating
+/// parent folders if needed. Used for credential config files (Backlog, Jira).
+pub fn write_private_json(path: &Path, value: &impl serde::Serialize) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let json = serde_json::to_string(value).map_err(|err| err.to_string())?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|err| err.to_string())?;
+    file.write_all(json.as_bytes())
+        .map_err(|err| err.to_string())
+}
+
+/// `kill` with no signal only asks; a process of another user (`EPERM`) runs.
+#[cfg(unix)]
+pub fn is_process_running(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return true;
+    };
+    // SAFETY: signal 0 sends nothing.
+    let answered = unsafe { libc::kill(pid, 0) } == 0;
+    answered || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Removes sockets (and sidecars) left behind by crashed BenCode processes
+/// whose pid is no longer running.
+#[cfg(unix)]
+pub fn sweep_stale_sockets(parse_pid: impl Fn(&str) -> Option<u32>, remove: impl Fn(&Path)) {
+    // Builds before 0.2.10 left theirs in the temp folder itself.
+    let runtime = runtime_dir();
+    let legacy = std::env::temp_dir();
+    let dirs = if runtime == legacy {
+        vec![runtime]
+    } else {
+        vec![runtime, legacy]
+    };
+    let entries = dirs
+        .iter()
+        .filter_map(|dir| std::fs::read_dir(dir).ok())
+        .flatten();
+    for entry in entries.flatten() {
+        let stale = entry
+            .file_name()
+            .to_str()
+            .and_then(&parse_pid)
+            .is_some_and(|pid| pid != std::process::id() && !is_process_running(pid));
+        if stale {
+            remove(&entry.path());
+        }
+    }
+}
+
+/// Reads one newline-terminated UTF-8 line up to `max_bytes` bytes.
+/// Reading raw bytes before UTF-8 decoding ensures an oversized request whose
+/// byte cap splits a multi-byte UTF-8 character reports `Ok(None)` (too large)
+/// instead of failing with an `InvalidData` UTF-8 error.
+pub fn read_bounded_line(reader: impl Read, max_bytes: usize) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::new();
+    BufReader::new(reader)
+        .take(max_bytes as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    if buf.len() > max_bytes {
+        return Ok(None);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_bounded_line_reports_oversized_even_when_cap_splits_utf8() {
+        // 4-byte emoji repeated so the cap cuts right through a multi-byte char.
+        let payload = format!("{}\n", "🦀".repeat(10));
+        assert_eq!(read_bounded_line(payload.as_bytes(), 10).unwrap(), None);
+        assert_eq!(
+            read_bounded_line(payload.as_bytes(), payload.len()).unwrap(),
+            Some(payload)
+        );
+    }
 }

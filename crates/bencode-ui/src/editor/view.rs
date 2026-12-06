@@ -275,7 +275,7 @@ impl Render for CodeEditor {
             false => 0,
         };
         let mut shown = vec![Row::Room; self.pad];
-        shown.extend(rows(&self.buffer, &hide, &self.marks));
+        shown.extend(rows(&self.buffer, &hide));
         shown.extend(std::iter::repeat_n(Row::Room, self.pad));
         self.frame = Frame {
             rows: shown,

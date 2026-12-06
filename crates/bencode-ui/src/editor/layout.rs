@@ -2,23 +2,12 @@ use std::{collections::BTreeSet, ops::Range};
 
 use gpui::{HighlightStyle, SharedString};
 
-use super::{buffer::Buffer, state::Marks};
-
-/// Rows an inline chat takes below its line.
-pub(crate) const CHAT_ROWS: usize = 3;
+use super::buffer::Buffer;
 
 /// One row the editor draws, all the same height.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Row {
     Line(usize),
-    /// A code lens, by its place among the lenses.
-    Lens(usize),
-    /// A removed line of a diff hunk: the hunk, then the line within it.
-    Removed(usize, usize),
-    /// A line of ghost text after its first.
-    Ghost(usize),
-    /// The inline chat's rows; the first draws it.
-    Chat(usize),
     /// Typewriter room past an end.
     Room,
 }
@@ -38,41 +27,12 @@ pub(crate) fn hidden(
     out
 }
 
-/// The rows in order: lenses and removed lines above their line, ghost lines and the chat below it, nothing a fold hides.
-pub(crate) fn rows(buffer: &Buffer, hidden: &[bool], marks: &Marks) -> Vec<Row> {
-    let ghost = marks.ghost.as_ref().map(|ghost| {
-        let extra = ghost.text.split('\n').count() - 1;
-        (buffer.line_of(ghost.offset), extra)
-    });
-    let mut out = Vec::with_capacity(buffer.lines());
-    for line in (0..buffer.lines()).filter(|line| !hidden[*line]) {
-        out.extend(
-            marks
-                .lenses
-                .iter()
-                .enumerate()
-                .filter(|(_, lens)| lens.line == line)
-                .map(|(ix, _)| Row::Lens(ix)),
-        );
-        for (ix, hunk) in marks
-            .hunks
-            .iter()
-            .enumerate()
-            .filter(|(_, hunk)| hunk.line == line)
-        {
-            out.extend((0..hunk.removed.len()).map(|at| Row::Removed(ix, at)));
-        }
-        out.push(Row::Line(line));
-        if let Some((at, extra)) = ghost
-            && at == line
-        {
-            out.extend((1..=extra).map(Row::Ghost));
-        }
-        if marks.chat == Some(line) {
-            out.extend((0..CHAT_ROWS).map(Row::Chat));
-        }
-    }
-    out
+/// Visible lines in order, skipping folded lines.
+pub(crate) fn rows(buffer: &Buffer, hidden: &[bool]) -> Vec<Row> {
+    (0..buffer.lines())
+        .filter(|line| !hidden[*line])
+        .map(Row::Line)
+        .collect()
 }
 
 /// The headers of the blocks around `line`, outermost first, at most `limit` of them.
@@ -200,38 +160,14 @@ impl Shown {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::editor::decor::{CodeLens, DiffHunk, GhostText};
 
     #[test]
-    fn rows_skip_folds_and_add_what_lies_around_lines() {
+    fn rows_skip_folded_lines() {
         let buffer = Buffer::new("a\n  b\n  c\nd\ne");
-        let marks = Marks {
-            lenses: vec![CodeLens {
-                line: 3,
-                items: vec!["Run".into()],
-            }],
-            hunks: vec![DiffHunk {
-                line: 4,
-                added: 1,
-                removed: vec!["old".into()],
-            }],
-            ghost: Some(GhostText {
-                offset: 0,
-                text: "x\ny".into(),
-            }),
-            ..Marks::default()
-        };
         let hide = hidden(5, &[(0, 2)], &BTreeSet::from([0]));
         assert_eq!(
-            rows(&buffer, &hide, &marks),
-            [
-                Row::Line(0),
-                Row::Ghost(1),
-                Row::Lens(0),
-                Row::Line(3),
-                Row::Removed(0, 0),
-                Row::Line(4)
-            ]
+            rows(&buffer, &hide),
+            [Row::Line(0), Row::Line(3), Row::Line(4)]
         );
         assert_eq!(around(&[(0, 4), (1, 2)], 2, 3), [0, 1]);
     }

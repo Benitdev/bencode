@@ -136,10 +136,8 @@ impl TimeTrigger {
             .ok()?
             .to_zoned(tz.clone());
         let start = after.with().second(0).subsec_nanosecond(0).build().ok()?;
-        // The run of the day: today at `time`.
-        let today = || {
-            let (hour, min) = parse_time(&self.time)?;
-            start.with().hour(hour).minute(min).build().ok()
+        let at_date = |date: jiff::civil::Date, hour: i8, min: i8| {
+            date.at(hour, min, 0, 0).to_zoned(tz.clone()).ok()
         };
         let candidate = match kind {
             ScheduleKind::Hourly => {
@@ -155,40 +153,59 @@ impl TimeTrigger {
                 }
             }
             ScheduleKind::Daily | ScheduleKind::Weekdays => {
-                let mut at = today()?;
+                let (hour, min) = parse_time(&self.time)?;
+                let mut date = after.date();
+                let mut at = at_date(date, hour, min)?;
                 if at <= after {
-                    at = at.checked_add(1.day()).ok()?;
+                    date = date.tomorrow().ok()?;
+                    at = at_date(date, hour, min)?;
                 }
                 while kind == ScheduleKind::Weekdays && is_weekend(&at) {
-                    at = at.checked_add(1.day()).ok()?;
+                    date = date.tomorrow().ok()?;
+                    at = at_date(date, hour, min)?;
                 }
                 at
             }
             ScheduleKind::Weekly => {
-                let at = today()?;
-                let weekday = i64::from(at.weekday().to_sunday_zero_offset());
-                // The earliest of the days.
+                let (hour, min) = parse_time(&self.time)?;
+                let base_date = after.date();
+                let today_at = at_date(base_date, hour, min)?;
+                let weekday = i64::from(base_date.weekday().to_sunday_zero_offset());
+                // The earliest of the days, resolved on the target civil date
+                // so a DST gap on `base_date` never shifts a later day's time.
                 let days = self
                     .days_of_week
                     .iter()
                     .map(|day| {
                         let days = (day.clamp(&0, &6) - weekday).rem_euclid(7);
-                        if days == 0 && at <= after { 7 } else { days }
+                        if days == 0 && today_at <= after {
+                            7
+                        } else {
+                            days
+                        }
                     })
                     .min()?;
-                at.checked_add(days.days()).ok()?
+                let target_date = base_date.checked_add(days.days()).ok()?;
+                at_date(target_date, hour, min)?
             }
             ScheduleKind::Monthly => {
                 let (hour, min) = parse_time(&self.time)?;
-                let first = start.with().day(1).hour(hour).minute(min).build().ok()?;
                 let day = self.day_of_month.clamp(1, 31) as i8;
+                let first = after.date().first_of_month();
                 // The day, or the month's last when it is shorter.
-                let on = |month: &Zoned| month.with().day(day.min(month.days_in_month())).build();
-                let this_month = on(&first).ok()?;
+                let on = |month_first: jiff::civil::Date| {
+                    let target = month_first
+                        .with()
+                        .day(day.min(month_first.days_in_month()))
+                        .build()
+                        .ok()?;
+                    at_date(target, hour, min)
+                };
+                let this_month = on(first)?;
                 if this_month > after {
                     this_month
                 } else {
-                    on(&first.checked_add(1.month()).ok()?).ok()?
+                    on(first.checked_add(1.month()).ok()?)?
                 }
             }
         };
@@ -1202,5 +1219,47 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(schedule_label(&auto), "Backlog assigned · SHOP +1");
+    }
+
+    #[test]
+    fn dst_spring_forward_gap_does_not_shift_following_days_or_months() {
+        let ny = TimeZone::get("America/New_York").unwrap();
+        // Sunday 2026-03-08 is US DST spring-forward (02:00 -> 03:00).
+        let sunday_morning = "2026-03-08T10:00:00-04:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        let monday_0230 = "2026-03-09T02:30:00-04:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
+
+        let daily = TimeTrigger::new(Some(ScheduleKind::Daily), 0, "02:30", 1);
+        assert_eq!(daily.next_run(sunday_morning, &ny), Some(monday_0230));
+
+        let weekdays = TimeTrigger::new(Some(ScheduleKind::Weekdays), 0, "02:30", 1);
+        assert_eq!(weekdays.next_run(sunday_morning, &ny), Some(monday_0230));
+
+        let weekly_mon = TimeTrigger::new(Some(ScheduleKind::Weekly), 0, "02:30", 1);
+        assert_eq!(weekly_mon.next_run(sunday_morning, &ny), Some(monday_0230));
+
+        // Australia/Sydney springs forward on Sunday 2028-10-01 (the 1st of the month!).
+        let syd = TimeZone::get("Australia/Sydney").unwrap();
+        let oct_1_noon = "2028-10-01T12:00:00+11:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        let oct_15_0230 = "2028-10-15T02:30:00+11:00"
+            .parse::<Timestamp>()
+            .unwrap()
+            .as_millisecond();
+        let monthly = TimeTrigger {
+            kind: Some(ScheduleKind::Monthly),
+            minute: 0,
+            time: "02:30".into(),
+            days_of_week: vec![1],
+            day_of_month: 15,
+        };
+        assert_eq!(monthly.next_run(oct_1_noon, &syd), Some(oct_15_0230));
     }
 }

@@ -262,6 +262,7 @@ impl Runs {
                 handle: None,
                 followers: Vec::new(),
                 journal: std::fs::OpenOptions::new()
+                    .create(!ended)
                     .append(true)
                     .open(journal_path(&self.dir, id))
                     .ok(),
@@ -587,7 +588,7 @@ mod tests {
         let meta = RunMeta {
             cwd: "/tmp".into(),
             harness: HarnessKind::Claude,
-            started_ms: 1,
+            started_ms: jiff::Timestamp::now().as_millisecond(),
         };
         std::fs::write(meta_path(&runs_dir, id), serde_json::to_vec(&meta).unwrap()).unwrap();
         let first = serde_json::to_string(&AgentEvent::TextDelta("ok".into())).unwrap();
@@ -628,7 +629,7 @@ mod tests {
         let meta = RunMeta {
             cwd: "/tmp".into(),
             harness: HarnessKind::Claude,
-            started_ms: 1,
+            started_ms: jiff::Timestamp::now().as_millisecond(),
         };
         std::fs::write(meta_path(&runs_dir, id), serde_json::to_vec(&meta).unwrap()).unwrap();
         let first = serde_json::to_string(&AgentEvent::TextDelta("ok".into())).unwrap();
@@ -651,5 +652,33 @@ mod tests {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(parsed, events);
+    }
+
+    #[test]
+    fn restore_persists_lost_run_even_when_journal_was_not_created_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs_dir = dir.path().join("runs");
+        let attachments = dir.path().join("attachments");
+        std::fs::create_dir_all(&runs_dir).unwrap();
+        std::fs::create_dir_all(&attachments).unwrap();
+
+        let id = "no-journal";
+        let meta = RunMeta {
+            cwd: "/tmp".into(),
+            harness: HarnessKind::Claude,
+            started_ms: jiff::Timestamp::now().as_millisecond(),
+        };
+        std::fs::write(meta_path(&runs_dir, id), serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        // First restart creates the journal and records LOST_RUN + Done(Failed).
+        let first = Runs::load(runs_dir.clone(), attachments.clone());
+        assert_eq!(first.get(id).unwrap().state().events.len(), 2);
+
+        // Second restart must reload the exact same 2 recovery events from disk.
+        let second = Runs::load(runs_dir, attachments);
+        let events = second.get(id).unwrap().state().events.clone();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0], AgentEvent::Error(_)));
+        assert_eq!(events[1], AgentEvent::Done(DoneStatus::Failed));
     }
 }

@@ -337,11 +337,6 @@ fn seed_models(harness: HarnessKind) -> Arc<[ModelOption]> {
         .unwrap_or_else(|| Arc::from([]))
 }
 
-/// MonoCode `setHarnessModels`: an empty answer keeps what was there.
-pub fn set_harness_models(harness: HarnessKind, models: Vec<ModelOption>) {
-    set_account_models(harness, None, models);
-}
-
 /// Stores the live catalog reported by `harness`' CLI for `account_id`
 /// (the default profile when None). An empty answer keeps what was there.
 pub fn set_account_models(

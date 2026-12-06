@@ -5,7 +5,7 @@
 //! The socket sits in the user's temporary folder (private to them), named
 //! for this process, so two BenCodes never answer each other's agents.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -142,41 +142,10 @@ pub(crate) fn token_matches(expected: &str, given: &str) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// `kill` with no signal only asks; a process of another user (EPERM) runs.
-fn is_running(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return true;
-    };
-    // SAFETY: signal 0 sends nothing.
-    let answered = unsafe { libc::kill(pid, 0) } == 0;
-    answered || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
 /// Removes the sockets of BenCodes that crashed (one that quits removes
 /// its own).
 fn sweep_stale() {
-    // Builds before 0.2.10 left theirs in the temp folder itself.
-    let runtime = crate::storage::runtime_dir();
-    let legacy = std::env::temp_dir();
-    let dirs = if runtime == legacy {
-        vec![runtime]
-    } else {
-        vec![runtime, legacy]
-    };
-    let entries = dirs
-        .iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
-        .flatten();
-    for entry in entries.flatten() {
-        let stale = entry
-            .file_name()
-            .to_str()
-            .and_then(socket_pid)
-            .is_some_and(|pid| pid != std::process::id() && !is_running(pid));
-        if stale {
-            remove(&entry.path());
-        }
-    }
+    crate::storage::sweep_stale_sockets(socket_pid, remove);
 }
 
 /// Starts listening; calls arrive on `calls`. Returns the socket's path.
@@ -243,38 +212,36 @@ fn serve(
 ) -> Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-    let mut line = String::new();
-    BufReader::new(&stream)
-        .take(MAX_REQUEST as u64 + 1)
-        .read_line(&mut line)?;
-    let reply = if line.len() > MAX_REQUEST {
-        ToolReply::error("Request exceeds 256 KiB.")
-    } else {
-        let request: ToolRequest = serde_json::from_str(&line).context("unreadable tool call")?;
-        if !token_matches(expected_token, &request.token) {
-            ToolReply::error("Unauthorized MCP tool call.")
-        } else {
-            let (tx, rx) = std::sync::mpsc::channel();
-            let deadline = Instant::now() + CALL_TIMEOUT;
-            if calls
-                .send(ToolCall {
-                    request,
-                    reply: tx,
-                    deadline,
-                })
-                .is_err()
-            {
-                ToolReply::error("BenCode is closing.")
+    let reply = match crate::storage::read_bounded_line(&stream, MAX_REQUEST)? {
+        None => ToolReply::error("Request exceeds 256 KiB."),
+        Some(line) => {
+            let request: ToolRequest =
+                serde_json::from_str(&line).context("unreadable tool call")?;
+            if !token_matches(expected_token, &request.token) {
+                ToolReply::error("Unauthorized MCP tool call.")
             } else {
-                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    .unwrap_or_else(|err| match err {
-                        RecvTimeoutError::Timeout => {
-                            ToolReply::error("BenCode did not answer the tool call in time.")
-                        }
-                        RecvTimeoutError::Disconnected => {
-                            ToolReply::error("BenCode dropped the call.")
-                        }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let deadline = Instant::now() + CALL_TIMEOUT;
+                if calls
+                    .send(ToolCall {
+                        request,
+                        reply: tx,
+                        deadline,
                     })
+                    .is_err()
+                {
+                    ToolReply::error("BenCode is closing.")
+                } else {
+                    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap_or_else(|err| match err {
+                            RecvTimeoutError::Timeout => {
+                                ToolReply::error("BenCode did not answer the tool call in time.")
+                            }
+                            RecvTimeoutError::Disconnected => {
+                                ToolReply::error("BenCode dropped the call.")
+                            }
+                        })
+                }
             }
         }
     };
@@ -288,7 +255,7 @@ fn serve(
 pub fn call(socket: &Path, request: &ToolRequest) -> Result<ToolReply> {
     let stream = UnixStream::connect(socket)
         .context("BenCode's MCP bridge is not reachable. Is BenCode still open?")?;
-    stream.set_read_timeout(Some(CALL_TIMEOUT))?;
+    stream.set_read_timeout(Some(CALL_TIMEOUT + Duration::from_secs(5)))?;
     let mut authed = ToolRequest {
         token: request.token.clone(),
         computer_turn: request.computer_turn.clone(),
@@ -322,7 +289,7 @@ mod tests {
         assert_eq!(socket_pid("bencode-tools-41.sock.token"), Some(41));
         assert_eq!(socket_pid("bencode-tools-x.sock"), None);
         assert_eq!(socket_pid("pty.sock"), None);
-        assert!(is_running(std::process::id()));
+        assert!(crate::storage::is_process_running(std::process::id()));
     }
 
     #[test]
@@ -353,7 +320,7 @@ mod tests {
         assert!(!unauth.ok);
         assert!(unauth.text.contains("Unauthorized"), "{}", unauth.text);
 
-        // Oversized request is rejected.
+        // Oversized request (including multi-byte UTF-8 split at the cap) is rejected cleanly.
         let big = call(
             &path,
             &ToolRequest {
@@ -361,7 +328,7 @@ mod tests {
                 computer_turn: None,
                 browser_turn: None,
                 tool: "browser_evaluate".into(),
-                args: Value::String("x".repeat(MAX_REQUEST + 10)),
+                args: Value::String("🦀".repeat(MAX_REQUEST / 4 + 10)),
             },
         )
         .unwrap();

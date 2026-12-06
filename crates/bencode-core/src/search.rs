@@ -257,16 +257,22 @@ fn needle(query: &str, case_sensitive: bool) -> String {
 /// whole word.
 fn find_on_line(line: &str, needle: &str, options: &SearchOptions) -> Option<u32> {
     let haystack = needle_case(line, options.case_sensitive);
-    // Lowercasing can change byte lengths; then columns are not trusted.
-    let same_bytes = haystack.len() == line.len();
+    // Lowercasing can change individual char byte lengths (even when total
+    // length happens to match, e.g. `ẞ` -1 and `İ` +1); check boundaries on
+    // `haystack` directly and only trust byte columns when every char kept its
+    // UTF-8 byte length.
+    let same_offsets = options.case_sensitive
+        || !line
+            .chars()
+            .any(|c| c.to_lowercase().map(char::len_utf8).sum::<usize>() != c.len_utf8());
     let mut start = 0;
     while let Some(index) = haystack.get(start..)?.find(needle) {
         let column = start + index;
-        if options.whole_word && same_bytes && !is_word_boundary(line, column, needle.len()) {
+        if options.whole_word && !is_word_boundary(&haystack, column, needle.len()) {
             start = column + haystack[column..].chars().next().map_or(1, char::len_utf8);
             continue;
         }
-        return Some(if same_bytes { column as u32 + 1 } else { 1 });
+        return Some(if same_offsets { column as u32 + 1 } else { 1 });
     }
     None
 }
@@ -479,5 +485,23 @@ mod tests {
         assert!(glob_match("src", "src/a.rs"));
         assert!(!glob_match("src", "srcs/a.rs"));
         assert_eq!(pathspecs("a, b", "c"), ["a", "b", ":(exclude)c"]);
+    }
+
+    #[test]
+    fn whole_word_holds_when_case_folding_changes_byte_lengths() {
+        let whole_ci = SearchOptions {
+            query: "needle".into(),
+            case_sensitive: false,
+            whole_word: true,
+            ..Default::default()
+        };
+        assert_eq!(find_on_line("İstanbul needles", "needle", &whole_ci), None);
+        assert_eq!(
+            find_on_line("İstanbul needle", "needle", &whole_ci),
+            Some(1)
+        );
+        // `ẞ` (3B -> 2B) + `İ` (2B -> 3B) preserves total byte len while shifting offsets.
+        assert_eq!(find_on_line("ẞİ needles", "needle", &whole_ci), None);
+        assert_eq!(find_on_line("ẞİ needle", "needle", &whole_ci), Some(1));
     }
 }

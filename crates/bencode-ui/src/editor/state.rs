@@ -1,21 +1,18 @@
 use std::{collections::BTreeSet, ops::Range, time::Duration};
 
 use gpui::{
-    App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable, Pixels, SharedString,
-    Subscription, Task, UniformListScrollHandle, Window,
+    App, Context, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task,
+    UniformListScrollHandle, Window,
 };
 
 use super::{
     anchors,
     buffer::Buffer,
     cursor::{Selection, merged},
-    decor::{CodeLens, Diagnostic, DiffHunk, GhostText, GitMark, InlayHint},
+    decor::InlayHint,
     view::Frame,
 };
-use crate::{
-    forms::{History, InputEvent, TextInput},
-    theme::ActiveTheme,
-};
+use crate::{forms::History, theme::ActiveTheme};
 
 /// How the gutter numbers lines.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,11 +37,6 @@ pub enum CursorShape {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
     Changed,
-    /// A press on a code lens: its line and the item's place.
-    Lens(usize, usize),
-    /// The inline chat's prompt, sent.
-    Asked(SharedString),
-    ChatClosed,
     /// The read-only banner's action.
     Unlock,
 }
@@ -75,17 +67,8 @@ pub(crate) struct Options {
 /// What the owner lays over the code.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Marks {
-    pub diagnostics: Vec<Diagnostic>,
-    pub backgrounds: Vec<(Range<usize>, gpui::Hsla)>,
     pub hints: Vec<InlayHint>,
-    pub lenses: Vec<CodeLens>,
-    pub ghost: Option<GhostText>,
-    pub hunks: Vec<DiffHunk>,
-    pub git: Vec<(usize, GitMark)>,
     pub breakpoints: BTreeSet<usize>,
-    pub chat: Option<usize>,
-    /// The owner's offsets; an edit over one drops it.
-    pub anchors: Vec<Option<usize>>,
 }
 
 /// The text and cursors one undo step returns to.
@@ -138,7 +121,6 @@ pub struct CodeEditor {
     pub(crate) caret_on: bool,
     /// Blink runs only while focused, or unseen cursors redraw forever.
     focused: bool,
-    pub(crate) chat_field: gpui::Entity<TextInput>,
     pub(crate) frame: Frame,
     blink_epoch: u64,
     _blink: Option<Task<()>>,
@@ -164,8 +146,6 @@ fn kept(fits: bool, what: &str) -> bool {
 impl CodeEditor {
     pub fn new(text: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
-        let chat_field =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("Ask to change this code"));
         let subscriptions = vec![
             cx.on_focus(&focus, window, |editor, _, cx| {
                 editor.focused = true;
@@ -176,18 +156,6 @@ impl CodeEditor {
                 editor.dragging = false;
                 editor._blink = None;
                 cx.notify();
-            }),
-            cx.subscribe(&chat_field, |_, field, event, cx| {
-                if *event != InputEvent::Submit {
-                    return;
-                }
-                let prompt = field.read(cx).text().trim().to_string();
-                if prompt.is_empty() {
-                    return;
-                }
-                log::info!("code editor: asked {prompt:?}");
-                field.update(cx, |field, cx| field.set_text("", cx));
-                cx.emit(EditorEvent::Asked(prompt.into()));
             }),
         ];
         Self {
@@ -226,7 +194,6 @@ impl CodeEditor {
             dragging: false,
             caret_on: true,
             focused: false,
-            chat_field,
             frame: Frame::default(),
             blink_epoch: 0,
             _blink: None,
@@ -303,19 +270,6 @@ impl CodeEditor {
         cx.notify();
     }
 
-    /// Opens the inline chat below a line, or closes it.
-    pub fn set_chat(&mut self, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        self.marks.chat = line;
-        if line.is_some() {
-            let focus = self.chat_field.read(cx).focus().clone();
-            window.focus(&focus, cx);
-        } else {
-            window.focus(&self.focus, cx);
-            cx.emit(EditorEvent::ChatClosed);
-        }
-        cx.notify();
-    }
-
     pub(crate) fn set_selections(&mut self, selections: Vec<Selection>, cx: &mut Context<Self>) {
         self.selections = merged(selections);
         self.unfold_cursors();
@@ -346,7 +300,6 @@ impl CodeEditor {
                 self.history.record(before, typing);
                 self.cap_history();
             }
-            self.marks.ghost = None;
             self.folded.retain(|line| *line < self.buffer.lines());
             cx.emit(EditorEvent::Changed);
         }

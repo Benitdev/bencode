@@ -119,6 +119,8 @@ struct Builder {
     in_head: bool,
     /// A note image being read: its path and where its alt text starts.
     image: Option<(String, usize)>,
+    /// Depth of nested `Tag::Image` elements inside a note image's alt text.
+    nested_images: usize,
     /// The next text opens the paragraph after an image: no leading space.
     after_image: bool,
 }
@@ -321,6 +323,12 @@ impl Builder {
             }
             // MonoCode `MarkdownImage` draws a note's own images; any other
             // image stays a link.
+            Event::Start(Tag::Image { .. }) if self.image.is_some() => {
+                self.nested_images += 1;
+            }
+            Event::End(TagEnd::Image) if self.nested_images > 0 => {
+                self.nested_images -= 1;
+            }
             Event::Start(Tag::Image { dest_url, .. })
                 if dest_url.starts_with(NOTE_IMAGE_PREFIX) && self.open.is_empty() =>
             {
@@ -329,6 +337,9 @@ impl Builder {
             Event::End(TagEnd::Image) if self.image.is_some() => {
                 if let Some((src, alt_from)) = self.image.take() {
                     let alt = self.inline.text.split_off(alt_from);
+                    // Discard any unclosed inline spans started inside alt text
+                    // so their byte offsets can never leak into text after the image.
+                    self.open.clear();
                     // The text before it is a paragraph of its own, and so
                     // is the text after.
                     let before = self.take_inline();
@@ -1123,5 +1134,26 @@ mod tests {
         assert_eq!(inline_file("cx.notify()"), None);
         assert_eq!(inline_file("ListState::viewport_bounds"), None);
         assert_eq!(inline_file("v0.13"), None);
+    }
+
+    #[test]
+    fn nested_image_inside_note_image_keeps_all_span_ranges_valid_utf8() {
+        let md = "![outer x ![inner](https://x.dev/a.png)](/note-assets/n1/b.png) Tiếng Việt";
+        let blocks = parse(md);
+        assert!(matches!(
+            &blocks[0],
+            Block::Image { src, alt } if src == "/note-assets/n1/b.png" && alt == "outer x inner"
+        ));
+        let Block::Paragraph(after) = &blocks[1] else {
+            panic!("expected trailing paragraph: {blocks:?}");
+        };
+        assert_eq!(after.text, "Tiếng Việt");
+        for (range, _) in &after.spans {
+            assert!(
+                after.text.get(range.clone()).is_some(),
+                "invalid UTF-8/OOB span {range:?} in {:?}",
+                after.text
+            );
+        }
     }
 }

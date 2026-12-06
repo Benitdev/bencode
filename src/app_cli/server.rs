@@ -91,41 +91,10 @@ fn socket_pid(name: &str) -> Option<u32> {
         .ok()
 }
 
-/// `kill` with no signal only asks; a process of another user (EPERM) runs.
-fn is_running(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return true;
-    };
-    // SAFETY: signal 0 sends nothing.
-    let answered = unsafe { libc::kill(pid, 0) } == 0;
-    answered || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-}
-
 /// Removes the sockets of BenCodes that crashed (one that quits removes
 /// its own).
 fn sweep_stale() {
-    // Builds before 0.2.10 left theirs in the temp folder itself.
-    let runtime = crate::storage::runtime_dir();
-    let legacy = std::env::temp_dir();
-    let dirs = if runtime == legacy {
-        vec![runtime]
-    } else {
-        vec![runtime, legacy]
-    };
-    let entries = dirs
-        .iter()
-        .filter_map(|dir| std::fs::read_dir(dir).ok())
-        .flatten();
-    for entry in entries.flatten() {
-        let stale = entry
-            .file_name()
-            .to_str()
-            .and_then(socket_pid)
-            .is_some_and(|pid| pid != std::process::id() && !is_running(pid));
-        if stale {
-            remove(&entry.path());
-        }
-    }
+    crate::storage::sweep_stale_sockets(socket_pid, remove);
 }
 
 /// Starts listening; calls arrive on `calls`. Returns the socket's path.
@@ -203,14 +172,11 @@ fn read_request(stream: &UnixStream) -> Result<Request, String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .map_err(|e| e.to_string())?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .take(MAX_REQUEST as u64 + 1024)
-        .read_line(&mut line)
-        .map_err(|e| e.to_string())?;
-    if line.len() > MAX_REQUEST + 1023 {
+    let Some(line) =
+        crate::storage::read_bounded_line(stream, MAX_REQUEST + 1023).map_err(|e| e.to_string())?
+    else {
         return Err("Request exceeds 256 KiB".into());
-    }
+    };
     let request: Request =
         serde_json::from_str(&line).map_err(|_| "Invalid app request".to_string())?;
     if !request.input.is_object() || request.request_id.is_empty() || request.request_id.len() > 128

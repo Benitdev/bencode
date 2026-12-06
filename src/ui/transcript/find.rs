@@ -139,10 +139,15 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     if needle.is_empty() {
         return Vec::new();
     }
-    // Lowercasing can change byte lengths; match on a char-aligned copy.
-    let lower: Vec<(usize, char)> = text
+    // Lowercasing can expand one source char into several chars (e.g. `İ` -> `i\u{0307}`);
+    // track each source char's `[start, end)` byte span so ranges are always non-empty
+    // and fall on UTF-8 char boundaries.
+    let lower: Vec<(usize, usize, char)> = text
         .char_indices()
-        .flat_map(|(at, c)| c.to_lowercase().map(move |l| (at, l)))
+        .flat_map(|(at, c)| {
+            let end = at + c.len_utf8();
+            c.to_lowercase().map(move |l| (at, end, l))
+        })
         .collect();
     let needle: Vec<char> = needle.chars().collect();
     let mut ranges = Vec::new();
@@ -150,13 +155,11 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     while i + needle.len() <= lower.len() {
         if lower[i..i + needle.len()]
             .iter()
-            .map(|(_, c)| *c)
+            .map(|(_, _, c)| *c)
             .eq(needle.iter().copied())
         {
             let start = lower[i].0;
-            let end = lower
-                .get(i + needle.len())
-                .map_or(text.len(), |(at, _)| *at);
+            let end = lower[i + needle.len() - 1].1;
             if ranges.last().is_none_or(|r: &Range<usize>| r.end <= start) {
                 ranges.push(start..end);
             }
@@ -667,6 +670,16 @@ mod tests {
         assert_eq!(ranges.len(), 2);
         assert_eq!(&text[ranges[1].clone()], "điều");
         assert_eq!(match_ranges("aaaa", "aa"), [0..2, 2..4]);
+
+        // Multi-char lowercasing (`İ` -> `i\u{0307}`) must still produce a
+        // non-empty, char-boundary-aligned byte range.
+        let turkish = "İstanbul İ";
+        let hits = match_ranges(turkish, "i");
+        assert_eq!(hits.len(), 2);
+        for range in hits {
+            assert!(!range.is_empty());
+            assert_eq!(&turkish[range], "İ");
+        }
     }
 
     #[test]

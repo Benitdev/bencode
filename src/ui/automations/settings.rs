@@ -278,18 +278,37 @@ impl BenCodeApp {
         };
         let validation = event.validation_error();
         let target_control: AnyElement = match event.kind.source() {
-            Source::Backlog => {
-                if let Some(Ok(projects)) = &self.backlog.projects
-                    && !projects.is_empty()
+            Source::Backlog | Source::Jira => {
+                let (label, projects): (&str, Option<Vec<(&str, &str)>>) = match event.kind.source()
                 {
+                    Source::Backlog => (
+                        "Backlog project",
+                        self.backlog.projects.as_ref().and_then(|res| {
+                            res.as_ref().ok().filter(|p| !p.is_empty()).map(|list| {
+                                list.iter()
+                                    .map(|p| (p.key.as_str(), p.name.as_str()))
+                                    .collect()
+                            })
+                        }),
+                    ),
+                    _ => (
+                        "Jira project",
+                        self.jira.projects.as_ref().and_then(|res| {
+                            res.as_ref().ok().filter(|p| !p.is_empty()).map(|list| {
+                                list.iter()
+                                    .map(|p| (p.key.as_str(), p.name.as_str()))
+                                    .collect()
+                            })
+                        }),
+                    ),
+                };
+                if let Some(projects) = projects {
                     let mut choices = vec![Choice::new(ANY_PROJECT, "Any project")];
-                    for project in projects {
-                        choices.push(Choice::new(
-                            project.key.clone(),
-                            format!("{} — {}", project.key, project.name),
-                        ));
+                    for (key, name) in &projects {
+                        choices.push(Choice::new((*key).to_string(), format!("{key} — {name}")));
                     }
-                    if !event.target.is_empty() && !projects.iter().any(|p| p.key == event.target) {
+                    if !event.target.is_empty() && !projects.iter().any(|(k, _)| *k == event.target)
+                    {
                         choices.push(Choice::new(event.target.clone(), event.target.clone()));
                     }
                     let selected = if event.target.is_empty() {
@@ -302,49 +321,7 @@ impl BenCodeApp {
                         .w(px(164.0))
                         .child(
                             Select::new(("automation-event-project", ix), choices)
-                                .label("Backlog project")
-                                .size(ControlSize::Sm)
-                                .selected(selected)
-                                .on_change(on_value(cx, move |this, value, cx| {
-                                    let project = if value == ANY_PROJECT { "" } else { value };
-                                    this.set_automation_trigger(
-                                        ix,
-                                        "project",
-                                        Value::from(project),
-                                        cx,
-                                    );
-                                })),
-                        )
-                        .into_any_element()
-                } else {
-                    self.render_event_text_input(&tid, "project", 156.0, validation.is_some())
-                }
-            }
-            Source::Jira => {
-                if let Some(Ok(projects)) = &self.jira.projects
-                    && !projects.is_empty()
-                {
-                    let mut choices = vec![Choice::new(ANY_PROJECT, "Any project")];
-                    for project in projects {
-                        choices.push(Choice::new(
-                            project.key.clone(),
-                            format!("{} — {}", project.key, project.name),
-                        ));
-                    }
-                    if !event.target.is_empty() && !projects.iter().any(|p| p.key == event.target) {
-                        choices.push(Choice::new(event.target.clone(), event.target.clone()));
-                    }
-                    let selected = if event.target.is_empty() {
-                        ANY_PROJECT.to_string()
-                    } else {
-                        event.target.clone()
-                    };
-                    div()
-                        .flex_none()
-                        .w(px(164.0))
-                        .child(
-                            Select::new(("automation-event-project", ix), choices)
-                                .label("Jira project")
+                                .label(label)
                                 .size(ControlSize::Sm)
                                 .selected(selected)
                                 .on_change(on_value(cx, move |this, value, cx| {

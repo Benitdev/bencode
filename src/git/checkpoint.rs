@@ -256,12 +256,14 @@ impl CheckpointStore {
 
             let mut dirty = false;
             for path in paths {
-                if manifest.touched.len() >= MAX_SNAPSHOT_FILES {
-                    break;
-                }
                 let Ok(relative) = relative_to_root(&root, path) else {
                     continue;
                 };
+                if !manifest.touched.contains(&relative)
+                    && manifest.touched.len() >= MAX_SNAPSHOT_FILES
+                {
+                    continue;
+                }
                 manifest.touched.insert(relative.clone());
                 let tracked_in_head = in_head(&root, &relative);
                 if tracked_in_head {
