@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BenCode: every coding agent, one native window</title>
   <meta name="description" content="A native macOS app that runs Claude Code, Codex, Antigravity, Grok Build and OpenCode side by side, with your files, git, terminal and inbox around them. Free, open source, no Electron.">
-  <meta name="theme-color" content="#0c0b0a">
+  <meta name="theme-color" content="#0a0a0b">
   <link rel="canonical" href="https://benitdev.github.io/bencode/">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon.png">
@@ -46,16 +46,18 @@
     @font-face { font-family: "Geist Mono"; src: url(fonts/geist-mono.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
 
     :root {
-      --bg: #0c0b0a;
-      --raised: #141312;
-      --panel: #181716;
-      --line: rgba(236, 232, 227, .09);
-      --line-2: rgba(236, 232, 227, .16);
-      --text: #ece8e3;
-      --muted: #9b948c;
-      --faint: #6c665f;
-      --ember: #ff5f1f;
-      --ember-2: #ff7a40;
+      /* The icon's palette: a dark glass tile and a porcelain B. Amber is
+         kept for one meaning only, an agent waiting on you, as in the app. */
+      --bg: #0a0a0b;
+      --raised: #131315;
+      --panel: #17171a;
+      --line: rgba(232, 234, 238, .085);
+      --line-2: rgba(232, 234, 238, .15);
+      --text: #ececee;
+      --muted: #8f9199;
+      --faint: #62646c;
+      --porcelain: linear-gradient(180deg, #f8f9fb 0%, #e6e9ee 55%, #cfd4dc 100%);
+      --porcelain-hi: linear-gradient(180deg, #ffffff 0%, #eef0f4 55%, #dadee5 100%);
       --amber: #f5b14c;
       --ok: #5fc48a;
       --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -72,8 +74,8 @@
     h1, h2, h3 { margin: 0; font-weight: 600; text-wrap: balance; }
     p { margin: 0; text-wrap: pretty; }
     button { font: inherit; color: inherit; }
-    :focus-visible { outline: 2px solid var(--ember); outline-offset: 3px; border-radius: 4px; }
-    ::selection { background: rgba(255, 95, 31, .35); }
+    :focus-visible { outline: 2px solid #e6e9ee; outline-offset: 3px; border-radius: 4px; }
+    ::selection { background: rgba(207, 212, 220, .3); }
     .wrap { width: min(100% - 40px, var(--wrap)); margin-inline: auto; }
     .skip { position: absolute; left: -999px; top: 8px; z-index: 50; padding: 8px 12px; background: var(--text); color: var(--bg); }
     .skip:focus { left: 8px; }
@@ -84,7 +86,7 @@
     code { font: .88em var(--mono); }
     .mono { font-family: var(--mono); }
     .link { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; transition: text-decoration-color .15s, color .15s; }
-    .link:hover { text-decoration-color: var(--ember); color: var(--text); }
+    .link:hover { text-decoration-color: var(--text); color: var(--text); }
 
     /* Nav */
     .nav { position: sticky; top: 0; z-index: 40; background: rgba(12, 11, 10, .82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid transparent; transition: border-color .2s; }
@@ -104,9 +106,10 @@
     /* Buttons */
     .dl {
       display: inline-flex; align-items: center; gap: 12px; padding: 11px 18px 11px 15px; border-radius: 10px; text-decoration: none;
-      color: #1a0a02; background: var(--ember); transition: background .15s;
+      color: #0b0b0d; background: var(--porcelain); transition: box-shadow .15s;
+      box-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 rgba(0, 0, 0, .12), 0 0 0 1px rgba(255, 255, 255, .1), 0 10px 26px -12px rgba(0, 0, 0, .9);
     }
-    .dl:hover { background: var(--ember-2); }
+    .dl:hover { background: var(--porcelain-hi); box-shadow: inset 0 1px 0 #fff, inset 0 -1px 0 rgba(0, 0, 0, .12), 0 0 0 1px rgba(255, 255, 255, .18), 0 12px 30px -10px rgba(0, 0, 0, .9); }
     .dl:active { translate: 0 1px; }
     .dl svg { width: 20px; height: 20px; flex: none; }
     .dl span { display: flex; flex-direction: column; gap: 2px; line-height: 1.15; }
@@ -129,6 +132,7 @@
     figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; margin-top: 14px; font: 12.5px/1.5 var(--mono); color: var(--faint); }
     .works { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; margin-top: 28px; font-size: 14px; color: var(--muted); }
     .works span { display: inline-flex; align-items: center; gap: 7px; color: var(--text); }
+    .works .logo { color: var(--muted); }
     .logo { display: inline-block; flex: none; width: 15px; height: 15px; background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
     .claude { --m: url(providers/claude.svg); color: #d97757; } .codex { --m: url(providers/codex.svg); color: #e6e6e6; }
     .antigravity { --m: url(providers/antigravity.svg); color: #6f9dff; } .grok { --m: url(providers/grok.svg); color: #e6e6e6; }
@@ -170,8 +174,8 @@
     .agent .answer[hidden] { display: none; }
     .agent .answer button { padding: 4px 12px; border: 0; border-radius: 6px; cursor: pointer; font-size: 12.5px; font-weight: 550; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line-2); transition: background .15s; }
     .agent .answer button:hover { background: #22201e; }
-    .agent .answer .allow { color: #1a0a02; background: var(--ember); box-shadow: none; }
-    .agent .answer .allow:hover { background: var(--ember-2); }
+    .agent .answer .allow { color: #0b0b0d; background: var(--porcelain); box-shadow: inset 0 1px 0 #fff; }
+    .agent .answer .allow:hover { background: var(--porcelain-hi); }
     .panel-foot { padding: 9px 14px; border-top: 1px solid var(--line); font: 11.5px var(--mono); color: var(--faint); }
 
     /* Tour */
@@ -180,7 +184,7 @@
     .tabs { margin: 0; padding: 0; list-style: none; }
     .tab { display: block; width: 100%; padding: 14px 0 14px 16px; border: 0; border-left: 2px solid var(--line); background: none; text-align: left; cursor: pointer; color: var(--muted); transition: border-color .2s, color .2s; }
     .tab:hover { color: var(--text); }
-    .tab[aria-selected="true"] { border-left-color: var(--ember); color: var(--text); }
+    .tab[aria-selected="true"] { border-left-color: var(--text); color: var(--text); }
     .tab b { display: flex; align-items: baseline; gap: 10px; font-size: 16px; font-weight: 550; letter-spacing: -.01em; }
     .tab b i { font: normal 500 12px var(--mono); color: var(--faint); }
     .tab span { display: block; max-height: 0; overflow: hidden; margin-top: 0; font-size: 14.5px; line-height: 1.55; color: var(--muted); transition: max-height .35s ease, margin-top .35s ease; }
@@ -212,7 +216,7 @@
     /* Changelog */
     .log { margin: 8px 0 0; padding: 0; list-style: none; }
     .log a { display: grid; grid-template-columns: 92px 76px minmax(0, 1fr); gap: 16px; padding: 15px 0; border-bottom: 1px solid var(--line); text-decoration: none; transition: color .15s; }
-    .log a:hover { color: var(--ember-2); }
+    .log a:hover { color: #fff; }
     .log .v { font: 500 13.5px var(--mono); }
     .log .d { font: 13.5px var(--mono); color: var(--faint); }
     .log .t { color: var(--muted); transition: color .15s; }
@@ -232,8 +236,8 @@
     .steps strong { color: var(--text); font-weight: 500; }
     .cmd { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 5px 5px 5px 11px; border-radius: 8px; background: var(--raised); box-shadow: inset 0 0 0 1px var(--line); }
     .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 12.5px; scrollbar-width: none; }
-    .cmd button { flex: none; padding: 4px 10px; border: 0; border-radius: 6px; cursor: pointer; font-size: 12.5px; background: rgba(236, 232, 227, .08); transition: background .15s; }
-    .cmd button:hover { background: rgba(236, 232, 227, .15); }
+    .cmd button { flex: none; padding: 4px 10px; border: 0; border-radius: 6px; cursor: pointer; font-size: 12.5px; background: rgba(232, 234, 238, .08); transition: background .15s; }
+    .cmd button:hover { background: rgba(232, 234, 238, .15); }
 
     /* FAQ */
     .faq { margin-top: 8px; }
