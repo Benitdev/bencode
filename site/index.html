@@ -425,6 +425,41 @@
       .marquee { mask-image: none; -webkit-mask-image: none; }
       .marquee .agents li[aria-hidden] { display: none; }
     }
+    /* Download: an ember button with a two-line label */
+    .btn-dl {
+      position: relative; display: inline-flex; align-items: center; gap: 13px; height: 58px; padding: 0 10px 0 20px; border-radius: 15px; overflow: hidden; isolation: isolate;
+      color: #fff; text-align: left; white-space: nowrap;
+      background: linear-gradient(180deg, #ff8a4f 0%, #ff6324 48%, #ec4d12 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .38), inset 0 -2px 0 rgba(120, 30, 0, .25), 0 0 0 1px rgba(255, 120, 60, .55), 0 14px 34px -10px rgba(255, 90, 31, .75), 0 2px 6px rgba(0, 0, 0, .35);
+      transition: box-shadow .25s, filter .2s, translate .2s;
+    }
+    .btn-dl::before { content: ""; position: absolute; z-index: -1; inset: 0 0 50%; border-radius: inherit; background: linear-gradient(180deg, rgba(255, 255, 255, .22), transparent); }
+    .btn-dl::after { content: ""; position: absolute; z-index: -1; inset: 0; translate: -130% 0; background: linear-gradient(100deg, transparent 25%, rgba(255, 255, 255, .45) 50%, transparent 75%); transition: translate .8s cubic-bezier(.2, .7, .2, 1); }
+    .btn-dl:hover { filter: brightness(1.06) saturate(1.05); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .45), inset 0 -2px 0 rgba(120, 30, 0, .25), 0 0 0 1px rgba(255, 140, 80, .8), 0 20px 50px -12px rgba(255, 90, 31, .95), 0 2px 6px rgba(0, 0, 0, .35); }
+    .btn-dl:hover::after { translate: 130% 0; }
+    .btn-dl:active { filter: brightness(.96); }
+    .btn-dl > svg { width: 22px; height: 22px; flex: none; filter: drop-shadow(0 1px 1px rgba(120, 30, 0, .4)); }
+    .dl-label { display: flex; flex-direction: column; gap: 3px; padding-right: 6px; }
+    .dl-label b { font: 600 16px/1 var(--sans); letter-spacing: -.015em; text-shadow: 0 1px 1px rgba(120, 30, 0, .35); }
+    .dl-label small { font: 500 12px/1 var(--mono); letter-spacing: -.01em; color: rgba(255, 244, 236, .82); }
+    .dl-arrow { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: rgba(90, 20, 0, .22); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .16); }
+    .dl-arrow svg { width: 17px; height: 17px; transition: translate .35s cubic-bezier(.3, 1.6, .5, 1); }
+    .btn-dl:hover .dl-arrow svg { translate: 0 2px; }
+    .btn-alt {
+      display: inline-flex; align-items: center; gap: 10px; height: 58px; padding: 0 20px; border-radius: 15px; white-space: nowrap;
+      font: 550 15px/1 var(--sans); letter-spacing: -.01em; color: var(--text);
+      background: linear-gradient(180deg, rgba(255, 255, 255, .07), rgba(255, 255, 255, .02)); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1), inset 0 0 0 1px var(--line-2); transition: background .2s, box-shadow .2s;
+    }
+    .btn-alt:hover { background: linear-gradient(180deg, rgba(255, 255, 255, .11), rgba(255, 255, 255, .04)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), inset 0 0 0 1px rgba(255, 255, 255, .26); }
+    .btn-alt svg { width: 18px; height: 18px; flex: none; }
+    .btn-alt b { padding: 4px 8px; border-radius: 7px; font: 550 12.5px/1 var(--mono); background: rgba(255, 255, 255, .08); font-variant-numeric: tabular-nums; }
+    .cta { align-items: center; gap: 12px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .btn-dl { animation: glow 3.6s ease-in-out infinite; }
+      @keyframes glow { 50% { box-shadow: inset 0 1px 0 rgba(255, 255, 255, .38), inset 0 -2px 0 rgba(120, 30, 0, .25), 0 0 0 1px rgba(255, 140, 80, .7), 0 18px 46px -10px rgba(255, 90, 31, .95), 0 2px 6px rgba(0, 0, 0, .35); } }
+      .btn-dl:hover { animation: none; }
+    }
   </style>
 </head>
 <body>
@@ -463,11 +498,12 @@
         <h1 class="rise" data-split style="--d:1">Every coding agent, one native window.</h1>
         <p class="lede rise" style="--d:2">Run <b>Claude Code, Codex, Antigravity, Grok Build and OpenCode</b> side by side, with your files, git, terminal and inbox around them. Written in Rust, drawn by the GPU.</p>
         <div class="cta rise" style="--d:3">
-          <a class="btn btn-primary" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">
+          <a class="btn-dl" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75 1.4 0 1.79.75 3.01.72 1.24-.02 2.03-1.13 2.79-2.25.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.71zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.1 1.77-.97 2.82 1.03.08 2.07-.52 2.71-1.28z"/></svg>
-            Download for Apple Silicon
+            <span class="dl-label"><b>Download for Mac</b><small data-dl-meta>Apple Silicon · Free</small></span>
+            <i class="dl-arrow" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg></i>
           </a>
-          <a class="btn btn-ghost" href="https://github.com/Benitdev/bencode">View on GitHub</a>
+          <a class="btn-alt" href="https://github.com/Benitdev/bencode"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>Star on GitHub</span><b data-stars hidden></b></a>
         </div>
         <p class="fine rise" style="--d:4">macOS 12+ · Also for <a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel Macs</a> · MIT licensed</p>
 
@@ -655,10 +691,14 @@
       <h2 class="rise" style="--d:1">Give every agent a seat.</h2>
       <p class="rise" style="--d:2">Free and open source. Bring the CLIs you already use.</p>
       <div class="cta rise" style="--d:3">
-        <a class="btn btn-primary" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">Download for Apple Silicon</a>
-        <a class="btn btn-ghost" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel</a>
+        <a class="btn-dl" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75 1.4 0 1.79.75 3.01.72 1.24-.02 2.03-1.13 2.79-2.25.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.71zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.1 1.77-.97 2.82 1.03.08 2.07-.52 2.71-1.28z"/></svg>
+          <span class="dl-label"><b>Download for Mac</b><small data-dl-meta>Apple Silicon · Free</small></span>
+          <i class="dl-arrow" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.5 7.5 8 11l3.5-3.5M3 13.5h10"/></svg></i>
+        </a>
+        <a class="btn-alt" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75 1.4 0 1.79.75 3.01.72 1.24-.02 2.03-1.13 2.79-2.25.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.71zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.1 1.77-.97 2.82 1.03.08 2.07-.52 2.71-1.28z"/></svg><span>Intel Mac</span></a>
       </div>
-      <p class="fine rise" style="--d:4"><span data-release>Free and open source</span> · macOS 12+</p>
+      <p class="fine rise" style="--d:4">Free and open source · macOS 12+ · MIT licensed</p>
     </section>
   </main>
 
@@ -782,7 +822,7 @@
     }
 
     // Primary buttons lean toward the pointer.
-    if (!calm && fine) document.querySelectorAll('.btn-primary:not(.btn-sm)').forEach((btn) => {
+    if (!calm && fine) document.querySelectorAll('.btn-dl').forEach((btn) => {
       btn.addEventListener('pointermove', (e) => {
         const r = btn.getBoundingClientRect();
         btn.style.translate = `${(e.clientX - r.left - r.width / 2) * .18}px ${(e.clientY - r.top - r.height / 2) * .3}px`;
@@ -877,11 +917,12 @@
       const dmg = (release.assets || []).find((a) => a.name === 'BenCode-arm64.dmg');
       const mb = dmg && Math.round(dmg.size / 1048576);
       document.querySelectorAll('[data-release]').forEach((el) => { el.textContent = `${release.tag_name} is out${mb ? `, ${mb} MB` : ''}`; });
+      document.querySelectorAll('[data-dl-meta]').forEach((el) => { el.textContent = `Apple Silicon · ${release.tag_name}${mb ? ` · ${mb} MB` : ''}`; });
       if (mb) document.querySelectorAll('[data-size]').forEach((el) => { el.textContent = mb; el.dataset.count = mb; });
     });
     gh('').then((repo) => {
-      const el = document.querySelector('[data-stars]');
-      if (repo && typeof repo.stargazers_count === 'number' && el) { el.textContent = repo.stargazers_count.toLocaleString('en'); el.hidden = false; }
+      if (!repo || typeof repo.stargazers_count !== 'number') return;
+      document.querySelectorAll('[data-stars]').forEach((el) => { el.textContent = repo.stargazers_count.toLocaleString('en'); el.hidden = false; });
     });
 
     document.querySelectorAll('[data-copy]').forEach((button) => {
