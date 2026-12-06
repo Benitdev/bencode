@@ -5,11 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BenCode: every coding agent, one native window</title>
   <meta name="description" content="A native macOS app that runs Claude Code, Codex, Antigravity, Grok Build and OpenCode side by side, with your files, git, terminal and inbox around them. Free, open source, no Electron.">
-  <meta name="theme-color" content="#0a0807">
+  <meta name="theme-color" content="#08080a">
   <link rel="canonical" href="https://benitdev.github.io/bencode/">
   <link rel="icon" type="image/svg+xml" href="icon.svg">
   <link rel="apple-touch-icon" href="icon.png">
-  <link rel="preload" as="font" type="font/woff2" href="fonts/big-shoulders-display-800.woff2" crossorigin>
   <meta property="og:type" content="website">
   <meta property="og:title" content="BenCode: every coding agent, one native window">
   <meta property="og:description" content="See, approve and compare many coding agents at once in a native macOS app. Rust and GPUI, no Electron, no token cost of its own.">
@@ -41,452 +40,489 @@
   </script>
   <script>document.documentElement.classList.add('js')</script>
   <style>
-    @font-face {
-      font-family: "Big Shoulders"; font-weight: 800; font-display: swap;
-      src: url(fonts/big-shoulders-display-800.woff2) format("woff2");
-    }
     :root {
-      --ink: #0a0807;
-      --ink-2: #151110;
-      --paper: #f3eadf;
-      --dim: #a59a8f;
-      --faint: #6f655c;
-      --rule: rgba(243, 234, 223, .16);
-      --ember: #ff4a00;
-      --hot: #ff7a1a;
-      --bronze: #d2ad93;
-      --amber: #ffb054;
-      --done: #57d38c;
-      --display: "Big Shoulders", "Arial Narrow", Impact, sans-serif;
-      --text: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      --bg: #08080a;
+      --bg-2: #0e0e11;
+      --card: #111114;
+      --line: rgba(255, 255, 255, .08);
+      --line-2: rgba(255, 255, 255, .14);
+      --text: #ededef;
+      --muted: #8b8d98;
+      --faint: #5c5e68;
+      --accent: #ff6a2b;
+      --accent-2: #ffa25c;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Segoe UI", Roboto, sans-serif;
       --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
-      --gutter: clamp(18px, 3vw, 44px);
+      --wrap: 1180px;
+      --r: 16px;
       color-scheme: dark;
     }
     * { box-sizing: border-box; }
-    html { -webkit-text-size-adjust: 100%; }
+    html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 72px; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
     body {
-      margin: 0; background: var(--ink); color: var(--paper); overflow-x: clip;
-      font: 18px/1.5 var(--text); -webkit-font-smoothing: antialiased;
+      margin: 0; background: var(--bg); color: var(--text); overflow-x: clip;
+      font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
     }
-    img, canvas { display: block; max-width: 100%; }
-    img { height: auto; }
-    a { color: inherit; }
-    h1, h2, h3 { margin: 0; font-family: var(--display); font-weight: 800; text-transform: uppercase; }
-    :focus-visible { outline: 2px solid var(--hot); outline-offset: 3px; }
-    ::selection { background: var(--ember); color: var(--ink); }
-    .skip { position: absolute; left: -999px; top: 8px; z-index: 40; padding: 8px 12px; background: var(--paper); color: var(--ink); }
+    img { display: block; max-width: 100%; height: auto; }
+    a { color: inherit; text-decoration: none; }
+    h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -.025em; text-wrap: balance; }
+    p { margin: 0; text-wrap: pretty; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+    ::selection { background: rgba(255, 106, 43, .35); }
+    .wrap { width: min(100% - 40px, var(--wrap)); margin-inline: auto; }
+    .skip { position: absolute; left: -999px; top: 8px; z-index: 50; padding: 8px 12px; border-radius: 8px; background: var(--text); color: var(--bg); }
     .skip:focus { left: 8px; }
-    kbd { font: 500 .86em/1 var(--mono); white-space: nowrap; color: var(--paper); }
-
-    /* Bar: inverts over whatever passes under it */
-    .bar {
-      position: fixed; z-index: 30; inset: 0 0 auto; display: flex; align-items: baseline; gap: 26px;
-      padding: 16px var(--gutter) 26px; color: var(--paper); pointer-events: none; transition: color .15s;
-      background: linear-gradient(180deg, rgba(10, 8, 7, .86) 45%, transparent);
-    }
-    .bar.on-ember { color: var(--ink); background: none; }
-    .bar a { pointer-events: auto; text-decoration: none; font-size: 15px; }
-    .bar a:hover { text-decoration: underline; text-underline-offset: 4px; }
-    .bar .mark { font: 800 25px/1 var(--display); letter-spacing: .01em; text-transform: uppercase; margin-right: auto; }
-    .bar .mark:hover { text-decoration: none; }
-    @media (max-width: 640px) { .bar a:not(.mark):not(:last-child) { display: none; } }
-
-    /* The button */
-    .get {
-      display: inline-flex; align-items: center; gap: 14px; padding: 15px 20px 14px; text-decoration: none;
-      font: 800 clamp(23px, 2vw, 28px)/1 var(--display); letter-spacing: .012em; text-transform: uppercase;
-      background: var(--ember); color: var(--ink); transition: background .12s, color .12s;
-    }
-    .get svg { width: 21px; height: 21px; }
-    .get:hover { background: var(--paper); }
-    .get:active { translate: 0 1px; }
-    .get.line { background: none; color: var(--paper); box-shadow: inset 0 0 0 2px var(--paper); }
-    .get.line:hover { background: var(--paper); color: var(--ink); }
-
-    /* Lines of display type rise out of their own mask */
-    .line-mask { display: block; overflow: hidden; padding-top: .06em; margin-top: -.06em; }
-    .line-mask > span { display: block; }
-    @media (prefers-reduced-motion: no-preference) {
-      .js .line-mask > span { translate: 0 108%; transition: translate 1s cubic-bezier(.16, 1, .3, 1); transition-delay: calc(var(--i, 0) * 85ms); }
-      .js .in .line-mask > span, .js .in.line-mask > span { translate: none; }
-      .js .fade { opacity: 0; transition: opacity .9s .25s; }
-      .js .fade.in, .js .in .fade { opacity: 1; }
+    kbd {
+      display: inline-flex; align-items: center; justify-content: center; min-width: 1.9em; height: 1.75em; padding: 0 .45em;
+      font: 500 .8em/1 var(--mono); color: var(--text); white-space: nowrap;
+      background: linear-gradient(180deg, #1d1d22, #141418); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 6px;
     }
 
-    /* Hero: the icon's sign, lit by a shader */
-    .hero { position: relative; min-height: 100svh; display: flex; flex-direction: column; justify-content: flex-end; padding: 74px var(--gutter) 26px; overflow: clip; isolation: isolate; }
-    #sign { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; }
-    .sign-fallback { position: absolute; z-index: -2; right: 2vw; top: 50%; translate: 0 -50%; width: min(70vh, 56vw); }
-    .js .sign-on .sign-fallback { display: none; }
-    h1 { font-size: clamp(66px, 13.2vw, 262px); line-height: .885; letter-spacing: -.008em; margin-left: -.02em; }
-        .hero-foot { display: grid; grid-template-columns: minmax(0, 620px) auto auto; justify-content: space-between; gap: 20px 36px; align-items: end; margin-top: clamp(20px, 3vh, 36px); }
-    .hero-foot p { margin: 0; font-size: clamp(17px, 1.5vw, 21px); line-height: 1.36; letter-spacing: -.012em; }
-    .hero-get { display: flex; flex-wrap: wrap; gap: 8px; }
-    .readout { justify-self: end; text-align: right; white-space: nowrap; font: 12.5px/1.5 var(--mono); color: var(--dim); }
-    .readout a { color: var(--paper); }
-    @media (max-width: 1040px) {
-      .hero-foot { grid-template-columns: minmax(0, 1fr); }
-      .readout { justify-self: start; text-align: left; }
+    /* Buttons */
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 9px; height: 44px; padding: 0 18px; border-radius: 10px;
+      font: 550 15px/1 var(--sans); letter-spacing: -.01em; white-space: nowrap; cursor: pointer; border: 0;
+      transition: background .15s, box-shadow .15s, color .15s, translate .15s;
     }
+    .btn svg { width: 17px; height: 17px; flex: none; }
+    .btn-primary { background: var(--text); color: #0a0a0c; box-shadow: 0 0 0 1px rgba(255, 255, 255, .2), 0 8px 30px -8px rgba(255, 255, 255, .35); }
+    .btn-primary:hover { background: #fff; translate: 0 -1px; }
+    .btn-ghost { background: rgba(255, 255, 255, .04); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .btn-ghost:hover { background: rgba(255, 255, 255, .08); }
+    .btn-sm { height: 34px; padding: 0 13px; font-size: 14px; border-radius: 8px; }
 
-    /* The strip of agents */
-    .strip { overflow: hidden; border-block: 2px solid var(--paper); background: var(--ink); }
-    .strip ul { display: flex; width: max-content; margin: 0; padding: 0; list-style: none; will-change: transform; }
-    .strip li { display: flex; align-items: center; gap: .32em; padding: .1em .55em .08em; font: 800 clamp(44px, 6.4vw, 104px)/1 var(--display); text-transform: uppercase; white-space: nowrap; }
-    .logo { display: inline-block; flex: none; width: .72em; height: .72em; background: var(--ember); -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
+    /* Nav */
+    .nav { position: fixed; z-index: 40; inset: 0 0 auto; border-bottom: 1px solid transparent; transition: background .2s, border-color .2s; }
+    .nav.scrolled { background: rgba(8, 8, 10, .72); border-color: var(--line); backdrop-filter: saturate(160%) blur(16px); -webkit-backdrop-filter: saturate(160%) blur(16px); }
+    .nav .wrap { display: flex; align-items: center; gap: 28px; height: 64px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 16px; letter-spacing: -.02em; margin-right: auto; }
+    .brand img { width: 26px; height: 26px; border-radius: 7px; }
+    .nav-links { display: flex; gap: 26px; font-size: 14px; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .nav-right { display: flex; align-items: center; gap: 10px; }
+    .stars { display: inline-flex; align-items: center; gap: 7px; height: 34px; padding: 0 12px; border-radius: 8px; font-size: 14px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); transition: color .15s, box-shadow .15s; }
+    .stars:hover { color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .stars svg { width: 16px; height: 16px; }
+    .stars b { font-weight: 550; color: var(--text); font-variant-numeric: tabular-nums; }
+    @media (max-width: 820px) { .nav-links { display: none; } }
+    @media (max-width: 460px) { .stars { display: none; } }
+
+    /* Hero */
+    .hero { position: relative; padding: 148px 0 40px; text-align: center; isolation: isolate; }
+    .hero::before {
+      content: ""; position: absolute; z-index: -1; inset: 0;
+      background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+      background-size: 64px 64px; background-position: center top;
+      mask-image: radial-gradient(ellipse 70% 55% at 50% 0%, #000 30%, transparent 75%);
+      -webkit-mask-image: radial-gradient(ellipse 70% 55% at 50% 0%, #000 30%, transparent 75%);
+      opacity: .6;
+    }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px 0 6px; border-radius: 99px;
+      font-size: 13px; color: var(--muted); background: rgba(255, 255, 255, .03); box-shadow: inset 0 0 0 1px var(--line-2);
+      transition: color .15s, box-shadow .15s;
+    }
+    .pill:hover { color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .24); }
+    .pill .tag { padding: 3px 8px; border-radius: 99px; font-size: 11.5px; font-weight: 600; color: #1a0c05; background: linear-gradient(135deg, var(--accent-2), var(--accent)); }
+    .pill svg { width: 12px; height: 12px; opacity: .7; }
+    .hero h1 {
+      margin: 26px auto 0; max-width: 15ch; font-size: clamp(42px, 7vw, 80px); line-height: 1.02; letter-spacing: -.045em; font-weight: 650;
+      background: linear-gradient(180deg, #fff 30%, rgba(255, 255, 255, .62)); -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .lede { margin: 22px auto 0; max-width: 620px; font-size: clamp(17px, 1.6vw, 19px); line-height: 1.55; color: var(--muted); }
+    .lede b { color: var(--text); font-weight: 500; }
+    .cta { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 34px; }
+    .fine { margin-top: 16px; font-size: 13px; color: var(--faint); }
+    .fine a { color: var(--muted); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+    .fine a:hover { color: var(--text); }
+
+    .stage { position: relative; margin-top: 64px; }
+    .stage::before {
+      content: ""; position: absolute; z-index: -1; left: 50%; top: -6%; width: 90%; height: 80%; translate: -50% 0; filter: blur(80px); opacity: .55;
+      background: radial-gradient(closest-side, rgba(255, 106, 43, .55), transparent), radial-gradient(closest-side at 70% 60%, rgba(90, 120, 255, .35), transparent);
+    }
+    .window {
+      position: relative; border-radius: 14px; overflow: hidden; background: #141416;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, .12), 0 50px 120px -30px rgba(0, 0, 0, .9);
+    }
+    .window::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1); }
+    .stage .fadeout { position: absolute; inset: auto 0 -1px; height: 28%; background: linear-gradient(transparent, var(--bg)); pointer-events: none; }
+
+    /* Works with */
+    .works { padding: 40px 0 0; text-align: center; }
+    .works p { font-size: 13px; color: var(--faint); letter-spacing: .02em; }
+    .agents { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px 40px; margin: 20px 0 0; padding: 0; list-style: none; }
+    .agents li { display: flex; align-items: center; gap: 10px; font-size: 16px; font-weight: 550; letter-spacing: -.015em; color: var(--muted); transition: color .2s; }
+    .agents li:hover { color: var(--text); }
+    .logo { display: inline-block; flex: none; width: 20px; height: 20px; background: currentColor; -webkit-mask: var(--m) center / contain no-repeat; mask: var(--m) center / contain no-repeat; }
     .claude { --m: url(providers/claude.svg); } .codex { --m: url(providers/codex.svg); }
     .antigravity { --m: url(providers/antigravity.svg); } .grok { --m: url(providers/grok.svg); }
     .opencode { --m: url(providers/opencode.svg); }
 
-    /* The floor: agents at work, in the figures the app gives them */
-    .floor { padding: clamp(70px, 10vw, 140px) 0 0; }
-    .floor-head { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 20px 40px; align-items: end; padding-inline: var(--gutter); }
-    @media (max-width: 860px) { .floor-head { grid-template-columns: minmax(0, 1fr); } }
-    h2 { font-size: clamp(54px, 9.4vw, 170px); line-height: .88; letter-spacing: -.004em; }
-    h2 b { font-weight: inherit; color: var(--ember); }
-    .floor-head p { margin: 0; color: var(--dim); }
-    .crew {
-      display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-top: clamp(32px, 5vw, 64px); padding-inline: var(--gutter);
-      overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity;
-    }
-    @media (max-width: 1000px) { .crew { grid-template-columns: repeat(5, minmax(246px, 1fr)); } }
-    .hand { position: relative; padding: 0 16px 26px; scroll-snap-align: center; border-left: 1px solid var(--rule); min-height: 420px; }
-    .hand:first-child { border-left: 0; padding-left: 0; }
-    .hand canvas { width: 100%; max-width: 208px; aspect-ratio: 1 / 1.22; image-rendering: pixelated; margin: 0 auto 0 0; }
-    .ground { height: 2px; margin: 0 -16px 14px; background: var(--paper); }
-    .hand:first-child .ground { margin-left: 0; }
-    .hand .who { display: flex; align-items: center; gap: 7px; font: 13px/1.3 var(--mono); color: var(--dim); }
-    .hand .who .logo { width: 14px; height: 14px; background: var(--bronze); }
-    .hand .who span:last-child { margin-left: auto; font-variant-numeric: tabular-nums; }
-    .hand h3 { margin-top: 8px; font: 600 17px/1.25 var(--text); text-transform: none; letter-spacing: -.012em; min-height: 2.5em; }
-    .hand .now { margin: 8px 0 0; font: 13px/1.4 var(--mono); color: var(--dim); overflow-wrap: anywhere; min-height: 2.8em; }
-    .hand.wait .now { color: var(--hot); }
-    .hand.done .now { color: var(--done); }
-    .answer { display: flex; gap: 6px; margin-top: 10px; height: 38px; }
-    .answer[hidden] { display: flex; visibility: hidden; }
-    .answer button { flex: 1; font: 800 20px/1 var(--display); text-transform: uppercase; letter-spacing: .012em; border: 0; cursor: pointer; color: var(--paper); background: none; box-shadow: inset 0 0 0 2px var(--rule); transition: background .1s, color .1s; }
-    .answer button:hover { box-shadow: inset 0 0 0 2px var(--paper); }
-    .answer .yes { background: var(--ember); color: var(--ink); box-shadow: none; }
-    .answer .yes:hover { background: var(--paper); box-shadow: none; }
+    /* Sections */
+    section.block { padding: clamp(90px, 12vw, 150px) 0 0; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 8px; font: 500 13px/1 var(--mono); color: var(--accent-2); letter-spacing: .02em; }
+    .eyebrow::before { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 12px var(--accent); }
+    .head { max-width: 760px; }
+    .head.center { margin-inline: auto; text-align: center; }
+    .head h2 { margin-top: 16px; font-size: clamp(32px, 4.4vw, 52px); line-height: 1.08; letter-spacing: -.04em; }
+    .head p { margin-top: 16px; font-size: 18px; color: var(--muted); }
 
-    /* The camera. Without it (narrow, Reduce Motion, no script) the steps stack. */
-    .camera { padding: clamp(70px, 10vw, 130px) var(--gutter) 0; }
-    .camera ol { margin: 0; padding: 0; list-style: none; }
-    .step { margin-bottom: 72px; }
-    .step h3 { font-size: clamp(42px, 4.6vw, 84px); line-height: .92; }
-    .step p { margin: 14px 0 0; color: var(--dim); max-width: 44ch; text-wrap: pretty; }
-    .step .keys { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font-size: 14px; color: var(--dim); }
-    .step .keys kbd { color: var(--hot); margin-right: 3px; }
-    .step .no { display: block; margin-bottom: 12px; font: 13px/1 var(--mono); color: var(--hot); }
-    .shot { position: relative; margin-top: 22px; overflow: hidden; border-radius: 10px; box-shadow: 0 0 0 1px var(--rule); background: #171717; container-type: inline-size; }
-    .shot img { width: 100%; }
-    .shot::before {
-      content: ""; position: absolute; z-index: 1; left: 1.2cqw; top: 1.35cqw; width: .85cqw; height: .85cqw; translate: 0 -50%; border-radius: 50%;
-      background: #ff5f57; box-shadow: 1.35cqw 0 #febc2e, 2.7cqw 0 #28c840;
+    /* Bento */
+    .bento { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: 56px; }
+    .card {
+      position: relative; display: flex; flex-direction: column; overflow: hidden; border-radius: var(--r);
+      background: linear-gradient(180deg, rgba(255, 255, 255, .035), rgba(255, 255, 255, .01)), var(--card);
+      box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow .25s;
     }
-    .spot { display: none; }
-    .cam .camera { padding: 0; height: calc(var(--steps) * 112vh); margin-top: clamp(60px, 8vw, 110px); }
-    .cam .cam-stage { position: sticky; top: 0; height: 100vh; overflow: hidden; background: #060504; border-block: 2px solid var(--paper); }
-    .cam .camera ol { position: absolute; inset: 0; }
-    .cam .step { position: absolute; inset: 0; margin: 0; visibility: hidden; }
-    .cam .step-copy {
-      position: absolute; z-index: 2; left: 0; top: 0; bottom: 0; width: var(--copy); padding: 0 clamp(20px, 2.4vw, 40px) clamp(30px, 6vh, 64px) var(--gutter);
-      display: flex; flex-direction: column; justify-content: flex-end; background: linear-gradient(90deg, #060504 88%, transparent);
+    .card::before {
+      content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: inherit; opacity: 0; transition: opacity .3s;
+      background: radial-gradient(420px circle at var(--mx, 50%) var(--my, 0%), rgba(255, 140, 80, .10), transparent 60%);
     }
-    .cam .shot { position: absolute; z-index: 1; left: 0; top: 0; margin: 0; transform-origin: 0 0; will-change: transform; box-shadow: 0 0 0 1px rgba(243, 234, 223, .26), 0 40px 120px #000; }
-    .cam .spot { display: block; position: absolute; z-index: 2; outline: 3px solid var(--ember); outline-offset: 0; box-shadow: 0 0 0 2000px rgba(4, 3, 2, .62); pointer-events: none; }
-    .ticks { display: none; }
-    .cam .ticks { display: flex; position: absolute; z-index: 3; left: var(--gutter); top: 76px; gap: 4px; margin: 0; padding: 0; list-style: none; }
-    .ticks a { display: block; width: 28px; height: 16px; position: relative; }
-    .ticks a::after { content: ""; position: absolute; inset: 7px 0; background: var(--rule); transition: background .15s; }
-    .ticks a:hover::after { background: var(--paper); }
-    .ticks a.on::after { background: var(--ember); }
+    .card:hover { box-shadow: inset 0 0 0 1px var(--line-2); }
+    .card:hover::before { opacity: 1; }
+    .card.wide { grid-column: span 2; }
+    .card-copy { padding: 26px 26px 0; }
+    .card h3 { font-size: 18px; letter-spacing: -.02em; }
+    .card p { margin-top: 8px; font-size: 15px; line-height: 1.55; color: var(--muted); }
+    .card .keys { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 14px; font-size: 13px; color: var(--faint); }
+    .card .keys span { display: inline-flex; align-items: center; gap: 6px; }
+    .media {
+      position: relative; flex: 1; min-height: 240px; margin: 24px 0 0 26px; overflow: hidden;
+      border-top-left-radius: 10px; box-shadow: -1px -1px 0 rgba(255, 255, 255, .1);
+    }
+    .media img {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+      object-position: var(--pos, 0 0); transform-origin: var(--pos, 0 0); transform: scale(var(--z, 1));
+      transition: transform .7s cubic-bezier(.2, .7, .2, 1);
+    }
+    .card:hover .media img { transform: scale(calc(var(--z, 1) * 1.03)); }
+    .card.wide .media { min-height: 300px; }
+    @media (max-width: 900px) {
+      .bento { grid-template-columns: minmax(0, 1fr); }
+      .card.wide { grid-column: auto; }
+    }
 
-    /* And the rest, in words */
-    .also { padding: clamp(70px, 10vw, 130px) var(--gutter); }
-    .also p { margin: 0; max-width: 1240px; font: 500 clamp(25px, 3.5vw, 54px)/1.14 var(--text); letter-spacing: -.028em; color: var(--faint); text-wrap: pretty; }
-    .also b { font-weight: 500; color: var(--paper); }
-    .also kbd { font-size: .62em; color: var(--hot); vertical-align: .12em; }
+    /* Also */
+    .also { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin-top: 16px; overflow: hidden; border-radius: var(--r); background: var(--line); box-shadow: inset 0 0 0 1px var(--line); }
+    .also div { padding: 22px 22px 24px; background: var(--bg-2); }
+    .also h3 { display: flex; align-items: center; gap: 9px; font-size: 15px; letter-spacing: -.015em; }
+    .also h3 svg { width: 16px; height: 16px; color: var(--accent-2); flex: none; }
+    .also p { margin-top: 6px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+    @media (max-width: 1000px) { .also { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (max-width: 560px) { .also { grid-template-columns: minmax(0, 1fr); } }
 
-    /* The poster */
-    .poster { background: var(--ember); color: var(--ink); padding: clamp(60px, 8vw, 110px) var(--gutter); }
-    @supports (animation-timeline: view()) {
-      @media (prefers-reduced-motion: no-preference) {
-        .poster { animation: open linear both; animation-timeline: view(); animation-range: entry 0% entry 62%; }
-        @keyframes open { from { clip-path: inset(9% 7%); } to { clip-path: inset(0); } }
-      }
+    /* Native */
+    .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 56px; border-block: 1px solid var(--line); }
+    .stat { padding: 30px 24px 28px; border-left: 1px solid var(--line); }
+    .stat:first-child { border-left: 0; padding-left: 0; }
+    .stat b { display: block; font-size: clamp(36px, 4.4vw, 54px); line-height: 1; font-weight: 600; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+    .stat b small { font-size: .45em; font-weight: 500; letter-spacing: -.01em; color: var(--muted); margin-left: 4px; }
+    .stat > span { display: block; margin-top: 10px; font-size: 14px; color: var(--muted); }
+    @media (max-width: 760px) {
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stat:nth-child(3) { border-left: 0; padding-left: 0; }
+      .stat:nth-child(n+3) { border-top: 1px solid var(--line); }
     }
-    .poster-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 40px clamp(30px, 5vw, 80px); align-items: end; }
-    @media (max-width: 960px) { .poster-grid { grid-template-columns: minmax(0, 1fr); } }
-    .poster h2 { font-size: clamp(30px, 3.6vw, 60px); margin-bottom: 14px; }
-    .gone { margin: 0; padding: 0; list-style: none; font: 800 clamp(58px, 10.2vw, 186px)/.9 var(--display); text-transform: uppercase; }
-    .gone li { position: relative; width: fit-content; }
-    .gone li::after { content: ""; position: absolute; left: -.04em; right: -.04em; top: 50%; height: .085em; background: var(--ink); transform-origin: 0 50%; }
+    .native { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px 64px; margin-top: 48px; align-items: start; }
+    @media (max-width: 900px) { .native { grid-template-columns: minmax(0, 1fr); } }
+    .native h3 { font-size: 14px; font-weight: 550; color: var(--muted); letter-spacing: 0; }
+    .gone { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 0; padding: 0; list-style: none; }
+    .gone li { position: relative; padding: 7px 13px; border-radius: 99px; font-size: 14px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .gone li::after { content: ""; position: absolute; left: 10px; right: 10px; top: 50%; height: 1.5px; background: var(--accent); transform-origin: left; }
     @media (prefers-reduced-motion: no-preference) {
-      .js .gone li::after { scale: 0 1; transition: scale .75s cubic-bezier(.7, 0, .2, 1); transition-delay: calc(var(--i) * 120ms + .25s); }
+      .js .gone li::after { scale: 0 1; transition: scale .6s cubic-bezier(.7, 0, .2, 1) calc(var(--i) * 90ms + .2s); }
       .js .gone.in li::after { scale: 1 1; }
     }
-    .spec { margin: 0; font-size: 16px; }
-    .spec div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 12px; padding: 9px 0 8px; border-top: 2px solid var(--ink); }
-    .spec dt { font-weight: 650; }
-    .spec dd { margin: 0; font-variant-numeric: tabular-nums; }
-    .spec a { text-underline-offset: 3px; }
+    .spec { margin: 0; }
+    .spec div { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 16px; padding: 13px 0; border-top: 1px solid var(--line); font-size: 15px; }
+    .spec div:last-child { border-bottom: 1px solid var(--line); }
+    .spec dt { color: var(--muted); }
+    .spec dd { margin: 0; }
+    .spec a { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 
     /* Keys */
-    .keysband { padding: clamp(70px, 10vw, 130px) var(--gutter) 0; }
-    .caps { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 10px; margin: clamp(28px, 4vw, 48px) 0 0; padding: 0; list-style: none; }
-    @media (max-width: 900px) { .caps { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-    .caps li { font-size: 14px; color: var(--dim); line-height: 1.25; }
-    .cap {
-      display: flex; align-items: flex-end; justify-content: flex-end; aspect-ratio: 1; margin-bottom: 11px; padding: 10%; border-radius: 9%;
-      font: 500 clamp(18px, 2.7vw, 40px)/1 var(--text); color: var(--paper);
-      background: linear-gradient(180deg, #2a2523, #1c1817); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .13), inset 0 -3px 0 rgba(0, 0, 0, .4), 0 7px 0 #060504, 0 8px 0 rgba(243, 234, 223, .12);
-      transition: translate .07s, box-shadow .07s, color .07s;
-    }
-    .caps li:hover .cap, .cap.hit { translate: 0 5px; color: var(--hot); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .13), inset 0 -2px 0 rgba(0, 0, 0, .4), 0 2px 0 #060504, 0 3px 0 rgba(243, 234, 223, .12), 0 0 34px -6px var(--ember); }
-
-    /* Releases */
-    .log { padding: clamp(70px, 10vw, 130px) var(--gutter) 0; }
-    .log ol { margin: clamp(26px, 4vw, 44px) 0 0; padding: 0; list-style: none; border-top: 2px solid var(--paper); }
-    .log li a { display: grid; grid-template-columns: 96px 90px minmax(0, 1fr); gap: 14px; padding: 13px 0 12px; border-bottom: 1px solid var(--rule); text-decoration: none; transition: padding .18s, color .12s; }
-    .log li a:hover { padding-left: 12px; color: var(--hot); }
-    .log li span { font: 14px/1.6 var(--mono); color: var(--dim); }
-    .log li a:hover span { color: inherit; }
-    @media (max-width: 620px) { .log li a { grid-template-columns: 70px minmax(0, 1fr); } .log .date { display: none; } }
+    .keys-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 48px; }
+    .key { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border-radius: 12px; background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line); font-size: 14.5px; color: var(--muted); transition: box-shadow .2s, color .2s; }
+    .key:hover { color: var(--text); box-shadow: inset 0 0 0 1px var(--line-2); }
+    .key kbd { font-size: 13px; }
+    .key span { display: flex; gap: 4px; }
+    @media (max-width: 900px) { .keys-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
     /* Install */
-    .install { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px clamp(30px, 6vw, 90px); padding: clamp(70px, 10vw, 130px) var(--gutter); }
-    @media (max-width: 900px) { .install { grid-template-columns: minmax(0, 1fr); } }
-    .install ol { margin: 0; padding: 0; list-style: none; counter-reset: s; }
-    .install li { counter-increment: s; display: grid; grid-template-columns: 52px minmax(0, 1fr); padding: 15px 0 18px; border-top: 2px solid var(--paper); }
-    .install li::before { content: counter(s); font: 800 40px/.95 var(--display); color: var(--ember); }
-    .install h3 { font: 600 19px/1.3 var(--text); text-transform: none; letter-spacing: -.012em; }
-    .install p { margin: 4px 0 0; color: var(--dim); font-size: 16.5px; text-wrap: pretty; }
-    .install p a { color: var(--paper); text-underline-offset: 3px; }
-    .install strong { color: var(--paper); font-weight: 550; }
-    .install code { font: 14px var(--mono); color: var(--paper); }
-    .cmd { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 7px 7px 7px 12px; background: var(--ink-2); }
-    .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 13px; scrollbar-width: none; }
-    .cmd button { font: 800 18px/1 var(--display); text-transform: uppercase; padding: 6px 11px 5px; border: 0; cursor: pointer; background: var(--paper); color: var(--ink); }
-    .cmd button:hover { background: var(--hot); }
+    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 48px 0 0; padding: 0; list-style: none; counter-reset: s; }
+    .steps li { counter-increment: s; padding: 26px; border-radius: var(--r); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line); }
+    .steps li::before {
+      content: counter(s); display: grid; place-items: center; width: 30px; height: 30px; margin-bottom: 18px; border-radius: 8px;
+      font: 600 14px/1 var(--mono); color: var(--accent-2); background: rgba(255, 106, 43, .1); box-shadow: inset 0 0 0 1px rgba(255, 106, 43, .25);
+    }
+    .steps h3 { font-size: 17px; letter-spacing: -.02em; }
+    .steps p { margin-top: 8px; font-size: 14.5px; line-height: 1.6; color: var(--muted); }
+    .steps p a, .steps strong { color: var(--text); font-weight: 500; }
+    .steps p a { text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+    .steps code { font: 13px var(--mono); color: var(--text); padding: 1px 5px; border-radius: 5px; background: rgba(255, 255, 255, .06); }
+    .cmd { display: flex; align-items: center; gap: 8px; margin-top: 14px; padding: 6px 6px 6px 12px; border-radius: 9px; background: #060607; box-shadow: inset 0 0 0 1px var(--line); }
+    .cmd code { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; padding: 0; background: none; font-size: 12.5px; scrollbar-width: none; }
+    .cmd button { flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 6px; cursor: pointer; font: 500 12.5px/1 var(--sans); color: var(--text); background: rgba(255, 255, 255, .08); transition: background .15s; }
+    .cmd button:hover { background: rgba(255, 255, 255, .14); }
+    @media (max-width: 900px) { .steps { grid-template-columns: minmax(0, 1fr); } }
 
-    /* The end */
-    .end { position: relative; overflow: clip; border-top: 2px solid var(--paper); }
-    .end-get { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 22px var(--gutter) 0; }
-    .end-get span { margin-left: auto; color: var(--dim); font-size: 15px; }
-    #runner { width: 100%; height: 76px; margin-top: 18px; image-rendering: pixelated; }
-    .giant { display: block; margin: 0; padding: 0 0 .03em; text-align: center; font: 800 31.4vw/.72 var(--display); text-transform: uppercase; color: var(--ember); white-space: nowrap; user-select: none; }
-    .end-foot { display: flex; flex-wrap: wrap; gap: 6px 22px; justify-content: space-between; padding: 16px var(--gutter) 22px; background: var(--ember); color: var(--ink); font-size: 14.5px; }
-    .end-foot nav { display: flex; flex-wrap: wrap; gap: 6px 20px; }
-    .end-foot a { text-underline-offset: 3px; }
+    /* Closing */
+    .closing { position: relative; margin-top: clamp(100px, 13vw, 170px); padding: 96px 20px; text-align: center; overflow: hidden; border-top: 1px solid var(--line); isolation: isolate; }
+    .closing::before {
+      content: ""; position: absolute; z-index: -1; left: 50%; top: 0; width: 720px; height: 420px; translate: -50% -55%; filter: blur(70px); opacity: .6;
+      background: radial-gradient(closest-side, rgba(255, 106, 43, .55), transparent);
+    }
+    .closing img { width: 84px; height: 84px; margin: 0 auto; border-radius: 20px; box-shadow: 0 20px 60px -10px rgba(255, 106, 43, .45), 0 0 0 1px rgba(255, 255, 255, .1); }
+    .closing h2 { margin-top: 30px; font-size: clamp(34px, 5vw, 58px); line-height: 1.05; letter-spacing: -.045em; }
+    .closing > p { margin: 16px auto 0; max-width: 480px; font-size: 17px; color: var(--muted); }
+    .closing > p.fine { font-size: 13px; color: var(--faint); }
+
+    footer { border-top: 1px solid var(--line); }
+    footer .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 28px 0 36px; font-size: 14px; color: var(--faint); }
+    footer .brand { font-size: 14px; font-weight: 500; color: var(--muted); }
+    footer .brand img { width: 20px; height: 20px; border-radius: 5px; }
+    footer nav { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+    footer a:hover { color: var(--text); }
+
+    /* Reveal */
+    @media (prefers-reduced-motion: no-preference) {
+      .js .rise { opacity: 0; translate: 0 18px; transition: opacity .8s cubic-bezier(.2, .7, .2, 1), translate .8s cubic-bezier(.2, .7, .2, 1); transition-delay: calc(var(--d, 0) * 70ms); }
+      .js .rise.in { opacity: 1; translate: none; }
+    }
   </style>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <header class="bar">
-    <a class="mark" href="#main">BenCode</a>
-    <a href="#floor">Agents</a>
-    <a href="#camera">The window</a>
-    <a href="#native">Native</a>
-    <a href="https://github.com/Benitdev/bencode">GitHub</a>
-    <a href="#install">Download</a>
+
+  <header class="nav" id="nav">
+    <div class="wrap">
+      <a class="brand" href="#main"><img src="icon.png" alt="" width="26" height="26">BenCode</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#native">Native</a>
+        <a href="#keys">Shortcuts</a>
+        <a href="#install">Install</a>
+      </nav>
+      <div class="nav-right">
+        <a class="stars" href="https://github.com/Benitdev/bencode" aria-label="BenCode on GitHub">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          <span>Star</span><b data-stars hidden></b>
+        </a>
+        <a class="btn btn-primary btn-sm" href="#install">Download</a>
+      </div>
+    </div>
   </header>
 
   <main id="main">
-    <section class="hero" id="hero">
-      <img class="sign-fallback" src="icon.svg" alt="" width="1024" height="1024">
-      <canvas id="sign" aria-hidden="true"></canvas>
-      <h1 class="now-in">
-        <span class="line-mask" style="--i:0"><span>Every coding</span></span>
-        <span class="line-mask" style="--i:1"><span>agent, one</span></span>
-        <span class="line-mask" style="--i:2"><span>native window.</span></span>
-      </h1>
-      <div class="hero-foot fade now-in">
-        <p>Run Claude Code, Codex, Antigravity, Grok Build and OpenCode side by side, with your files, git, terminal and inbox around them. Written in Rust, drawn by the GPU.</p>
-        <div class="hero-get">
-          <a class="get" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">
+    <section class="hero">
+      <div class="wrap">
+        <a class="pill rise" href="https://github.com/Benitdev/bencode/releases/latest">
+          <span class="tag">New</span><span data-release>Free and open source</span>
+          <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>
+        </a>
+        <h1 class="rise" style="--d:1">Every coding agent, one native window.</h1>
+        <p class="lede rise" style="--d:2">Run <b>Claude Code, Codex, Antigravity, Grok Build and OpenCode</b> side by side, with your files, git, terminal and inbox around them. Written in Rust, drawn by the GPU.</p>
+        <div class="cta rise" style="--d:3">
+          <a class="btn btn-primary" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16.37 12.6c-.02-2.3 1.88-3.4 1.97-3.46-1.07-1.57-2.74-1.78-3.33-1.8-1.42-.14-2.77.83-3.49.83-.72 0-1.83-.81-3.01-.79-1.55.02-2.98.9-3.78 2.29-1.61 2.8-.41 6.94 1.16 9.21.77 1.11 1.68 2.36 2.88 2.31 1.16-.05 1.59-.75 2.99-.75 1.4 0 1.79.75 3.01.72 1.24-.02 2.03-1.13 2.79-2.25.88-1.29 1.24-2.53 1.26-2.6-.03-.01-2.42-.93-2.45-3.71zM14.08 5.84c.64-.77 1.07-1.85.95-2.92-.92.04-2.03.61-2.69 1.38-.59.68-1.1 1.77-.97 2.82 1.03.08 2.07-.52 2.71-1.28z"/></svg>
-            Apple Silicon
+            Download for Apple Silicon
           </a>
-          <a class="get line" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel</a>
+          <a class="btn btn-ghost" href="https://github.com/Benitdev/bencode">View on GitHub</a>
         </div>
-        <div class="readout">
-          <span data-release>Free, open source</span>, macOS 12+<br>
-          <span id="fps">This sign is lit by your GPU</span><br>
-          <a href="https://github.com/Benitdev/bencode">Source on GitHub</a>
+        <p class="fine rise" style="--d:4">macOS 12+ · Also for <a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel Macs</a> · MIT licensed</p>
+
+        <div class="stage rise" style="--d:5">
+          <div class="window">
+            <img src="shots/hero.jpg" width="2600" height="1625" fetchpriority="high" alt="BenCode's window: the navigator and the Agents section on the left, a Claude Code thread in the middle, and Changes with the commit graph on the right">
+          </div>
+          <div class="fadeout"></div>
         </div>
       </div>
     </section>
 
-    <div class="strip" aria-label="Works with">
-      <ul id="strip">
-        <li><i class="logo claude"></i>Claude Code</li>
-        <li><i class="logo codex"></i>Codex</li>
-        <li><i class="logo antigravity"></i>Antigravity</li>
-        <li><i class="logo grok"></i>Grok Build</li>
-        <li><i class="logo opencode"></i>OpenCode</li>
-      </ul>
-    </div>
-
-    <section class="floor" id="floor">
-      <div class="floor-head">
-        <h2 class="watch" id="floor-title">
-          <span class="line-mask" style="--i:0"><span id="at-work">Five at work.</span></span>
-          <span class="line-mask" style="--i:1"><span><b id="need-you">One needs you.</b></span></span>
-        </h2>
-        <p class="fade watch">Each turn in flight, across every project, with the ones waiting on you first. Answer a command right here without leaving your thread, or step through them with <kbd>⌥⌘A</kbd>. These five are running a copy of it. Answer one.</p>
+    <section class="works" aria-label="Works with">
+      <div class="wrap">
+        <p>Drives the agent CLIs you already use</p>
+        <ul class="agents">
+          <li><i class="logo claude"></i>Claude Code</li>
+          <li><i class="logo codex"></i>Codex</li>
+          <li><i class="logo antigravity"></i>Antigravity</li>
+          <li><i class="logo grok"></i>Grok Build</li>
+          <li><i class="logo opencode"></i>OpenCode</li>
+        </ul>
       </div>
-      <div class="crew" id="crew"></div>
-      <noscript><p style="padding:0 var(--gutter)"><img src="shots/permissions.jpg" width="2600" height="1625" loading="lazy" alt="A waiting command with Allow and Deny, in the transcript and in the Agents section"></p></noscript>
     </section>
 
-    <section class="camera" id="camera" aria-label="The window">
-      <div class="cam-stage">
-        <ul class="ticks" id="ticks" aria-hidden="true"></ul>
-        <ol id="steps">
-          <li class="step" data-rect="0,0,1,1">
-            <div class="step-copy">
-              <span class="no">01</span>
-              <h3>One window around all of it</h3>
-              <p>Threads and agents on the left, the chat in the middle, what changed on the right. No Electron under it.</p>
-            </div>
-            <div class="shot"><img src="shots/hero.jpg" width="2600" height="1625" loading="lazy" alt="BenCode's window: the navigator and the Agents section, a Claude Code thread, and Changes with the commit graph"><i class="spot"></i></div>
-          </li>
-          <li class="step" data-rect=".195,.04,.805,.96">
-            <div class="step-copy">
-              <span class="no">02</span>
-              <h3>Two agents, one question</h3>
-              <p>One thread per task, each with its own agent, model and permission mode. Split the chat and read the answers side by side.</p>
+    <section class="block" id="features">
+      <div class="wrap">
+        <div class="head rise">
+          <span class="eyebrow">Features</span>
+          <h2>Many agents. One person. No context switching.</h2>
+          <p>One thread per task, each with its own agent, model and permission mode, and everything you need to check their work in the same window.</p>
+        </div>
+
+        <div class="bento">
+          <article class="card wide rise">
+            <div class="card-copy">
+              <h3>Agents side by side</h3>
+              <p>Split the chat and ask two agents the same question. Queue follow-ups, stop a turn, or hand a thread off to another agent.</p>
               <div class="keys"><span><kbd>⌘D</kbd>split</span><span><kbd>⌘.</kbd>model</span></div>
             </div>
-            <div class="shot"><img src="shots/side.jpg" width="2600" height="1625" loading="lazy" alt="A Claude Code thread and an Antigravity thread in two panes"><i class="spot"></i></div>
-          </li>
-          <li class="step" data-rect=".488,.045,.512,.53">
-            <div class="step-copy">
-              <span class="no">03</span>
-              <h3>See what that thread changed</h3>
-              <p>A turn that edits files ends with a card: Undo, Keep or Review. A pill asks the agent to commit its own files and leave yours alone.</p>
+            <div class="media" style="--pos:22% 0;--z:1.25"><img src="shots/side.jpg" width="2600" height="1625" loading="lazy" alt="A Claude Code thread and an Antigravity thread in two panes side by side"></div>
+          </article>
+          <article class="card rise" style="--d:1">
+            <div class="card-copy">
+              <h3>Approve each step</h3>
+              <p>Every turn in flight, across projects, with the ones waiting on you first. Allow or Deny without leaving your thread.</p>
+              <div class="keys"><span><kbd>⌥⌘A</kbd>next agent</span></div>
             </div>
-            <div class="shot"><img src="shots/review.jpg" width="2600" height="1625" loading="lazy" alt="A file's changes beside the chat, with Changes and the commit graph"><i class="spot"></i></div>
-          </li>
-          <li class="step" data-rect=".43,.05,.57,.6">
-            <div class="step-copy">
-              <span class="no">04</span>
+            <div class="media" style="--pos:0 100%;--z:2.4"><img src="shots/permissions.jpg" width="2600" height="1625" loading="lazy" alt="A waiting command with Allow and Deny, in the transcript and in the Agents section"></div>
+          </article>
+          <article class="card rise">
+            <div class="card-copy">
+              <h3>Review every turn</h3>
+              <p>A turn that edits files ends with Undo, Keep or Review, and the agent commits only the files it changed.</p>
+            </div>
+            <div class="media" style="--pos:100% 0;--z:1.9"><img src="shots/review.jpg" width="2600" height="1625" loading="lazy" alt="A file's changes beside the chat, with Changes and the commit graph"></div>
+          </article>
+          <article class="card wide rise" style="--d:1">
+            <div class="card-copy">
               <h3>Ticket to agent, one key</h3>
-              <p>GitHub and Nulab Backlog in one list, with what needs you pinned on top. Send one issue, or several at once in their own worktrees.</p>
-              <div class="keys"><span><kbd>⌘↩</kbd>send</span><span><kbd>J K</kbd>move</span><span><kbd>T</kbd>translate</span></div>
+              <p>GitHub and Nulab Backlog in one inbox, with what needs you pinned on top. Send one issue, or several at once in their own worktrees.</p>
+              <div class="keys"><span><kbd>⌘↩</kbd>send</span><span><kbd>J</kbd><kbd>K</kbd>move</span><span><kbd>T</kbd>translate</span></div>
             </div>
-            <div class="shot"><img src="shots/inbox.jpg" width="2600" height="1625" loading="lazy" alt="The Inbox with issues and pull requests, one open with its properties and a translated description"><i class="spot"></i></div>
-          </li>
-          <li class="step" data-rect=".195,.62,.53,.38">
-            <div class="step-copy">
-              <span class="no">05</span>
+            <div class="media" style="--pos:70% 0;--z:1.3"><img src="shots/inbox.jpg" width="2600" height="1625" loading="lazy" alt="The Inbox with issues and pull requests, one open with its properties and a translated description"></div>
+          </article>
+          <article class="card rise">
+            <div class="card-copy">
               <h3>Bots take the whole job</h3>
-              <p>Agents of your own, with a soul and a memory. A bot splits big work on a board, runs each task in its own session and reviews what comes back.</p>
-              <div class="keys"><span><kbd>⌥Space</kbd>its chat, over any app</span></div>
+              <p>Agents of your own, with a soul and a memory. A bot splits big work on a board and reviews what comes back.</p>
+              <div class="keys"><span><kbd>⌥Space</kbd>over any app</span></div>
             </div>
-            <div class="shot"><img src="shots/bots.jpg" width="2600" height="1625" loading="lazy" alt="A bot named Pip with its board, and a digest of commands waiting for approval"><i class="spot"></i></div>
-          </li>
-          <li class="step" data-rect=".39,.06,.61,.62">
-            <div class="step-copy">
-              <span class="no">06</span>
+            <div class="media" style="--pos:46% 40%;--z:3.4"><img src="shots/bots.jpg" width="2600" height="1625" loading="lazy" alt="A bot named Pip with its board, and a digest of commands waiting for approval"></div>
+          </article>
+          <article class="card rise" style="--d:1">
+            <div class="card-copy">
               <h3>Work on a schedule</h3>
-              <p>Scheduled prompts, in the repository or a fresh worktree. The overview says what is running, what needs you and what comes next.</p>
+              <p>Scheduled prompts, in the repository or a fresh worktree. See what runs, what needs you and what comes next.</p>
             </div>
-            <div class="shot"><img src="shots/automations.jpg" width="2600" height="1625" loading="lazy" alt="The Automations overview"><i class="spot"></i></div>
-          </li>
-          <li class="step" data-rect=".488,.045,.512,.5">
-            <div class="step-copy">
-              <span class="no">07</span>
+            <div class="media" style="--pos:60% 0;--z:1.8"><img src="shots/automations.jpg" width="2600" height="1625" loading="lazy" alt="The Automations overview"></div>
+          </article>
+          <article class="card rise" style="--d:2">
+            <div class="card-copy">
               <h3>A real editor beside it</h3>
-              <p>Go to Definition with no language server to feed, line blame and File History. It notices when an agent edits the file you have open.</p>
-              <div class="keys"><span><kbd>⌘P</kbd>go to file</span><span><kbd>F12</kbd>definition</span></div>
+              <p>Go to Definition with no language server to feed, line blame and File History. It notices when an agent edits your open file.</p>
+              <div class="keys"><span><kbd>⌘P</kbd>file</span><span><kbd>F12</kbd>definition</span></div>
             </div>
-            <div class="shot"><img src="shots/files.jpg" width="2600" height="1625" loading="lazy" alt="The Explorer and a TypeScript file open in the code editor"><i class="spot"></i></div>
-          </li>
+            <div class="media" style="--pos:85% 0;--z:1.9"><img src="shots/files.jpg" width="2600" height="1625" loading="lazy" alt="The Explorer and a TypeScript file open in the code editor"></div>
+          </article>
+        </div>
+
+        <div class="also rise">
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="4" cy="4" r="1.6"/><circle cx="4" cy="12" r="1.6"/><circle cx="12" cy="6" r="1.6"/><path d="M4 5.6v4.8M12 7.6c0 2.4-3 2.4-6.4 3.6"/></svg>Git built in</h3><p>Stage, commit and push, with a commit graph and worktrees.</p></div>
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="11" rx="2"/><path d="m4.5 6.5 2 1.5-2 1.5M8.5 10h3"/></svg>Terminals that last</h3><p>Terminals that outlive a crash, one keystroke away.</p></div>
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6.5"/><path d="M1.5 8h13M8 1.5c2 2 2 11 0 13M8 1.5c-2 2-2 11 0 13"/></svg>In-app browser</h3><p>A browser your agents can drive, right beside the chat.</p></div>
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.5" y="2" width="13" height="5" rx="1.5"/><rect x="1.5" y="9" width="13" height="5" rx="1.5"/><path d="M4.5 4.5h.01M4.5 11.5h.01"/></svg>Remote machines</h3><p>Other machines over SSH. A turn carries on when the link drops.</p></div>
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="6" cy="5.5" r="2.5"/><path d="M1.5 13.5c.6-2.4 2.4-3.5 4.5-3.5s3.9 1.1 4.5 3.5M11 3.2a2.5 2.5 0 0 1 0 4.6M12.6 10.4c1 .5 1.6 1.6 1.9 3.1"/></svg>Several accounts</h3><p>Multiple Claude Code and Codex accounts, usage at a glance.</p></div>
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3.5 1.5h6l3 3v10h-9z"/><path d="M9.5 1.5v3h3M5.5 8h5M5.5 11h3"/></svg>Notes</h3><p>Notes you can hand to any agent as context.</p></div>
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2v2.5H5"/><path d="M8 5v3l2 1.5"/></svg>Past sessions</h3><p>Sessions you already ran in those CLIs, brought in as threads.</p></div>
+          <div><h3><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 4 4"/></svg>Search everything</h3><p>Threads, files, commands and more, all behind <kbd>⌘K</kbd>.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="native">
+      <div class="wrap">
+        <div class="head rise">
+          <span class="eyebrow">Native</span>
+          <h2>No Electron. No sign&#8209;up. No token bill.</h2>
+          <p>BenCode is drawn on the GPU with Rust and Zed's GPUI. It drives the CLIs you are already signed in to, and adds no API keys and no cost of its own.</p>
+        </div>
+
+        <div class="stats rise">
+          <div class="stat"><b><span data-size>15</span><small>MB</small></b><span>Download, Apple Silicon</span></div>
+          <div class="stat"><b>&lt;50<small>ms</small></b><span>Launch time target</span></div>
+          <div class="stat"><b>~30<small>MB</small></b><span>Memory target</span></div>
+          <div class="stat"><b>0<small>keys</small></b><span>API keys needed</span></div>
+        </div>
+
+        <div class="native">
+          <div class="rise">
+            <h3>Not in the box</h3>
+            <ul class="gone" id="gone" aria-label="What BenCode does not include">
+              <li style="--i:0">Electron</li>
+              <li style="--i:1">Chromium</li>
+              <li style="--i:2">A sign-up</li>
+              <li style="--i:3">An API key</li>
+              <li style="--i:4">A token bill</li>
+            </ul>
+          </div>
+          <dl class="spec rise" style="--d:1">
+            <div><dt>Drawing</dt><dd>Rust and Zed's GPUI, on Metal</dd></div>
+            <div><dt>Web views</dt><dd>Only the pages in its browser tabs, and a bot's visual artifacts</dd></div>
+            <div><dt>Agents</dt><dd>The CLIs you are signed in to, over stdio</dd></div>
+            <div><dt>Your data</dt><dd>On your Mac, in BenCode's own folder</dd></div>
+            <div><dt>License</dt><dd><a href="https://github.com/Benitdev/bencode/blob/main/LICENSE">MIT</a>, source on <a href="https://github.com/Benitdev/bencode">GitHub</a></dd></div>
+          </dl>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="keys" aria-label="Keyboard shortcuts">
+      <div class="wrap">
+        <div class="head center rise">
+          <span class="eyebrow">Keyboard-first</span>
+          <h2>Every action is a key.</h2>
+          <p>Press <kbd>⇧⌘P</kbd> for every command by name.</p>
+        </div>
+        <div class="keys-grid rise">
+          <div class="key">New thread<span><kbd>⌘</kbd><kbd>T</kbd></span></div>
+          <div class="key">Search<span><kbd>⌘</kbd><kbd>K</kbd></span></div>
+          <div class="key">Go to file<span><kbd>⌘</kbd><kbd>P</kbd></span></div>
+          <div class="key">Switch model<span><kbd>⌘</kbd><kbd>.</kbd></span></div>
+          <div class="key">Split the pane<span><kbd>⌘</kbd><kbd>D</kbd></span></div>
+          <div class="key">Terminal<span><kbd>⌘</kbd><kbd>J</kbd></span></div>
+          <div class="key">Your bot<span><kbd>⌘</kbd><kbd>I</kbd></span></div>
+          <div class="key">Next agent<span><kbd>⌥</kbd><kbd>⌘</kbd><kbd>A</kbd></span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="block" id="install">
+      <div class="wrap">
+        <div class="head rise">
+          <span class="eyebrow">Install</span>
+          <h2>Running in a minute.</h2>
+        </div>
+        <ol class="steps">
+          <li class="rise"><h3>Download it</h3><p><a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">Apple Silicon</a> for M1 and later, or <a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel</a>. Drag BenCode into Applications. It keeps itself up to date from there.</p></li>
+          <!-- While builds are not notarized by Apple (docs/releasing.md), macOS
+               asks users to confirm the first launch. Remove this step once
+               releases are signed with a Developer ID. -->
+          <li class="rise" id="first-launch" style="--d:1"><h3>Confirm the first launch</h3><p>The build is not notarized by Apple yet. Open BenCode once, then choose <strong>System Settings › Privacy &amp; Security › Open Anyway</strong>. If macOS says the app is damaged, run:</p>
+            <div class="cmd"><code id="xattr">xattr -dr com.apple.quarantine /Applications/BenCode.app</code><button type="button" data-copy="xattr">Copy</button></div></li>
+          <li class="rise" style="--d:2"><h3>Bring an agent</h3><p>You need <code>git</code> and one CLI, installed and signed in: <code>claude</code>, <code>codex</code>, <code>agy</code>, <code>grok</code> or <code>opencode</code>. Add <code>gh</code> for the Inbox and pull requests.</p></li>
         </ol>
       </div>
     </section>
 
-    <section class="also">
-      <p><b>Also in there:</b> stage, commit and push, with a commit graph and worktrees. <b>Terminals</b> that outlive a crash. An <b>in-app browser</b> agents can drive. <b>Other machines</b> over SSH, where a turn carries on when the connection drops. Several <b>Claude Code and Codex accounts</b>, with usage at a glance. <b>Notes</b> you can hand to any agent. <b>Sessions you already ran</b> in those CLIs, brought in as threads. And search over all of it, <kbd>⌘K</kbd>.</p>
-    </section>
-
-    <section class="poster" id="native">
-      <div class="poster-grid">
-        <div>
-          <h2>Not in the box</h2>
-          <ul class="gone watch" aria-label="What BenCode does not include">
-            <li style="--i:0">Electron</li>
-            <li style="--i:1">Chromium</li>
-            <li style="--i:2">A sign-up</li>
-            <li style="--i:3">An API key</li>
-            <li style="--i:4">A token bill</li>
-          </ul>
-        </div>
-        <dl class="spec">
-          <div><dt>Download</dt><dd><span data-size>15</span> MB, Apple Silicon</dd></div>
-          <div><dt>Launch</dt><dd>Under 50 ms is the target</dd></div>
-          <div><dt>Memory</dt><dd>About 30 MB is the target</dd></div>
-          <div><dt>Drawing</dt><dd>Rust and Zed's GPUI, on Metal</dd></div>
-          <div><dt>Web views</dt><dd>Only the pages in its browser tabs, and a bot's visual artifacts</dd></div>
-          <div><dt>Agents</dt><dd>The CLIs you are signed in to, over stdio</dd></div>
-          <div><dt>Your data</dt><dd>On your Mac, in BenCode's own folder</dd></div>
-          <div><dt>License</dt><dd><a href="https://github.com/Benitdev/bencode/blob/main/LICENSE">MIT</a></dd></div>
-        </dl>
+    <section class="closing">
+      <img class="rise" src="icon.png" alt="" width="84" height="84" loading="lazy">
+      <h2 class="rise" style="--d:1">Give every agent a seat.</h2>
+      <p class="rise" style="--d:2">Free and open source. Bring the CLIs you already use.</p>
+      <div class="cta rise" style="--d:3">
+        <a class="btn btn-primary" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">Download for Apple Silicon</a>
+        <a class="btn btn-ghost" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel</a>
       </div>
-    </section>
-
-    <section class="keysband" aria-label="Keyboard shortcuts">
-      <h2 class="watch"><span class="line-mask"><span>Every action is a key</span></span></h2>
-      <ul class="caps" id="caps">
-        <li><span class="cap">⌘T</span>New thread</li>
-        <li><span class="cap">⌘K</span>Search</li>
-        <li><span class="cap">⌘P</span>Go to file</li>
-        <li><span class="cap">⌘.</span>Switch model</li>
-        <li><span class="cap">⌘D</span>Split the pane</li>
-        <li><span class="cap">⌘J</span>Terminal</li>
-        <li><span class="cap">⌘I</span>Your bot</li>
-        <li><span class="cap">⌥⌘A</span>Next agent</li>
-      </ul>
-    </section>
-
-    <section class="log" aria-label="Recent releases">
-      <h2 class="watch"><span class="line-mask"><span>41 releases in its first month</span></span></h2>
-      <ol>
-        <li><a href="https://github.com/Benitdev/bencode/releases/tag/v0.1.41"><span>v0.1.41</span><span class="date">Oct 30</span>Projects wear figures, as bots do. One quieter fill for what is selected.</a></li>
-        <li><a href="https://github.com/Benitdev/bencode/releases/tag/v0.1.40"><span>v0.1.40</span><span class="date">Oct 30</span>Automations open on an overview. Skip a run, or pause them all until a date.</a></li>
-        <li><a href="https://github.com/Benitdev/bencode/releases/tag/v0.1.39"><span>v0.1.39</span><span class="date">Oct 29</span>Bots with figures and moods. ⌥Space brings one up over any app.</a></li>
-        <li><a href="https://github.com/Benitdev/bencode/releases/tag/v0.1.38"><span>v0.1.38</span><span class="date">Oct 29</span>The Inbox works from the keyboard. Review a pull request with an agent.</a></li>
-        <li><a href="https://github.com/Benitdev/bencode/releases/tag/v0.1.36"><span>v0.1.36</span><span class="date">Oct 27</span>A pill asks an agent to stage, commit or push only the files it changed.</a></li>
-      </ol>
-    </section>
-
-    <section class="install" id="install">
-      <h2 class="watch" style="font-size:clamp(54px,7.6vw,140px)"><span class="line-mask" style="--i:0"><span>Running in</span></span><span class="line-mask" style="--i:1"><span>a minute</span></span></h2>
-      <ol>
-        <li><div><h3>Download it</h3><p><a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">Apple Silicon</a> for M1 and later, or <a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel</a>. Then drag BenCode into Applications. It keeps itself up to date from there.</p></div></li>
-        <!-- While builds are not notarized by Apple (docs/releasing.md), macOS
-             asks users to confirm the first launch. Remove this step once
-             releases are signed with a Developer ID. -->
-        <li><div><h3>Confirm the first launch</h3><p>The build is not notarized by Apple yet. Open BenCode once, then choose <strong>System Settings › Privacy &amp; Security › Open Anyway</strong>. If macOS says the app is damaged, run:</p>
-          <div class="cmd"><code id="xattr">xattr -dr com.apple.quarantine /Applications/BenCode.app</code><button type="button" data-copy="xattr">Copy</button></div></div></li>
-        <li><div><h3>Bring an agent</h3><p>BenCode needs <code>git</code> and one CLI, installed and signed in: <code>claude</code>, <code>codex</code>, <code>agy</code>, <code>grok</code> or <code>opencode</code>. Add <code>gh</code> for the Inbox and pull requests. macOS 12 or later.</p></div></li>
-      </ol>
+      <p class="fine rise" style="--d:4"><span data-release>Free and open source</span> · macOS 12+</p>
     </section>
   </main>
 
-  <footer class="end">
-    <div class="end-get">
-      <a class="get" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">Download for Apple Silicon</a>
-      <a class="get line" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel</a>
-      <span data-release>Free, open source</span>
-    </div>
-    <canvas id="runner" aria-hidden="true"></canvas>
-    <div class="giant" aria-hidden="true">BenCode</div>
-    <div class="end-foot">
-      <span>MIT License. Made with Rust and GPUI.</span>
+  <footer>
+    <div class="wrap">
+      <span class="brand"><img src="icon.png" alt="" width="20" height="20" loading="lazy">BenCode · MIT License</span>
       <nav aria-label="Footer">
         <a href="https://github.com/Benitdev/bencode">GitHub</a>
         <a href="https://github.com/Benitdev/bencode/releases">Releases</a>
@@ -497,41 +533,45 @@
   </footer>
 
   <script>
-    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
-    const ease = (t) => t * t * (3 - 2 * t);
-
-    // Run `tick` only while `el` is on screen.
-    function whileSeen(el, onSeen, onGone) {
-      new IntersectionObserver(([e]) => (e.isIntersecting ? onSeen() : onGone())).observe(el);
-    }
-
-    // The bar reads dark while the poster is under it.
+    // Nav gets a backdrop once the page moves.
     {
-      const bar = document.querySelector('.bar');
-      new IntersectionObserver(([e]) => bar.classList.toggle('on-ember', e.isIntersecting), { rootMargin: '-20px 0px -96% 0px' }).observe(document.querySelector('.poster'));
+      const nav = document.getElementById('nav');
+      const set = () => nav.classList.toggle('scrolled', scrollY > 8);
+      addEventListener('scroll', set, { passive: true });
+      set();
     }
 
-    // Reveals: display lines rise, once.
-    document.querySelectorAll('.now-in').forEach((el) => requestAnimationFrame(() => el.classList.add('in')));
-    const watcher = new IntersectionObserver((seen) => {
-      for (const e of seen) if (e.isIntersecting) { e.target.classList.add('in'); watcher.unobserve(e.target); }
-    }, { rootMargin: '0px 0px -8% 0px' });
-    document.querySelectorAll('.watch').forEach((el) => watcher.observe(el));
+    // Reveal on scroll, once.
+    {
+      const io = new IntersectionObserver((seen) => {
+        for (const e of seen) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
+      }, { rootMargin: '0px 0px -6% 0px' });
+      document.querySelectorAll('.rise, #gone').forEach((el) => io.observe(el));
+    }
 
-    // The latest release's version and size. Offline or rate-limited, the
-    // static words stay.
-    (async () => {
-      try {
-        const res = await fetch('https://api.github.com/repos/Benitdev/bencode/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
-        if (!res.ok) return;
-        const release = await res.json();
-        const dmg = (release.assets || []).find((a) => a.name === 'BenCode-arm64.dmg');
-        const mb = dmg && Math.round(dmg.size / 1048576);
-        document.querySelectorAll('[data-release]').forEach((el) => { el.textContent = `Free, ${release.tag_name}${mb ? `, ${mb} MB` : ''}`; });
-        if (mb) document.querySelectorAll('[data-size]').forEach((el) => { el.textContent = mb; });
-      } catch (err) { /* keep what is there */ }
-    })();
+    // Cards: a soft light follows the pointer.
+    document.querySelectorAll('.card').forEach((card) => {
+      card.addEventListener('pointermove', (e) => {
+        const r = card.getBoundingClientRect();
+        card.style.setProperty('--mx', `${e.clientX - r.left}px`);
+        card.style.setProperty('--my', `${e.clientY - r.top}px`);
+      });
+    });
+
+    // The latest release's version and size, and the star count. Offline or
+    // rate-limited, the static words stay.
+    const gh = (path) => fetch(`https://api.github.com/repos/Benitdev/bencode${path}`, { headers: { Accept: 'application/vnd.github+json' } }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    gh('/releases/latest').then((release) => {
+      if (!release) return;
+      const dmg = (release.assets || []).find((a) => a.name === 'BenCode-arm64.dmg');
+      const mb = dmg && Math.round(dmg.size / 1048576);
+      document.querySelectorAll('[data-release]').forEach((el) => { el.textContent = `${release.tag_name} is out${mb ? `, ${mb} MB` : ''}`; });
+      if (mb) document.querySelectorAll('[data-size]').forEach((el) => { el.textContent = mb; });
+    });
+    gh('').then((repo) => {
+      const el = document.querySelector('[data-stars]');
+      if (repo && typeof repo.stargazers_count === 'number' && el) { el.textContent = repo.stargazers_count.toLocaleString('en'); el.hidden = false; }
+    });
 
     document.querySelectorAll('[data-copy]').forEach((button) => {
       button.addEventListener('click', async () => {
@@ -542,486 +582,6 @@
         setTimeout(() => { button.textContent = 'Copy'; }, 1600);
       });
     });
-
-    /* The sign. The app's icon as a shader: the same turned bronze B (the
-       geometry is packaging/macos/icon.mjs's) with its prompt in neon, lit
-       by where the pointer is. */
-    (() => {
-      const canvas = document.getElementById('sign');
-      const gl = canvas.getContext('webgl', { antialias: false, alpha: false, powerPreference: 'low-power', preserveDrawingBuffer: calm });
-      if (!gl) { canvas.remove(); return; }
-      const vert = 'attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}';
-      const frag = `precision highp float;
-uniform vec2 res,ptr,centre;uniform float time,power,size;
-float box(vec2 p,vec2 a,vec2 b,float r){vec2 c=(a+b)*.5,h=(b-a)*.5-r,q=abs(p-c)-h;return length(max(q,0.))+min(max(q.x,q.y),0.)-r;}
-float bowl(vec2 p,float t,float b,float w){float r=(b-t)*.5;return min(max(box(p,vec2(358.,t),vec2(358.+w+200.,b),32.),p.x-358.-w),length(p-vec2(358.+w,(t+b)*.5))-r);}
-float shape(vec2 p){return min(bowl(p,276.,500.,160.),bowl(p,500.,748.,176.));}
-float seg(vec2 p,vec2 a,vec2 b){vec2 pa=p-a,ba=b-a;return length(pa-ba*clamp(dot(pa,ba)/dot(ba,ba),0.,1.));}
-float tubes(vec2 p){return min(min(seg(p,vec2(446.,344.),vec2(534.,388.)),seg(p,vec2(534.,388.),vec2(446.,432.))),seg(p,vec2(454.,658.),vec2(584.,658.)));}
-float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
-float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}
-vec3 bronze(float x){x=clamp(x,0.,1.);
-vec3 a=vec3(.18,.137,.122),b=vec3(.416,.298,.243),c=vec3(.655,.486,.388),d=vec3(.863,.718,.612),e=vec3(.965,.894,.82);
-if(x<.3)return mix(a,b,x/.3);if(x<.55)return mix(b,c,(x-.3)/.25);if(x<.8)return mix(c,d,(x-.55)/.25);return mix(d,e,(x-.8)/.2);}
-void main(){
-vec2 fc=gl_FragCoord.xy;vec2 s=vec2(fc.x,res.y-fc.y);
-vec2 p=(s-centre)/size+vec2(512.);float px=1./size;
-float d=shape(p);float dn=tubes(p);
-vec3 ember=vec3(1.,.29,0.),hot=vec3(1.,.48,.1);
-vec2 lp=vec2(502.,512.)+ptr*vec2(520.,420.);
-vec3 wall=vec3(.04,.031,.027);
-float grain=noise(p*.018)*.5+noise(p*.07)*.3+noise(p*.31)*.2;
-wall*=.65+.75*grain;
-float halo=exp(-max(d,0.)/26.)*.62+exp(-max(d,0.)/120.)*.2;
-wall+=ember*halo*power;
-wall+=vec3(.05,.035,.03)*exp(-length(p-lp)/420.);
-vec3 col=wall;
-float inside=smoothstep(px,-px,d);
-vec2 c=vec2(502.,512.),q=p-c;float a=atan(q.y,q.x);
-float phase=.7+ptr.x*1.15+ptr.y*.35+sin(time*.21)*.1;
-float v=.5+.34*cos(2.*(a-phase))+.13*cos(4.*(a-phase*1.7)+.6);
-float brush=hash(vec2(floor(a*520.),3.))*.5+hash(vec2(floor(a*190.),9.))*.5;
-vec3 metal=bronze(v*.9-.06+(brush-.5)*.1)*(.3+.62*smoothstep(0.,420.,560.-length(p-lp)));
-vec2 e=vec2(1.5,0.);vec2 n=normalize(vec2(shape(p+e.xy)-shape(p-e.xy),shape(p+e.yx)-shape(p-e.yx))+1e-5);
-vec2 L=normalize(lp-p+vec2(1e-3));
-float rim=smoothstep(-8.,-1.,d)*(1.-smoothstep(-1.,1.,d));
-metal+=rim*(.22+.8*max(dot(n,L),0.))*vec3(1.,.89,.78)*.8;
-float rec=smoothstep(29.,25.,dn);
-vec3 pit=mix(vec3(.17,.07,.03),vec3(.5,.14,.02),exp(-dn/10.))*(.2+.8*power);
-metal=mix(metal,pit,rec);
-metal+=ember*exp(-dn/30.)*.85*power*(1.-rec);
-col=mix(col,metal,inside);
-col+=ember*exp(-dn/13.)*1.5*power;
-col+=vec3(1.,.4,.1)*smoothstep(7.5,4.5,dn)*power;
-col+=vec3(.08,.03,.02)*smoothstep(7.5,4.5,dn);
-col=mix(col,mix(vec3(.35,.17,.1),vec3(1.,.945,.862),power),smoothstep(3.,1.6,dn));
-col=pow(col,vec3(.94));
-col+=(hash(fc+fract(time))-.5)/170.;
-gl_FragColor=vec4(col,1.);}`;
-      const shader = (type, source) => {
-        const s = gl.createShader(type);
-        gl.shaderSource(s, source);
-        gl.compileShader(s);
-        return s;
-      };
-      const program = gl.createProgram();
-      gl.attachShader(program, shader(gl.VERTEX_SHADER, vert));
-      gl.attachShader(program, shader(gl.FRAGMENT_SHADER, frag));
-      gl.linkProgram(program);
-      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { canvas.remove(); return; }
-      gl.useProgram(program);
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.bindAttribLocation(program, 0, 'a');
-      gl.linkProgram(program);
-      gl.useProgram(program);
-      gl.vertexAttribPointer(gl.getAttribLocation(program, 'a'), 2, gl.FLOAT, false, 0, 0);
-      const u = Object.fromEntries(['res', 'ptr', 'centre', 'time', 'power', 'size'].map((n) => [n, gl.getUniformLocation(program, n)]));
-      canvas.parentElement.classList.add('sign-on');
-
-      const hero = canvas.parentElement;
-      const fit = () => {
-        const dpr = Math.min(devicePixelRatio || 1, 1.5);
-        const w = hero.clientWidth, h = hero.clientHeight;
-        canvas.width = Math.round(w * dpr);
-        canvas.height = Math.round(h * dpr);
-        gl.viewport(0, 0, canvas.width, canvas.height);
-        // The B sits high and to the right; on a phone, behind the type.
-        const wide = w > 820;
-        const size = (wide ? Math.min(h * 1.5, w * .92) : Math.min(w * 1.55, h * .95)) / 1024 * dpr;
-        gl.uniform1f(u.size, size);
-        gl.uniform2f(u.centre, (wide ? w * .73 : w * .6) * dpr, (wide ? h * .42 : h * .3) * dpr);
-        gl.uniform2f(u.res, canvas.width, canvas.height);
-      };
-      addEventListener('resize', fit);
-      fit();
-
-      const target = [.25, -.2], ptr = [.25, -.2];
-      addEventListener('pointermove', (e) => {
-        target[0] = e.clientX / innerWidth * 2 - 1;
-        target[1] = e.clientY / innerHeight * 2 - 1;
-      }, { passive: true });
-
-      // A tube striking, then a steady hum with the odd stutter.
-      const started = performance.now();
-      const STRIKE = [[0, 0], [.18, .75], [.24, .08], [.42, .95], [.47, .15], [.58, .3], [.72, 1]];
-      let stutter = 8 + Math.random() * 8;
-      const power = (t) => {
-        if (calm) return 1;
-        if (t < .72) { let v = 0; for (const [at, level] of STRIKE) if (t >= at) v = level; return v; }
-        if (t > stutter && t < stutter + .13) return t - stutter < .05 ? .45 : .82;
-        if (t > stutter + .13) stutter = t + 7 + Math.random() * 11;
-        return .97 + Math.sin(t * 61) * .012 + Math.sin(t * 17) * .012;
-      };
-
-      const fps = document.getElementById('fps');
-      let frames = 0, mark = performance.now(), raf = 0;
-      function paint(now) {
-        const t = (now - started) / 1000;
-        ptr[0] += (target[0] - ptr[0]) * .06;
-        ptr[1] += (target[1] - ptr[1]) * .06;
-        gl.uniform2f(u.ptr, ptr[0], ptr[1]);
-        gl.uniform1f(u.time, t);
-        gl.uniform1f(u.power, power(t));
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-      }
-      function frame(now) {
-        paint(now);
-        if (++frames, now - mark > 1000) {
-          fps.textContent = `This sign is lit by your GPU, ${Math.round(frames * 1000 / (now - mark))} fps`;
-          frames = 0; mark = now;
-        }
-        raf = requestAnimationFrame(frame);
-      }
-      // Under Reduce Motion the sign is drawn lit, and only again to fit.
-      if (calm) {
-        paint(performance.now());
-        addEventListener('resize', () => paint(performance.now()));
-        return;
-      }
-      whileSeen(hero, () => { cancelAnimationFrame(raf); mark = performance.now(); frames = 0; raf = requestAnimationFrame(frame); }, () => cancelAnimationFrame(raf));
-    })();
-
-    // The strip of agents drifts, and runs with the page's scroll.
-    (() => {
-      const strip = document.getElementById('strip');
-      const copies = strip.innerHTML;
-      for (let i = 0; i < 3; i++) strip.insertAdjacentHTML('beforeend', copies);
-      [...strip.children].slice(5).forEach((li) => li.setAttribute('aria-hidden', 'true'));
-      if (calm) return;
-      let x = 0, last = scrollY, raf = 0, drift = 1;
-      const tick = () => {
-        const v = scrollY - last; last = scrollY;
-        drift += ((1 + Math.abs(v) * .32) - drift) * .1;
-        x -= drift * (v < 0 ? -1 : 1);
-        const w = strip.scrollWidth / 4;
-        strip.style.transform = `translate3d(${((x % w) - w) % w}px,0,0)`;
-        raf = requestAnimationFrame(tick);
-      };
-      whileSeen(strip, () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(tick); }, () => cancelAnimationFrame(raf));
-    })();
-
-    /* BenCode's figures, from src/bots/figure.rs: a body, eyes and gear on a
-       12x12 grid, in the moods the app shows. */
-    const Figures = (() => {
-      const ART = {
-        blob: { rows: ['............','............','............','....####....','..########..','.##########.','.##########.','############','############','############','.##########.','..########..'], eyes: [4, 7, 7], crown: 6, brim: 5, neck: 10 },
-        bean: { rows: ['............','............','....####....','...######...','..########..','..########..','..########..','..########..','..########..','...######...','...##..##...','...##..##...'], eyes: [4, 7, 5], crown: 6, brim: 4, neck: 8 },
-        flame: { rows: ['............','......#.....','.....##.....','.....###....','....####....','...######...','..########..','..########..','.##########.','.##########.','..########..','...######...'], flicker: ['............','.....#......','.....##.....','....###.....'], eyes: [4, 7, 7], crown: 6, brim: 5, neck: 10 },
-        block: { rows: ['............','............','..########..','.##########.','.##########.','.##########.','.##########.','.##########.','.##########.','.##########.','..########..','..##....##..'], eyes: [3, 8, 6], crown: 6, brim: 3, neck: 9 },
-        bun: { rows: ['............','............','..#......#..','.###....###.','.##########.','.##########.','############','############','############','############','.##########.','..########..'], eyes: [4, 7, 7], crown: 6, brim: 4, neck: 10 },
-      };
-      const FIXED = { glint: '#fff', glow0: '#a0705c', glow1: '#ff8f6b', glow2: '#ffb054', glow3: '#ffe39a', graphite: '#343a46', steel: '#6b7385', hat: '#f5c342', hatShade: '#c48a17', leaf: '#6ccb5f', leafDark: '#2f8a3e', scarf: '#e5484d', scarfShade: '#a8252b', alert: '#ff7a1a', spark: '#ffd84d', smoke: '#8e8882', haze: '#c4beb8' };
-      const hsl = (h, s, l) => `hsl(${h} ${clamp(s) * 100}% ${clamp(l) * 100}%)`;
-      const tones = ([h, s, l]) => ({ ...FIXED, body: hsl(h, s, l), shade: hsl(h, s * 1.05, l * .7), light: hsl(h, s * .9, l + (1 - l) * .4), eye: hsl(h, Math.min(s, .4), .13) });
-
-      function compose(figure, frame) {
-        const art = ART[figure.body], mood = frame.mood, cells = new Map();
-        const mask = art.rows.map((row, y) => [...((frame.flicker && art.flicker && art.flicker[y]) || row)].map((c) => c === '#'));
-        const filled = (x, y) => x >= 0 && x < 12 && y >= 0 && y < 12 && mask[y][x];
-        const put = (x, y, tone) => cells.set(`${x},${y}`, [x, y, tone]);
-        const over = (x, y, tone) => { if (cells.has(`${x},${y}`)) put(x, y, tone); };
-        const [left, right, row] = art.eyes;
-        for (let y = 0; y < 12; y++) for (let x = 0; x < 12; x++) {
-          if (!filled(x, y)) continue;
-          put(x, y, !filled(x, y + 1) || (!filled(x + 1, y) && y > row) ? 'shade' : (!filled(x, y - 1) && x < 6) || (!filled(x - 1, y) && y < row) ? 'light' : 'body');
-        }
-        const top = (x) => { for (let y = 0; y < 12; y++) if (filled(x, y)) return y; return 0; };
-        if (figure.gear === 'hardhat') {
-          for (let y = 0; y < art.brim; y++) for (let x = 0; x < 12; x++) if (filled(x, y)) put(x, y, 'hat');
-          const brim = [...Array(12).keys()].filter((x) => filled(x, art.brim));
-          for (let x = brim[0] - 1; x <= brim[brim.length - 1] + 1; x++) put(x, art.brim, 'hatShade');
-        }
-        if (figure.gear === 'scarf') {
-          const wrap = [...Array(12).keys()].filter((x) => filled(x, art.neck));
-          wrap.forEach((x) => put(x, art.neck, 'scarf'));
-          over(wrap[wrap.length - 1] - 2, art.neck + 1, 'scarfShade');
-        }
-        const look = figure.eyes === 'visor' ? 0 : frame.look || 0, l = left + look, r = right + look, shut = frame.blink;
-        if (mood === 'done') {
-          if (figure.eyes === 'visor') {
-            for (let x = l - 1; x <= r + 1; x++) put(x, row, 'eye');
-            for (const x of [l, r]) { put(x, row - 1, 'eye'); put(x, row, 'body'); }
-          } else if (figure.eyes === 'cyclops') {
-            const c = (l + r) >> 1;
-            [[c - 1, 0], [c, -1], [c + 1, -1], [c + 2, 0]].forEach(([x, y]) => put(x, row + y, 'eye'));
-          } else {
-            [[l, l - 1], [r, r + 1]].forEach(([x, out]) => { put(out, row, 'eye'); put(x, row - 1, 'eye'); });
-          }
-        } else if (figure.eyes === 'dot') {
-          for (const x of [l, r]) put(x, row, shut ? 'shade' : 'eye');
-        } else if (figure.eyes === 'tall') {
-          for (const x of [l, r]) { put(x, row, 'eye'); if (!shut) put(x, row - 1, 'eye'); }
-        } else if (figure.eyes === 'big') {
-          for (const x0 of [l - 1, r]) {
-            for (let x = x0; x <= x0 + 1; x++) { put(x, row, 'eye'); if (!shut) put(x, row - 1, 'eye'); }
-            if (!shut) put(x0, row - 1, 'glint');
-          }
-        } else if (figure.eyes === 'visor') {
-          for (let x = l - 1; x <= r + 1; x++) put(x, row, shut ? 'shade' : 'eye');
-          if (mood === 'work' && !shut) put(l - 1 + (((frame.look || 0) + 1) * (r + 1 - (l - 1))) / 2 | 0, row, 'glint');
-        }
-        const glow = `glow${frame.glow}`, cheeks = row + 1;
-        over(left - 1, cheeks, glow);
-        over(right + 1, cheeks, glow);
-        if (mood === 'done' || frame.talk) { over(5, cheeks, 'eye'); over(6, cheeks, 'eye'); }
-        const crown = art.crown, crownTop = top(crown);
-        if (figure.gear === 'antenna') {
-          put(crown, crownTop - 1, 'steel'); put(crown, crownTop - 2, 'steel'); put(crown, crownTop - 3, `glow${Math.max(frame.glow, 1)}`);
-        }
-        if (figure.gear === 'sprout') {
-          [[0, -1, 'leafDark'], [-1, -2, 'leaf'], [-2, -2, 'leafDark'], [1, -2, 'leaf'], [1, -3, 'leaf'], [2, -3, 'leafDark']].forEach(([dx, dy, t]) => put(crown + dx, crownTop + dy, t));
-        }
-        if (figure.gear === 'headphones') {
-          const cols = [...Array(12).keys()].filter((x) => filled(x, row)), first = cols[0], last = cols[cols.length - 1];
-          for (let x = first; x <= last; x++) put(x, top(x) - 1, 'steel');
-          for (const x0 of [first - 1, last]) for (let x = x0; x <= x0 + 1; x++) for (let y = row - 1; y <= row + 1; y++) put(x, y, 'graphite');
-        }
-        const alt = frame.alt ? 1 : 0;
-        if (mood === 'wait') [[10, -4], [11, -4], [10, -3], [11, -3], [10, -2], [11, -2], [10, 0], [11, 0]].forEach(([x, y]) => put(x, y - alt, 'alert'));
-        if (mood === 'done') (frame.alt ? [[0, 1], [11, 3], [9, -1]] : [[1, -1], [10, 0], [12, 5]]).forEach(([x, y]) => put(x, y, 'spark'));
-        const lift = frame.up ? 1 : 0;
-        return [...cells.values()].map(([x, y, t]) => [x, y - lift, t]);
-      }
-
-      // `mood` at time `s`: the hop, the mouth, the glance, the blink.
-      function frameAt(mood, s, offset = 0) {
-        const t = s + offset;
-        const beat = (t / .46) % 1 >= .5, talk = (t / .3) % 1 >= .5, breath = (t / 1.5) % 1 >= .5;
-        const blink = (t / 4.2) % 1 >= .96;
-        if (mood === 'work') return { mood, up: beat, talk, blink, flicker: beat, look: [0, 1, 0, -1][Math.floor(t / .9) % 4], glow: talk ? 3 : 2 };
-        if (mood === 'wait') return { mood, blink, flicker: breath, glow: breath ? 3 : 2, alt: breath };
-        return { mood, alt: beat, glow: 3, up: breath };
-      }
-      return { compose, frameAt, tones };
-    })();
-
-    /* The floor. The Agents section's logic, on the figures: they work, ask,
-       and wait for the visitor's answer. */
-    (() => {
-      const crew = document.getElementById('crew');
-      const WORDS = ['No one', 'One', 'Two', 'Three', 'Four', 'Five'];
-      const now = () => performance.now() / 1000;
-      const agents = [
-        { logo: 'claude', name: 'Claude Code', title: 'Rate limit the forecast endpoint', project: 'orbit', fig: { body: 'flame', eyes: 'big', gear: 'none' }, hue: [25, .85, .58], steps: ['Edit src/limits.rs', 'Read src/server.rs'], asks: ['npm test -- limits', 'git push origin rate-limit'], state: 'wait', ago: 53 },
-        { logo: 'codex', name: 'Codex', title: 'Cache upstream weather responses', project: 'orbit', fig: { body: 'block', eyes: 'visor', gear: 'headphones' }, hue: [175, .55, .48], steps: ['Edit src/cache.rs', 'Search upstream'], asks: ['cargo test cache'], state: 'work', ago: 136 },
-        { logo: 'antigravity', name: 'Antigravity', title: 'Review the forecast retries', project: 'aurora', fig: { body: 'blob', eyes: 'dot', gear: 'antenna' }, hue: [211, .92, .62], steps: ['Read src/lib/forecast.ts', 'Search fetchForecast'], asks: ['npx vitest run forecast'], state: 'work', ago: 199 },
-        { logo: 'grok', name: 'Grok Build', title: 'Keyboard pass over the dashboard', project: 'aurora', fig: { body: 'bun', eyes: 'tall', gear: 'scarf' }, hue: [280, .55, .62], steps: ['Read src/App.tsx', 'Edit src/App.tsx'], asks: ['npm run lint'], state: 'work', ago: 322 },
-        { logo: 'opencode', name: 'OpenCode', title: 'Empty state for an unknown city', project: 'aurora', fig: { body: 'bean', eyes: 'dot', gear: 'sprout' }, hue: [142, .55, .5], steps: ['Edit src/App.tsx', 'Edit tests/app.test.ts'], asks: ['npm run build'], state: 'done', ago: 0 },
-      ];
-      agents.forEach((a, i) => Object.assign(a, { step: 0, ask: 0, offset: i * .37, tones: Figures.tones(a.hue), started: now() - a.ago, until: now() + 4 + i * 3.5, line: a.state === 'wait' ? a.asks[0] : a.state === 'done' ? 'Done' : a.steps[0] }));
-      if (agents[0].state === 'wait') agents[0].ask = 1;
-
-      const clock = (from) => {
-        const s = Math.max(0, Math.floor(now() - from));
-        return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`;
-      };
-
-      for (const a of agents) {
-        const hand = document.createElement('article');
-        hand.className = 'hand';
-        hand.innerHTML = `<canvas width="16" height="20" aria-hidden="true"></canvas><div class="ground"></div><div class="who"><i class="logo ${a.logo}"></i><span>${a.name}</span><span data-time></span></div><h3></h3><p class="now"></p><div class="answer"><button class="yes" type="button">Allow</button><button type="button">Deny</button></div>`;
-        hand.querySelector('h3').textContent = a.title;
-        const [yes, no] = hand.querySelectorAll('button');
-        yes.onclick = () => answer(a, true);
-        no.onclick = () => answer(a, false);
-        Object.assign(a, { el: hand, ctx: hand.querySelector('canvas').getContext('2d'), now: hand.querySelector('.now'), time: hand.querySelector('[data-time]'), box: hand.querySelector('.answer'), yes, no });
-        crew.append(hand);
-      }
-
-      function show() {
-        for (const a of agents) {
-          a.el.className = `hand ${a.state}`;
-          a.now.textContent = a.state === 'wait' ? `Allow Bash? ${a.line}` : a.line;
-          a.box.hidden = a.state !== 'wait';
-          a.yes.setAttribute('aria-label', `Allow ${a.line}`);
-          a.no.setAttribute('aria-label', `Deny ${a.line}`);
-        }
-        const busy = agents.filter((a) => a.state !== 'done').length, held = agents.filter((a) => a.state === 'wait').length;
-        document.getElementById('at-work').textContent = `${WORDS[busy]} at work.`;
-        document.getElementById('need-you').textContent = held ? `${WORDS[held]} ${held > 1 ? 'need' : 'needs'} you.` : 'No one needs you.';
-      }
-
-      function answer(a, allowed) {
-        const refocus = a.yes.matches(':focus-visible') || a.no.matches(':focus-visible');
-        a.state = 'work';
-        a.line = allowed ? `Ran ${a.line}` : 'Told not to; trying another way';
-        a.finishing = true;
-        a.until = now() + 2.8;
-        show();
-        if (refocus) (agents.find((o) => o.state === 'wait') || { yes: crew }).yes.focus();
-      }
-      crew.tabIndex = -1;
-
-      function advance() {
-        let changed = false;
-        for (const a of agents) {
-          if (a.state === 'wait' || now() < a.until) continue;
-          changed = true;
-          if (a.state === 'done') {
-            Object.assign(a, { state: 'work', started: now(), step: (a.step + 1) % a.steps.length, until: now() + 5 });
-            a.line = a.steps[a.step];
-          } else if (a.finishing) {
-            Object.assign(a, { finishing: false, state: 'done', line: 'Done', until: now() + 8 });
-          } else if (agents.filter((o) => o.state === 'wait').length < 2) {
-            Object.assign(a, { state: 'wait', line: a.asks[a.ask], ask: (a.ask + 1) % a.asks.length });
-          } else {
-            a.until = now() + 4;
-          }
-        }
-        if (changed) show();
-      }
-
-      function draw() {
-        const s = calm ? 0 : now();
-        for (const a of agents) {
-          const { ctx } = a;
-          ctx.clearRect(0, 0, 16, 20);
-          for (const [x, y, tone] of Figures.compose(a.fig, Figures.frameAt(a.state, s, a.offset))) {
-            ctx.fillStyle = a.tones[tone];
-            ctx.fillRect(x + 1, y + 7, 1, 1);
-          }
-          a.time.textContent = a.state === 'done' ? a.project : `${a.project} ${clock(a.started)}`;
-        }
-      }
-
-      show();
-      draw();
-      let timer = 0, step = 0;
-      whileSeen(crew, () => {
-        clearInterval(timer);
-        timer = setInterval(() => {
-          draw();
-          if (++step % 5 === 0 && (!calm || agents.some((a) => a.finishing))) advance();
-        }, 100);
-      }, () => clearInterval(timer));
-    })();
-
-    /* The camera: while its section is pinned, the scroll moves through the
-       window, dollying in to what each step is about. */
-    (() => {
-      const section = document.getElementById('camera');
-      const stage = section.querySelector('.cam-stage');
-      const steps = [...section.querySelectorAll('.step')];
-      const ticks = document.getElementById('ticks');
-      const wide = matchMedia('(min-width: 1000px) and (min-height: 560px)');
-      if (calm) return;
-      steps.forEach((step, i) => {
-        const r = step.dataset.rect.split(',').map(Number);
-        Object.assign(step, { rect: r, shot: step.querySelector('.shot'), spot: step.querySelector('.spot') });
-        Object.assign(step.spot.style, { left: `${r[0] * 100}%`, top: `${r[1] * 100}%`, width: `${r[2] * 100}%`, height: `${r[3] * 100}%` });
-        if (i === 0) step.spot.style.display = 'none';
-        const li = document.createElement('li');
-        const a = document.createElement('a');
-        a.href = '#camera';
-        a.onclick = (e) => {
-          e.preventDefault();
-          scrollTo({ top: section.offsetTop + (i + .5) / steps.length * (section.offsetHeight - innerHeight), behavior: 'smooth' });
-        };
-        li.append(a);
-        ticks.append(li);
-      });
-      const marks = [...ticks.querySelectorAll('a')];
-
-      const MAX_ZOOM = 2.1;
-      let W, H, free, shotW;
-      const layout = () => {
-        const on = wide.matches;
-        document.documentElement.classList.toggle('cam', on);
-        section.style.setProperty('--steps', steps.length);
-        if (!on) {
-          steps.forEach((s) => { s.style.visibility = ''; s.shot.style.transform = ''; s.shot.style.width = ''; });
-          return;
-        }
-        W = stage.clientWidth; H = stage.clientHeight;
-        const copy = Math.round(clamp(W * .31, 360, 540));
-        section.style.setProperty('--copy', `${copy}px`);
-        free = { x: copy, y: 0, w: W - copy, h: H };
-        shotW = free.w * .9;
-        // Laid out at its largest and scaled down, so it stays sharp up close.
-        steps.forEach((s) => { s.shot.style.width = `${shotW * MAX_ZOOM}px`; });
-      };
-      wide.addEventListener('change', layout);
-      addEventListener('resize', layout);
-      layout();
-
-      let current = 0, raf = 0;
-      function frame() {
-        raf = requestAnimationFrame(frame);
-        if (!wide.matches) return;
-        const span = section.offsetHeight - innerHeight;
-        const wanted = clamp((scrollY - section.offsetTop) / span) * steps.length;
-        current += (wanted - current) * .14;
-        if (Math.abs(wanted - current) < .0005) current = wanted;
-        const index = Math.min(steps.length - 1, Math.floor(current));
-        const shotH = shotW / 1.6;
-        steps.forEach((step, i) => {
-          const local = current - i;
-          const shownNext = i === index + 1 && local > -.1;
-          const seen = i === index || shownNext;
-          step.style.visibility = seen ? 'visible' : 'hidden';
-          if (!seen) return;
-          // In over the last tenth of the step before; settled by its middle.
-          const fadeIn = i === 0 ? 1 : ease(clamp((local + .1) / .1));
-          step.style.opacity = fadeIn;
-          const dolly = ease(clamp((local - .05) / .42));
-          const [rx, ry, rw, rh] = step.rect;
-          const fit = Math.min(free.w * .94 / (rw * shotW), free.h * .86 / (rh * shotH), MAX_ZOOM);
-          const scale = 1 + (Math.max(fit, 1) - 1) * dolly;
-          const from = [free.x + (free.w - shotW) * .5, (H - shotH) * .5];
-          // Centred on what it is about, but never showing past the window's edge.
-          const zoom = Math.max(fit, 1);
-          const cx = Math.max(free.x + free.w * .5 - (rx + rw / 2) * shotW * zoom, W - shotW * zoom - 14);
-          const cy = Math.min(Math.max(H * .5 - (ry + rh / 2) * shotH * zoom, Math.min(H - shotH * zoom - 20, 60)), 60);
-          const x = from[0] + (cx - from[0]) * dolly, y = from[1] + (cy - from[1]) * dolly;
-          step.shot.style.transform = `translate3d(${x}px,${y}px,0) scale(${scale / MAX_ZOOM})`;
-          step.spot.style.opacity = i === 0 ? 0 : clamp((dolly - .35) / .4);
-        });
-        marks.forEach((m, i) => m.classList.toggle('on', i === index));
-      }
-      whileSeen(section, () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); }, () => cancelAnimationFrame(raf));
-    })();
-
-    // The keycaps press themselves in turn until the page has moved on.
-    (() => {
-      const caps = [...document.querySelectorAll('#caps .cap')];
-      if (calm) return;
-      let at = 0, timer = 0;
-      whileSeen(document.getElementById('caps'), () => {
-        clearInterval(timer);
-        timer = setInterval(() => {
-          const cap = caps[at++ % caps.length];
-          cap.classList.add('hit');
-          setTimeout(() => cap.classList.remove('hit'), 190);
-        }, 620);
-      }, () => clearInterval(timer));
-    })();
-
-    // At the end a figure runs along the top of the name, as in the composer.
-    (() => {
-      const canvas = document.getElementById('runner');
-      const ctx = canvas.getContext('2d');
-      const fig = { body: 'flame', eyes: 'big', gear: 'none' }, tones = Figures.tones([18, 1, .55]);
-      const CELL = 4;
-      const fit = () => { canvas.width = Math.round(canvas.clientWidth / CELL); canvas.height = Math.round(canvas.clientHeight / CELL); };
-      addEventListener('resize', fit);
-      fit();
-      const draw = () => {
-        const s = calm ? 3 : performance.now() / 1000;
-        const span = canvas.width + 30;
-        const x0 = Math.floor((s * 9) % span) - 15, y0 = canvas.height - 13;
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        for (const [x, y, tone] of Figures.compose(fig, Figures.frameAt('work', s))) {
-          ctx.fillStyle = tones[tone];
-          ctx.fillRect(x0 + x, y0 + y, 1, 1);
-        }
-      };
-      draw();
-      if (calm) return;
-      let timer = 0;
-      whileSeen(canvas, () => { clearInterval(timer); timer = setInterval(draw, 90); }, () => clearInterval(timer));
-    })();
   </script>
 </body>
 </html>
