@@ -58,13 +58,9 @@ impl BenCodeApp {
             .spectrum(name.clone(), label.clone())
             .on_change(move |index, _, cx| {
                 if let Some((value, _)) = setting.options.get(index.round() as usize)
-                    && let Err(err) = weak.update(cx, |this, cx| {
-                        if let Some(key) = target_model.as_deref()
-                            && key != this.current_model_key(cx)
-                        {
-                            this.set_session_model(key, cx);
-                        }
-                        this.set_model_setting(&setting.id, value, cx);
+                    && let Err(err) = weak.update(cx, |this, cx| match target_model.as_deref() {
+                        Some(key) => this.set_inspected_model_setting(key, &setting.id, value, cx),
+                        None => this.set_model_setting(&setting.id, value, cx),
                     })
                 {
                     log::debug!("effort changed after app drop: {err:#}");

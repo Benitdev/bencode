@@ -1770,4 +1770,30 @@ mod tests {
             "Full access"
         );
     }
+
+    #[test]
+    fn model_chip_detail_combines_effort_and_active_speed_or_thinking() {
+        let mut values = serde_json::Map::new();
+        assert_eq!(
+            model_chip_detail("antigravity:gemini-3.1-pro-high", None, None),
+            None
+        );
+        assert_eq!(
+            model_chip_detail("claude:opus", None, None).as_deref(),
+            Some("High")
+        );
+        values.insert("effort".into(), serde_json::Value::String("max".into()));
+        values.insert("fast".into(), serde_json::Value::String("true".into()));
+        assert_eq!(
+            model_chip_detail("claude:opus", None, Some(&values)).as_deref(),
+            Some("Max · Fast")
+        );
+        assert_eq!(model_chip_detail("claude:haiku", None, None), None);
+        let mut thinking = serde_json::Map::new();
+        thinking.insert("thinking".into(), serde_json::Value::String("true".into()));
+        assert_eq!(
+            model_chip_detail("claude:haiku", None, Some(&thinking)).as_deref(),
+            Some("Thinking")
+        );
+    }
 }

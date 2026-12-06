@@ -1,10 +1,10 @@
-//! The composer's model picker: opens directly to the model list (provider
-//! rail with Favorites first, auto-focused search, stars) with the active
-//! model's settings (toggles, segmented selects, inline Effort slider) in an
-//! attached side inspector pane when applicable. Clicking a model with settings
-//! keeps the popover open without shifting the list so Effort/Fast can be
-//! tweaked in one pass. ⌘. and a right-click on the chip open the recent-models
-//! menu instead.
+//! The composer's model picker: opens directly to the provider rail (Favorites
+//! first, hover to switch), auto-focused search, and model list. Hovering or
+//! arrowing to a model displays its settings (toggles, segmented selects,
+//! inline Effort slider) in a content-hugging side card aligned to that row;
+//! editing any setting activates the model in one pass, while clicking a model
+//! selects it and closes immediately. ⌘. and a right-click on the chip open the
+//! recent-models menu instead.
 
 use bencode_ui::buttons::SegmentedControl;
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
@@ -30,9 +30,19 @@ use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
 const RECENT_MENU_WIDTH: f32 = 260.0;
 const MODEL_MENU_WIDTH: f32 = 320.0;
 const SETTINGS_PANEL_WIDTH: f32 = 236.0;
+const CARD_GAP: f32 = 6.0;
+const CARD_BORDER: f32 = 1.0;
 const HEADER_HEIGHT: f32 = 36.0;
+const LIST_PADDING: f32 = 4.0;
 const OPTION_HEIGHT: f32 = 32.0;
 const SETTING_ROW_HEIGHT: f32 = 32.0;
+const SELECT_ROW_HEIGHT: f32 = 34.0;
+const STACKED_SELECT_HEIGHT: f32 = 56.0;
+const SETTINGS_GAP: f32 = 4.0;
+const SETTINGS_PADDING: f32 = 6.0;
+const RAIL_GAP: f32 = 4.0;
+const RAIL_PADDING: f32 = 6.0;
+const RAIL_DIVIDER_HEIGHT: f32 = 5.0;
 const PROVIDER_TAB_SIZE: f32 = 32.0;
 const RECENT_MODELS_SHOWN: usize = 6;
 
@@ -69,7 +79,11 @@ pub enum ModelTab {
 /// Height of the model list section, sized to fit the provider rail cleanly.
 fn model_menu_height() -> f32 {
     let tabs = HARNESS_ORDER.len() as f32;
-    (tabs + 1.0) * PROVIDER_TAB_SIZE + (tabs + 1.0) * 4.0 + 5.0 + 12.0 + 2.0
+    (tabs + 1.0) * PROVIDER_TAB_SIZE
+        + (tabs + 1.0) * RAIL_GAP
+        + RAIL_DIVIDER_HEIGHT
+        + RAIL_PADDING * 2.0
+        + CARD_BORDER * 2.0
 }
 
 /// Estimated height of the right-side settings card for vertical clamping.
@@ -82,14 +96,14 @@ fn settings_pane_height(settings: &[ModelSetting], values: Option<&Map<String, V
             } else {
                 match s.kind {
                     SettingKind::Toggle => SETTING_ROW_HEIGHT,
-                    SettingKind::Select if s.options.len() > 2 => 56.0,
-                    SettingKind::Select => 34.0,
+                    SettingKind::Select if s.options.len() > 2 => STACKED_SELECT_HEIGHT,
+                    SettingKind::Select => SELECT_ROW_HEIGHT,
                 }
             }
         })
         .sum();
-    let gaps = settings.len().saturating_sub(1) as f32 * 4.0;
-    2.0 + HEADER_HEIGHT + 12.0 + rows_h + gaps
+    let gaps = settings.len().saturating_sub(1) as f32 * SETTINGS_GAP;
+    CARD_BORDER * 2.0 + HEADER_HEIGHT + SETTINGS_PADDING * 2.0 + rows_h + gaps
 }
 
 /// Top offset of the right-side settings card so its header aligns with the
@@ -98,9 +112,26 @@ fn settings_pane_top(row_index: Option<usize>, scroll_y: f32, menu_h: f32, pane_
     let Some(ix) = row_index else {
         return 0.0;
     };
-    let row_top = 1.0 + HEADER_HEIGHT + 4.0 + ix as f32 * OPTION_HEIGHT - scroll_y;
+    let row_top = CARD_BORDER + HEADER_HEIGHT + LIST_PADDING + ix as f32 * OPTION_HEIGHT - scroll_y;
     let max_top = (menu_h - pane_h).max(0.0);
-    (row_top - 5.0).clamp(0.0, max_top)
+    (row_top - (CARD_BORDER + LIST_PADDING)).clamp(0.0, max_top)
+}
+
+/// Shared frosted-glass card shell for the model picker popovers.
+fn popover_card(
+    id: &'static str,
+    width: f32,
+    cx: &Context<BenCodeApp>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w(px(width))
+        .overflow_hidden()
+        .rounded(px(12.0))
+        .child(frost(POPOVER_RADIUS, cx))
+        .border_1()
+        .border_color(cx.theme().colors.border)
+        .shadow_xl()
 }
 
 /// Models of `tab` matching `query` against name and provider. In a
@@ -380,7 +411,8 @@ impl BenCodeApp {
         cx.notify();
     }
 
-    fn set_inspected_model_setting(
+    /// Activates `model_key` if it is not yet current, then applies `id = value`.
+    pub(super) fn set_inspected_model_setting(
         &mut self,
         model_key: &str,
         id: &str,
@@ -595,29 +627,21 @@ impl BenCodeApp {
         current_key: &str,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let colors = &cx.theme().colors;
         let menu_h = model_menu_height();
+        let models = self.visible_models(cx);
         let models_card = popover_surface(
-            div()
-                .id("composer-model-popover")
-                .w(px(MODEL_MENU_WIDTH))
+            popover_card("composer-model-popover", MODEL_MENU_WIDTH, cx)
                 .h(px(menu_h))
                 .flex()
-                .overflow_hidden()
-                .rounded(px(12.0))
-                .child(frost(POPOVER_RADIUS, cx))
-                .border_1()
-                .border_color(colors.border)
-                .shadow_xl()
-                .child(self.model_picker_body(current_key, cx)),
+                .child(self.model_picker_body(current_key, &models, cx)),
             cx,
         );
         let settings_card = self
-            .render_model_settings_pane(current_key, menu_h, cx)
+            .render_model_settings_pane(current_key, &models, menu_h, cx)
             .map(|(pane, top)| {
                 popover_surface(
                     pane.absolute()
-                        .left(px(MODEL_MENU_WIDTH + 6.0))
+                        .left(px(MODEL_MENU_WIDTH + CARD_GAP))
                         .top(px(top)),
                     cx,
                 )
@@ -639,6 +663,7 @@ impl BenCodeApp {
     fn render_model_settings_pane(
         &self,
         current_key: &str,
+        models: &[ModelOption],
         menu_h: f32,
         cx: &Context<Self>,
     ) -> Option<(gpui::Stateful<gpui::Div>, f32)> {
@@ -661,7 +686,6 @@ impl BenCodeApp {
         }
         let colors = &cx.theme().colors;
         let inspected_harness = catalog::harness_of(inspected_key);
-        let inspected_owned = inspected_key.to_string();
         let header = div()
             .flex_none()
             .h(px(HEADER_HEIGHT))
@@ -698,125 +722,125 @@ impl BenCodeApp {
                     .child("Done"),
             );
         let rows = settings.iter().enumerate().map(|(setting_ix, setting)| {
-            if let Some(index) = effort::index(setting, values) {
-                return self
-                    .effort_control_for(Some(inspected_key), setting, index, cx)
-                    .into_any_element();
-            }
-            match setting.kind {
-                SettingKind::Toggle => {
-                    let on = setting.value(values) == "true";
-                    let next = if on { "false" } else { "true" };
-                    let setting_id = setting.id.clone();
-                    let target_model = inspected_owned.clone();
-                    div()
-                        .id(("model-setting-toggle", setting_ix))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(px(SETTING_ROW_HEIGHT))
-                        .px_2()
-                        .rounded(px(8.0))
-                        .cursor_pointer()
-                        .text_size(Text::Md.px())
-                        .text_color(colors.fg)
-                        .ghost_surface(false, colors.fg)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_inspected_model_setting(&target_model, &setting_id, next, cx);
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(setting.menu_label().to_string()),
-                        )
-                        .child(toggle_switch(on, cx))
-                        .into_any_element()
-                }
-                SettingKind::Select => {
-                    let setting_id = setting.id.clone();
-                    let target_model = inspected_owned.clone();
-                    let current = setting.value(values).to_string();
-                    let mut control = SegmentedControl::new(
-                        SharedString::from(format!("model-setting-{inspected_key}-{}", setting.id)),
-                        current,
-                    )
-                    .size(ControlSize::Sm);
-                    for (value, label) in &setting.options {
-                        control = control.segment(value.clone(), label.clone(), None);
-                    }
-                    let control =
-                        control.on_change(cx.listener(move |this, value: &SharedString, _, cx| {
-                            this.set_inspected_model_setting(
-                                &target_model,
-                                &setting_id,
-                                value.as_ref(),
-                                cx,
-                            );
-                        }));
-                    if setting.options.len() > 2 {
-                        div()
-                            .id(("model-setting-select", setting_ix))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .px_2()
-                            .py_1()
-                            .rounded(px(8.0))
-                            .text_size(Text::Md.px())
-                            .text_color(colors.fg)
-                            .child(div().truncate().child(setting.menu_label().to_string()))
-                            .child(div().min_w_0().flex().child(control))
-                            .into_any_element()
-                    } else {
-                        div()
-                            .id(("model-setting-select", setting_ix))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .h(px(34.0))
-                            .px_2()
-                            .rounded(px(8.0))
-                            .text_size(Text::Md.px())
-                            .text_color(colors.fg)
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .child(setting.menu_label().to_string()),
-                            )
-                            .child(div().min_w_0().flex().justify_end().child(control))
-                            .into_any_element()
-                    }
-                }
-            }
+            self.render_setting_row(inspected_key, setting_ix, setting, values, cx)
         });
-        let row_index = self
-            .visible_models(cx)
-            .iter()
-            .position(|m| m.key == inspected_key);
+        let row_index = models.iter().position(|m| m.key == inspected_key);
         let scroll_y = crate::ui::scale::logical(-self.picker_scroll.offset().y);
         let pane_h = settings_pane_height(&settings, values);
         let top = settings_pane_top(row_index, scroll_y, menu_h, pane_h);
         Some((
-            div()
-                .id("composer-model-settings")
-                .w(px(SETTINGS_PANEL_WIDTH))
+            popover_card("composer-model-settings", SETTINGS_PANEL_WIDTH, cx)
                 .flex_none()
                 .flex()
                 .flex_col()
-                .overflow_hidden()
-                .rounded(px(12.0))
-                .child(frost(POPOVER_RADIUS, cx))
-                .border_1()
-                .border_color(colors.border)
-                .shadow_xl()
                 .child(header)
-                .child(div().flex().flex_col().gap(px(4.0)).p_1p5().children(rows)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SETTINGS_GAP))
+                        .p(px(SETTINGS_PADDING))
+                        .children(rows),
+                ),
             top,
         ))
+    }
+
+    /// Single inline control row inside the settings card (effort slider,
+    /// toggle switch, or segmented select).
+    fn render_setting_row(
+        &self,
+        inspected_key: &str,
+        setting_ix: usize,
+        setting: &ModelSetting,
+        values: Option<&Map<String, Value>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if let Some(index) = effort::index(setting, values) {
+            return self
+                .effort_control_for(Some(inspected_key), setting, index, cx)
+                .into_any_element();
+        }
+        let colors = &cx.theme().colors;
+        let setting_id = setting.id.clone();
+        let target_model = inspected_key.to_string();
+        match setting.kind {
+            SettingKind::Toggle => {
+                let on = setting.value(values) == "true";
+                let next = if on { "false" } else { "true" };
+                div()
+                    .id(("model-setting-toggle", setting_ix))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(SETTING_ROW_HEIGHT))
+                    .px_2()
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .text_size(Text::Md.px())
+                    .text_color(colors.fg)
+                    .ghost_surface(false, colors.fg)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_inspected_model_setting(&target_model, &setting_id, next, cx);
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(setting.menu_label().to_string()),
+                    )
+                    .child(toggle_switch(on, cx))
+                    .into_any_element()
+            }
+            SettingKind::Select => {
+                let current = setting.value(values).to_string();
+                let mut control = SegmentedControl::new(
+                    SharedString::from(format!("model-setting-{inspected_key}-{}", setting.id)),
+                    current,
+                )
+                .size(ControlSize::Sm);
+                for (value, label) in &setting.options {
+                    control = control.segment(value.clone(), label.clone(), None);
+                }
+                let control =
+                    control.on_change(cx.listener(move |this, value: &SharedString, _, cx| {
+                        this.set_inspected_model_setting(
+                            &target_model,
+                            &setting_id,
+                            value.as_ref(),
+                            cx,
+                        );
+                    }));
+                let row = div()
+                    .id(("model-setting-select", setting_ix))
+                    .flex()
+                    .px_2()
+                    .rounded(px(8.0))
+                    .text_size(Text::Md.px())
+                    .text_color(colors.fg);
+                if setting.options.len() > 2 {
+                    row.flex_col()
+                        .gap(px(SETTINGS_GAP))
+                        .py_1()
+                        .child(div().truncate().child(setting.menu_label().to_string()))
+                        .child(div().min_w_0().flex().child(control))
+                } else {
+                    row.items_center()
+                        .justify_between()
+                        .gap_2()
+                        .h(px(SELECT_ROW_HEIGHT))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .whitespace_nowrap()
+                                .child(setting.menu_label().to_string()),
+                        )
+                        .child(div().min_w_0().flex().justify_end().child(control))
+                }
+                .into_any_element()
+            }
+        }
     }
 
     /// MonoCode `ModelPicker` with `hideSettings`: the trigger opens the
@@ -935,27 +959,23 @@ impl BenCodeApp {
 
     /// Standalone model picker frame (for anchors that do not include settings).
     fn model_flyout(&self, current_key: &str, cx: &Context<Self>) -> gpui::Stateful<gpui::Div> {
-        let colors = &cx.theme().colors;
-        div()
-            .id("model-flyout")
-            .w(px(MODEL_MENU_WIDTH))
+        let models = self.visible_models(cx);
+        popover_card("model-flyout", MODEL_MENU_WIDTH, cx)
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .rounded(px(12.0))
-            .child(frost(POPOVER_RADIUS, cx))
-            .border_1()
-            .border_color(colors.border)
-            .shadow_xl()
-            .child(self.model_picker_body(current_key, cx))
+            .child(self.model_picker_body(current_key, &models, cx))
     }
 
     /// Provider rail, auto-focused search bar, and scrollable models with stars.
-    fn model_picker_body(&self, current_key: &str, cx: &Context<Self>) -> gpui::Div {
+    fn model_picker_body(
+        &self,
+        current_key: &str,
+        models: &[ModelOption],
+        cx: &Context<Self>,
+    ) -> gpui::Div {
         let colors = &cx.theme().colors;
         let tab = self.composer_menus.model_tab;
         let query = self.model_query(cx);
-        let models = self.visible_models(cx);
         let active = if self.model_picker_index < models.len() {
             self.model_picker_index
         } else {
@@ -1025,8 +1045,8 @@ impl BenCodeApp {
             .flex()
             .flex_col()
             .items_center()
-            .gap_1()
-            .p(px(6.0))
+            .gap(px(RAIL_GAP))
+            .p(px(RAIL_PADDING))
             .border_r_1()
             .border_color(colors.border)
             .child(favorites_tab)
@@ -1217,7 +1237,7 @@ impl BenCodeApp {
             .min_h_0()
             .track_scroll(&self.picker_scroll)
             .overflow_y_scroll()
-            .p_1()
+            .p(px(LIST_PADDING))
             .children(rows)
             .children(still_loading)
             .children(empty);
@@ -1306,19 +1326,12 @@ impl BenCodeApp {
                         )
                     })
             });
-        div()
-            .id("composer-recent-models")
+        popover_card("composer-recent-models", RECENT_MENU_WIDTH, cx)
             .track_focus(&self.composer_menus.focus)
             .absolute()
             .bottom(px(32.0))
             .left_0()
-            .w(px(RECENT_MENU_WIDTH))
             .p_1()
-            .rounded(px(12.0))
-            .child(frost(POPOVER_RADIUS, cx))
-            .border_1()
-            .border_color(colors.border)
-            .shadow_xl()
             .children(rows)
     }
 }
