@@ -246,12 +246,21 @@ pub fn read_file(path: &str, max: u64) -> Result<FileWire> {
 }
 
 /// Through a temporary file beside it, so a reader never sees half a file;
-/// an existing file keeps its permissions.
+/// an existing file keeps its permissions. Saving through a symlink writes
+/// its target and keeps the link.
 pub fn write_file(path: &str, bytes: &[u8], create_new: bool) -> Result<()> {
-    let path = PathBuf::from(absolute(path)?);
-    let existing = std::fs::symlink_metadata(&path).ok();
+    let mut path = PathBuf::from(absolute(path)?);
+    let mut existing = std::fs::symlink_metadata(&path).ok();
     if create_new && existing.is_some() {
         bail!("{} already exists", path.display());
+    }
+    if existing
+        .as_ref()
+        .is_some_and(|meta| meta.file_type().is_symlink())
+        && let Ok(target) = std::fs::canonicalize(&path)
+    {
+        existing = std::fs::metadata(&target).ok();
+        path = target;
     }
     let name = path.file_name().context("no file name")?.to_string_lossy();
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -271,8 +280,22 @@ pub fn write_file(path: &str, bytes: &[u8], create_new: bool) -> Result<()> {
         if create_new {
             // `hard_link` fails atomically with `AlreadyExists` if another caller
             // raced us (including a dangling symlink), unlike `rename`.
-            std::fs::hard_link(&tmp, &path)?;
-            let _ = std::fs::remove_file(&tmp);
+            match std::fs::hard_link(&tmp, &path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                // exFAT, FAT and some SMB/FUSE mounts have no hard links.
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    let _ = std::fs::remove_file(&tmp);
+                    create_exclusive(&path, bytes)?;
+                }
+                Err(err) => return Err(err.into()),
+            }
         } else {
             std::fs::rename(&tmp, &path)?;
         }
@@ -282,6 +305,21 @@ pub fn write_file(path: &str, bytes: &[u8], create_new: bool) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     result.with_context(|| format!("cannot write {}", path.display()))
+}
+
+/// Writes a new file in place; `create_new` still refuses an existing path
+/// or a dangling symlink atomically. A failed write leaves nothing behind.
+fn create_exclusive(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    if written.is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+    }
+    written
 }
 
 pub fn create_dir(path: &str) -> Result<()> {
@@ -319,7 +357,10 @@ pub fn copy(from: &str, to: &str) -> Result<()> {
     if to.starts_with(&from) {
         bail!("cannot copy a folder into itself");
     }
-    if let (Ok(canon_from), Some(to_parent)) = (std::fs::canonicalize(&from), to.parent())
+    // Only a real folder recurses; `copy_tree` copies a symlink as a link.
+    let from_is_dir = std::fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_dir());
+    if from_is_dir
+        && let (Ok(canon_from), Some(to_parent)) = (std::fs::canonicalize(&from), to.parent())
         && let Ok(canon_parent) = std::fs::canonicalize(to_parent)
         && canon_parent.starts_with(&canon_from)
     {
@@ -511,5 +552,62 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_symlink_keeps_the_link_and_target_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("script.sh");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join("link.sh");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_file(&link.to_string_lossy(), b"new", false).unwrap();
+
+        let link_meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(link_meta.file_type().is_symlink());
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exclusive_create_fallback_refuses_existing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("fresh.txt");
+        create_exclusive(&fresh, b"hi").unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"hi");
+        assert!(create_exclusive(&fresh, b"again").is_err());
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"hi");
+
+        let dangling = dir.path().join("dangling");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &dangling).unwrap();
+        assert!(create_exclusive(&dangling, b"nope").is_err());
+        assert!(!dir.path().join("missing").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copying_a_folder_symlink_into_its_target_copies_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&folder, &alias).unwrap();
+        let copied = folder.join("alias-copy");
+
+        copy(&alias.to_string_lossy(), &copied.to_string_lossy()).unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&copied)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_link(&copied).unwrap(), folder);
     }
 }
