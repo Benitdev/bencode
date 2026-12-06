@@ -16,7 +16,7 @@ use bencode_ui::buttons::{ButtonVariant, IconButton};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
-    Anchor, Animation, AnimationExt as _, AnyElement, Context, Focusable, FontWeight,
+    Anchor, Animation, AnimationExt as _, AnyElement, Context, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, anchored, deferred, div, ease_out_quint, point, prelude::*,
 };
@@ -125,15 +125,63 @@ fn list_child_index(entry_ix: usize, has_home: bool) -> usize {
     }
 }
 
+fn unread_badge(count: usize, accent: Hsla) -> impl IntoElement {
+    div()
+        .flex_none()
+        .h(px(18.0))
+        .min_w(px(18.0))
+        .px(px(5.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(accent.opacity(0.18))
+        .text_size(Text::Xs.px())
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(accent)
+        .child(count.to_string())
+}
+
 impl BenCodeApp {
     pub(crate) fn bot_chat_picker_open(&self) -> bool {
         self.bot_covers() && self.bots.item_chats.picker.open
     }
 
+    fn bot_chat_picker_searchable(&self, bot_id: &str) -> bool {
+        self.bot_item_chats(bot_id).len() >= CHAT_SEARCH_THRESHOLD
+    }
+
+    /// Active item-chat session id when viewing a non-home chat of `bot`.
+    fn selected_bot_item_session<'a>(&'a self, bot: &Bot) -> Option<&'a str> {
+        self.bot_view_session()
+            .filter(|id| Some(*id) != bot.session_id.as_deref())
+    }
+
+    /// Unread reply count across all chats of `bot` other than the active one,
+    /// without allocating entry rows on every titlebar frame.
+    fn bot_other_unread_chats(&self, bot: &Bot) -> usize {
+        let selected_item = self.selected_bot_item_session(bot);
+        let home_unread = if selected_item.is_some() {
+            bot.session_id
+                .as_deref()
+                .and_then(|id| self.bots.unread.get(id))
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let item_unread: usize = self
+            .bot_item_chats(&bot.id)
+            .iter()
+            .filter(|chat| selected_item != Some(chat.id.as_str()))
+            .filter_map(|chat| self.bots.unread.get(&chat.id))
+            .copied()
+            .sum();
+        home_unread + item_unread
+    }
+
     fn bot_chat_entries(&self, bot: &Bot, query: &str) -> Vec<BotChatEntry> {
-        let selected_session = self
-            .bot_view_session()
-            .filter(|id| Some(*id) != bot.session_id.as_deref());
+        let selected_session = self.selected_bot_item_session(bot);
         let home_unread = bot
             .session_id
             .as_deref()
@@ -146,7 +194,10 @@ impl BenCodeApp {
             unread: home_unread,
             selected: selected_session.is_none(),
         }];
+        let mut saw_selected = selected_session.is_none();
         for chat in self.bot_item_chats(&bot.id) {
+            let selected = selected_session == Some(chat.id.as_str());
+            saw_selected |= selected;
             let title = chat.title.trim();
             let title = if title.is_empty() {
                 chat.link.identifier()
@@ -162,8 +213,33 @@ impl BenCodeApp {
                 },
                 title,
                 unread: self.bots.unread.get(&chat.id).copied().unwrap_or(0),
-                selected: selected_session == Some(chat.id.as_str()),
+                selected,
             });
+        }
+        // Include a freshly opened item chat even before `load_bot_item_chats` finishes.
+        if !saw_selected && let (Some(id), Some(link)) = (selected_session, self.visible_bot_item())
+        {
+            let title = self
+                .sessions
+                .iter()
+                .find(|s| s.id == id)
+                .map(|s| s.title.trim())
+                .filter(|t| !t.is_empty())
+                .map_or_else(|| link.identifier(), str::to_string);
+            entries.insert(
+                1,
+                BotChatEntry {
+                    kind: BotChatEntryKind::Item {
+                        session_id: id.to_string(),
+                        icon: work_item_icon(link),
+                        meta: work_item_meta(link),
+                        url: link.url.clone(),
+                    },
+                    title,
+                    unread: self.bots.unread.get(id).copied().unwrap_or(0),
+                    selected: true,
+                },
+            );
         }
         entries
             .into_iter()
@@ -175,7 +251,7 @@ impl BenCodeApp {
         let Some(bot) = self.bot_in_view() else {
             return String::new();
         };
-        if self.bot_item_chats(&bot.id).len() < CHAT_SEARCH_THRESHOLD {
+        if !self.bot_chat_picker_searchable(&bot.id) {
             return String::new();
         }
         self.bots
@@ -197,7 +273,7 @@ impl BenCodeApp {
         let Some(bot) = self.bot_in_view() else {
             return;
         };
-        let searchable = self.bot_item_chats(&bot.id).len() >= CHAT_SEARCH_THRESHOLD;
+        let searchable = self.bot_chat_picker_searchable(&bot.id);
         let search = self.bots.item_chats.picker.search_input.clone();
         search.update(cx, |input, cx| input.set_text("", cx));
         self.bots.item_chats.picker.open = true;
@@ -237,7 +313,10 @@ impl BenCodeApp {
     fn pick_bot_chat_entry(&mut self, bot_id: &str, entry: &BotChatEntry, cx: &mut Context<Self>) {
         self.bots.item_chats.close_picker();
         match &entry.kind {
-            BotChatEntryKind::Home => self.open_bot(bot_id, cx),
+            BotChatEntryKind::Home => {
+                self.open_bot(bot_id, cx);
+                self.refocus_prompt(cx);
+            }
             BotChatEntryKind::Item { session_id, .. } => self.open_bot_item_chat(session_id, cx),
         }
     }
@@ -252,7 +331,7 @@ impl BenCodeApp {
         };
         let query = self.bot_chat_picker_query(cx);
         let entries = self.bot_chat_entries(&bot, &query);
-        let searchable = self.bot_item_chats(&bot.id).len() >= CHAT_SEARCH_THRESHOLD;
+        let searchable = self.bot_chat_picker_searchable(&bot.id);
         match key {
             "down" | "up" => {
                 let delta = if key == "down" { 1 } else { -1 };
@@ -428,7 +507,8 @@ impl BenCodeApp {
             })
             .child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .text_size(Text::Base.px())
                     .text_color(if state.status == BotStatus::NeedsYou {
                         colors.accent
@@ -452,13 +532,7 @@ impl BenCodeApp {
         let accent = colors.accent;
         let state = &self.bots.item_chats;
         let open = state.picker.open;
-
-        let all_entries = self.bot_chat_entries(bot, "");
-        let other_unread: usize = all_entries
-            .iter()
-            .filter(|entry| !entry.selected)
-            .map(|entry| entry.unread)
-            .sum();
+        let other_unread = self.bot_other_unread_chats(bot);
 
         let (trigger_icon, trigger_label, trigger_tip) = if state.opening {
             (
@@ -517,7 +591,7 @@ impl BenCodeApp {
                 .h(px(24.0))
                 .px_2()
                 .min_w_0()
-                .max_w(px(BREADCRUMB_MAX_WIDTH))
+                .max_w_full()
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .ghost_surface_ink(open, fg)
@@ -570,6 +644,7 @@ impl BenCodeApp {
                     claim_press(div())
                         .relative()
                         .min_w_0()
+                        .max_w(px(BREADCRUMB_MAX_WIDTH))
                         .child(trigger)
                         .when(open, |el| el.child(self.render_bot_chat_popover(bot, cx))),
                 )
@@ -585,38 +660,148 @@ impl BenCodeApp {
         )
     }
 
-    fn render_bot_chat_popover(&self, bot: &Bot, cx: &Context<Self>) -> AnyElement {
+    fn render_bot_chat_row(
+        &self,
+        bot_id: &str,
+        ix: usize,
+        entry: &BotChatEntry,
+        active: Option<usize>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let accent = colors.accent;
+        let highlighted = active == Some(ix);
+        let picked = entry.clone();
+        let pick_bot = bot_id.to_string();
+        let row_group = SharedString::from(format!("bot-chat-row-{ix}"));
+        let (icon, item_meta) = match &entry.kind {
+            BotChatEntryKind::Home => (IconName::MessageSquare, None),
+            BotChatEntryKind::Item {
+                icon, meta, url, ..
+            } => (*icon, Some((meta.clone(), url.clone()))),
+        };
+        let is_item = item_meta.is_some();
+        let icon_color = if entry.selected {
+            fg
+        } else {
+            fg.ink(Ink::Secondary)
+        };
+        let title_weight = if entry.selected {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        };
+
+        div()
+            .id(row_group.clone())
+            .group(row_group.clone())
+            .flex()
+            .w_full()
+            .map(|el| {
+                if is_item {
+                    el.items_start()
+                } else {
+                    el.items_center()
+                }
+            })
+            .gap_2()
+            .px_2()
+            .py(px(6.0))
+            .rounded(px(7.0))
+            .cursor_pointer()
+            .ghost_surface(highlighted, fg)
+            .when(active.is_some(), |el| {
+                el.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered && this.bots.item_chats.picker.active.take().is_some() {
+                        this.redraw_regions(&[Region::Titlebar], cx);
+                    }
+                }))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick_bot_chat_entry(&pick_bot, &picked, cx);
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .when(is_item, |el| el.mt(px(2.0)))
+                    .child(Icon::new(icon).size(IconSize::Sm).color(icon_color)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(Text::Base.px())
+                            .font_weight(title_weight)
+                            .text_color(fg)
+                            .child(entry.title.clone()),
+                    )
+                    .children(item_meta.as_ref().map(|(meta, _)| {
+                        div()
+                            .truncate()
+                            .text_size(Text::Xs.px())
+                            .text_color(fg.ink(Ink::Muted))
+                            .child(meta.clone())
+                    })),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(entry.unread > 0, |el| {
+                        el.child(unread_badge(entry.unread, accent))
+                    })
+                    .children(item_meta.map(|(meta, open_url)| {
+                        let link_tip = format!("Open {meta} in browser");
+                        div()
+                            .id(SharedString::from(format!("bot-chat-open-{ix}")))
+                            .size(px(20.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .invisible()
+                            .group_hover(row_group.clone(), |s| s.visible())
+                            .hover(move |s| s.bg(fg.fill(Fill::Strong)))
+                            .tooltip(Tooltip::text(link_tip))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                crate::browser::open_web_url(&open_url, cx);
+                            })
+                            .child(
+                                Icon::new(IconName::ExternalLink)
+                                    .size(IconSize::Xs)
+                                    .color(fg.ink(Ink::Secondary)),
+                            )
+                    }))
+                    .when(entry.selected, |el| {
+                        el.child(Icon::new(IconName::Check).size(IconSize::Sm).color(fg))
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_bot_chat_popover(&self, bot: &Bot, cx: &Context<Self>) -> AnyElement {
+        let fg = cx.theme().colors.fg;
         let picker = &self.bots.item_chats.picker;
-        let searchable = self.bot_item_chats(&bot.id).len() >= CHAT_SEARCH_THRESHOLD;
+        let searchable = self.bot_chat_picker_searchable(&bot.id);
         let query = self.bot_chat_picker_query(cx);
         let entries = self.bot_chat_entries(bot, &query);
         let active = picker.active;
-        let bot_id = bot.id.clone();
 
         let has_home = entries
             .first()
             .is_some_and(|entry| matches!(entry.kind, BotChatEntryKind::Home));
         let item_count = entries.len().saturating_sub(usize::from(has_home));
-
-        let unread_badge = |count: usize| {
-            div()
-                .flex_none()
-                .h(px(18.0))
-                .min_w(px(18.0))
-                .px(px(5.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(accent.opacity(0.18))
-                .text_size(Text::Xs.px())
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(accent)
-                .child(count.to_string())
-        };
 
         let mut rows: Vec<AnyElement> = Vec::with_capacity(entries.len() + 2);
         for (ix, entry) in entries.iter().enumerate() {
@@ -646,167 +831,7 @@ impl BenCodeApp {
                         .into_any_element(),
                 );
             }
-
-            let highlighted = active == Some(ix);
-            let picked = entry.clone();
-            let pick_bot = bot_id.clone();
-            let row_group = SharedString::from(format!("bot-chat-row-{ix}"));
-
-            let row = match &entry.kind {
-                BotChatEntryKind::Home => div()
-                    .id(row_group.clone())
-                    .flex()
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py(px(6.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .ghost_surface(highlighted, fg)
-                    .when(active.is_some(), |el| {
-                        el.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                            if *hovered && this.bots.item_chats.picker.active.take().is_some() {
-                                this.redraw_regions(&[Region::Titlebar], cx);
-                            }
-                        }))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.pick_bot_chat_entry(&pick_bot, &picked, cx);
-                    }))
-                    .child(Icon::new(IconName::MessageSquare).size(IconSize::Sm).color(
-                        if entry.selected {
-                            fg
-                        } else {
-                            fg.ink(Ink::Secondary)
-                        },
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(Text::Base.px())
-                            .font_weight(if entry.selected {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(fg)
-                            .child(entry.title.clone()),
-                    )
-                    .when(entry.unread > 0, |el| el.child(unread_badge(entry.unread)))
-                    .when(entry.selected, |el| {
-                        el.child(Icon::new(IconName::Check).size(IconSize::Sm).color(fg))
-                    })
-                    .into_any_element(),
-                BotChatEntryKind::Item {
-                    icon, meta, url, ..
-                } => {
-                    let open_url = url.clone();
-                    let link_tip = format!("Open {meta} in browser");
-                    div()
-                        .id(row_group.clone())
-                        .group(row_group.clone())
-                        .flex()
-                        .w_full()
-                        .items_start()
-                        .gap_2()
-                        .px_2()
-                        .py(px(6.0))
-                        .rounded(px(7.0))
-                        .cursor_pointer()
-                        .ghost_surface(highlighted, fg)
-                        .when(active.is_some(), |el| {
-                            el.on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                                if *hovered && this.bots.item_chats.picker.active.take().is_some() {
-                                    this.redraw_regions(&[Region::Titlebar], cx);
-                                }
-                            }))
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick_bot_chat_entry(&pick_bot, &picked, cx);
-                        }))
-                        .child(
-                            div().flex_none().mt(px(2.0)).child(
-                                Icon::new(*icon)
-                                    .size(IconSize::Sm)
-                                    .color(if entry.selected {
-                                        fg
-                                    } else {
-                                        fg.ink(Ink::Secondary)
-                                    }),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(Text::Base.px())
-                                        .font_weight(if entry.selected {
-                                            FontWeight::MEDIUM
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(fg)
-                                        .child(entry.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(Text::Xs.px())
-                                        .text_color(fg.ink(Ink::Muted))
-                                        .child(meta.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .when(entry.unread > 0, |el| el.child(unread_badge(entry.unread)))
-                                .child(
-                                    div()
-                                        .id(SharedString::from(format!("bot-chat-open-{ix}")))
-                                        .size(px(20.0))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(4.0))
-                                        .invisible()
-                                        .group_hover(row_group.clone(), |s| s.visible())
-                                        .hover(move |s| s.bg(fg.fill(Fill::Strong)))
-                                        .tooltip(Tooltip::text(link_tip))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            crate::browser::open_web_url(&open_url, cx);
-                                        })
-                                        .child(
-                                            Icon::new(IconName::ExternalLink)
-                                                .size(IconSize::Xs)
-                                                .color(fg.ink(Ink::Secondary)),
-                                        ),
-                                )
-                                .when(entry.selected, |el| {
-                                    el.child(
-                                        Icon::new(IconName::Check).size(IconSize::Sm).color(fg),
-                                    )
-                                }),
-                        )
-                        .into_any_element()
-                }
-            };
-            rows.push(row);
+            rows.push(self.render_bot_chat_row(&bot.id, ix, entry, active, cx));
         }
 
         let search_row = searchable.then(|| {
@@ -859,7 +884,7 @@ impl BenCodeApp {
         let panel = popover_surface(
             div()
                 .id("bot-chat-picker-popover")
-                .when(!searchable, |el| el.track_focus(&self.composer_menus.focus))
+                .track_focus(&self.composer_menus.focus)
                 .w(px(CHAT_PICKER_WIDTH))
                 .flex()
                 .flex_col()
@@ -1005,7 +1030,7 @@ mod tests {
             selected: false,
         };
         assert!(entry_matches(&entry, ""));
-        assert!(entry_matches(&entry, "916 eslint").eq(&false));
+        assert!(!entry_matches(&entry, "916 eslint"));
         assert!(entry_matches(&entry, "916 rules"));
         assert!(entry_matches(&entry, "doclasse audit"));
     }
