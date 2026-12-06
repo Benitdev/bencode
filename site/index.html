@@ -291,10 +291,142 @@
       .js .rise { opacity: 0; translate: 0 18px; transition: opacity .8s cubic-bezier(.2, .7, .2, 1), translate .8s cubic-bezier(.2, .7, .2, 1); transition-delay: calc(var(--d, 0) * 70ms); }
       .js .rise.in { opacity: 1; translate: none; }
     }
+
+    /* ───────── Effects ───────── */
+    @property --a { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+
+    /* Scroll progress and film grain */
+    .progress { position: fixed; z-index: 60; inset: 0 0 auto; height: 2px; transform-origin: 0 50%; transform: scaleX(0); background: linear-gradient(90deg, var(--accent), var(--accent-2), #ffd9a8); box-shadow: 0 0 12px var(--accent); pointer-events: none; }
+    .grain {
+      position: fixed; z-index: 55; inset: -50%; pointer-events: none; opacity: .045;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+    }
+
+    /* Hero: aurora, pointer spotlight on the grid */
+    .aurora { position: absolute; z-index: -2; inset: -10% 0 auto; height: 900px; overflow: hidden; pointer-events: none; mask-image: linear-gradient(#000 40%, transparent); -webkit-mask-image: linear-gradient(#000 40%, transparent); }
+    .aurora i { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .32; mix-blend-mode: screen; }
+    .aurora i:nth-child(1) { width: 560px; height: 420px; left: 12%; top: 4%; background: #ff5a1f; opacity: .24; }
+    .aurora i:nth-child(2) { width: 520px; height: 460px; right: 8%; top: 0; background: #5b6cff; opacity: .14; }
+    .aurora i:nth-child(3) { width: 480px; height: 360px; left: 38%; top: 22%; background: #ffb054; opacity: .2; }
+    .spot-grid {
+      position: absolute; z-index: -1; inset: 0; pointer-events: none; opacity: 0; transition: opacity .4s;
+      background-image: linear-gradient(rgba(255, 140, 80, .5) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 140, 80, .5) 1px, transparent 1px);
+      background-size: 64px 64px; background-position: center top;
+      mask-image: radial-gradient(240px circle at var(--x, 50%) var(--y, 30%), #000, transparent 70%);
+      -webkit-mask-image: radial-gradient(240px circle at var(--x, 50%) var(--y, 30%), #000, transparent 70%);
+    }
+    .hero:hover .spot-grid { opacity: .55; }
+
+    /* Words that blur in */
+    .w { display: inline-block; white-space: pre; }
+    .hero h1 .w { background: inherit; -webkit-background-clip: text; background-clip: text; color: transparent; padding-bottom: .06em; }
+
+    /* Pill shimmer, button shine */
+    .pill { position: relative; overflow: hidden; }
+    .pill::after { content: ""; position: absolute; inset: 0; translate: -120% 0; background: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .14) 50%, transparent 70%); pointer-events: none; }
+    .btn-primary { position: relative; overflow: hidden; isolation: isolate; }
+    .btn-primary::after { content: ""; position: absolute; z-index: -1; inset: 0; translate: -130% 0; background: linear-gradient(100deg, transparent 25%, rgba(255, 170, 110, .55) 50%, transparent 75%); transition: translate .7s cubic-bezier(.2, .7, .2, 1); }
+    .btn-primary:hover::after { translate: 130% 0; }
+
+    /* The window: perspective, a light running round its edge */
+    .stage { perspective: 1800px; }
+    .window { transform-origin: 50% 0; transform: rotateX(var(--tilt, 0deg)) scale(var(--sc, 1)); will-change: transform; }
+    .window::before {
+      content: ""; position: absolute; z-index: 3; inset: 0; border-radius: inherit; padding: 1.5px; pointer-events: none;
+      background: conic-gradient(from var(--a), transparent 0 62%, rgba(255, 106, 43, .9) 74%, #fff1e0 80%, rgba(106, 92, 255, .8) 88%, transparent 96%);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+      mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    }
+
+    /* Marquee of agents */
+    .marquee { margin-top: 22px; overflow: hidden; mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); -webkit-mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent); }
+    .marquee .agents { flex-wrap: nowrap; width: max-content; margin: 0; gap: 0; justify-content: flex-start; }
+    .marquee .agents li { padding: 6px 28px; }
+    .marquee:hover .agents { animation-play-state: paused; }
+
+    /* Cards: tilt and an edge that catches the light */
+    .bento { perspective: 1400px; }
+    .card { transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: box-shadow .25s, transform .5s cubic-bezier(.2, .7, .2, 1), opacity .8s cubic-bezier(.2, .7, .2, 1), translate .8s cubic-bezier(.2, .7, .2, 1); transform-style: preserve-3d; }
+    .card.tilting { transition: box-shadow .25s, transform .08s linear, opacity .8s, translate .8s; }
+    .card::after {
+      content: ""; position: absolute; z-index: 3; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; opacity: 0; transition: opacity .3s;
+      background: radial-gradient(260px circle at var(--mx, 50%) var(--my, 0%), rgba(255, 150, 90, .85), transparent 60%);
+      -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+      mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    }
+    .card:hover::after { opacity: 1; }
+    .card:hover { box-shadow: inset 0 0 0 1px var(--line-2), 0 30px 80px -30px rgba(255, 106, 43, .25); }
+
+    /* Also grid: a glow that follows the pointer across all cells */
+    .also { position: relative; }
+    .also::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .3s; background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 140, 80, .08), transparent 70%); }
+    .also:hover::after { opacity: 1; }
+    .also h3 svg { transition: transform .4s cubic-bezier(.3, 1.6, .5, 1); }
+    .also div:hover h3 svg { transform: scale(1.25) rotate(-8deg); }
+
+    /* Stats */
+    .stat b { background: linear-gradient(180deg, #fff, rgba(255, 255, 255, .55)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .stat b small { -webkit-text-fill-color: var(--muted); }
+
+    /* Keys: pressed */
+    .key kbd { transition: translate .12s, box-shadow .12s, border-color .12s, color .12s, background .12s; }
+    .key.hit { color: var(--text); box-shadow: inset 0 0 0 1px rgba(255, 106, 43, .5), 0 0 40px -12px rgba(255, 106, 43, .6); }
+    .key.hit kbd { translate: 0 2px; border-bottom-width: 1px; color: #fff; border-color: rgba(255, 106, 43, .7); background: linear-gradient(180deg, #3a1d10, #24130b); box-shadow: 0 0 16px -2px rgba(255, 106, 43, .7); }
+    .keys-hint { margin-top: 18px; text-align: center; font-size: 13px; color: var(--faint); }
+
+    /* Install: a line that draws itself through the steps */
+    .steps { position: relative; }
+    .steps::before { content: ""; position: absolute; left: 41px; right: 41px; top: 41px; height: 1px; transform-origin: 0 50%; background: linear-gradient(90deg, var(--accent), var(--accent-2), transparent); opacity: .5; }
+    .steps li { position: relative; }
+    @media (max-width: 900px) { .steps::before { display: none; } }
+
+    /* Closing: particles, a floating icon with rings */
+    #embers { position: absolute; z-index: -1; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+    .orb { position: relative; width: 84px; height: 84px; margin: 0 auto; }
+    .orb::before, .orb::after { content: ""; position: absolute; inset: -14px; border-radius: 30px; border: 1px solid rgba(255, 106, 43, .35); opacity: 0; }
+    .orb img { position: relative; }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .js .w { opacity: 0; filter: blur(10px); translate: 0 .35em; transition: opacity .9s, filter .9s, translate .9s cubic-bezier(.2, .7, .2, 1); transition-delay: calc(var(--wi) * 60ms + var(--d, 0) * 70ms); }
+      .js .in .w, .js .in.w { opacity: 1; filter: none; translate: none; }
+      .js .rise:has(> .w) { opacity: 1; translate: none; }
+      .js .card.rise { transition: box-shadow .25s, transform .5s cubic-bezier(.2, .7, .2, 1), opacity .8s cubic-bezier(.2, .7, .2, 1) calc(var(--d, 0) * 70ms), translate .8s cubic-bezier(.2, .7, .2, 1) calc(var(--d, 0) * 70ms); }
+      .js .card.rise.tilting { transition: box-shadow .25s, transform .08s linear, opacity .8s, translate .8s; }
+      .aurora i:nth-child(1) { animation: drift1 18s ease-in-out infinite alternate; }
+      .aurora i:nth-child(2) { animation: drift2 22s ease-in-out infinite alternate; }
+      .aurora i:nth-child(3) { animation: drift3 16s ease-in-out infinite alternate; }
+      @keyframes drift1 { to { transform: translate(180px, 90px) scale(1.2); } }
+      @keyframes drift2 { to { transform: translate(-220px, 120px) scale(.85); } }
+      @keyframes drift3 { to { transform: translate(-120px, -60px) scale(1.3); } }
+      .pill::after { animation: shimmer 4.5s ease-in-out 1.2s infinite; }
+      @keyframes shimmer { 0%, 60% { translate: -120% 0; } 100% { translate: 120% 0; } }
+      .window::before { animation: spin 7s linear infinite; }
+      @keyframes spin { to { --a: 360deg; } }
+      .marquee .agents { animation: marquee 32s linear infinite; }
+      @keyframes marquee { to { transform: translateX(-50%); } }
+      .eyebrow::before { animation: blink 2.4s ease-in-out infinite; }
+      @keyframes blink { 50% { opacity: .35; box-shadow: 0 0 4px var(--accent); } }
+      .js .steps::before { transform: scaleX(0); transition: transform 1.6s cubic-bezier(.6, 0, .2, 1) .3s; }
+      .js .steps.in::before { transform: scaleX(1); }
+      .orb img { animation: float 5s ease-in-out infinite; }
+      @keyframes float { 50% { translate: 0 -10px; } }
+      .orb::before { animation: ring 3.2s cubic-bezier(.2, .6, .3, 1) infinite; }
+      .orb::after { animation: ring 3.2s cubic-bezier(.2, .6, .3, 1) 1.6s infinite; }
+      @keyframes ring { 0% { opacity: .8; scale: .85; } 100% { opacity: 0; scale: 1.7; } }
+      .stage .window { transition: transform .1s linear; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .window { transform: none; }
+      .marquee .agents { flex-wrap: wrap; width: auto; justify-content: center; }
+      .marquee { mask-image: none; -webkit-mask-image: none; }
+      .marquee .agents li[aria-hidden] { display: none; }
+    }
   </style>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
+  <div class="progress" id="progress" aria-hidden="true"></div>
+  <div class="grain" aria-hidden="true"></div>
 
   <header class="nav" id="nav">
     <div class="wrap">
@@ -316,13 +448,15 @@
   </header>
 
   <main id="main">
-    <section class="hero">
+    <section class="hero" id="hero">
+      <div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="spot-grid" aria-hidden="true"></div>
       <div class="wrap">
         <a class="pill rise" href="https://github.com/Benitdev/bencode/releases/latest">
           <span class="tag">New</span><span data-release>Free and open source</span>
           <svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg>
         </a>
-        <h1 class="rise" style="--d:1">Every coding agent, one native window.</h1>
+        <h1 class="rise" data-split style="--d:1">Every coding agent, one native window.</h1>
         <p class="lede rise" style="--d:2">Run <b>Claude Code, Codex, Antigravity, Grok Build and OpenCode</b> side by side, with your files, git, terminal and inbox around them. Written in Rust, drawn by the GPU.</p>
         <div class="cta rise" style="--d:3">
           <a class="btn btn-primary" href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">
@@ -345,13 +479,15 @@
     <section class="works" aria-label="Works with">
       <div class="wrap">
         <p>Drives the agent CLIs you already use</p>
-        <ul class="agents">
-          <li><i class="logo claude"></i>Claude Code</li>
-          <li><i class="logo codex"></i>Codex</li>
-          <li><i class="logo antigravity"></i>Antigravity</li>
-          <li><i class="logo grok"></i>Grok Build</li>
-          <li><i class="logo opencode"></i>OpenCode</li>
-        </ul>
+        <div class="marquee">
+          <ul class="agents" id="agents">
+            <li><i class="logo claude"></i>Claude Code</li>
+            <li><i class="logo codex"></i>Codex</li>
+            <li><i class="logo antigravity"></i>Antigravity</li>
+            <li><i class="logo grok"></i>Grok Build</li>
+            <li><i class="logo opencode"></i>OpenCode</li>
+          </ul>
+        </div>
       </div>
     </section>
 
@@ -442,10 +578,10 @@
         </div>
 
         <div class="stats rise">
-          <div class="stat"><b><span data-size>15</span><small>MB</small></b><span>Download, Apple Silicon</span></div>
-          <div class="stat"><b>&lt;50<small>ms</small></b><span>Launch time target</span></div>
-          <div class="stat"><b>~30<small>MB</small></b><span>Memory target</span></div>
-          <div class="stat"><b>0<small>keys</small></b><span>API keys needed</span></div>
+          <div class="stat"><b><span data-size data-count="15">15</span><small>MB</small></b><span>Download, Apple Silicon</span></div>
+          <div class="stat"><b>&lt;<span data-count="50">50</span><small>ms</small></b><span>Launch time target</span></div>
+          <div class="stat"><b>~<span data-count="30">30</span><small>MB</small></b><span>Memory target</span></div>
+          <div class="stat"><b><span data-count="0" data-from="99">0</span><small>keys</small></b><span>API keys needed</span></div>
         </div>
 
         <div class="native">
@@ -477,16 +613,17 @@
           <h2>Every action is a key.</h2>
           <p>Press <kbd>⇧⌘P</kbd> for every command by name.</p>
         </div>
-        <div class="keys-grid rise">
-          <div class="key">New thread<span><kbd>⌘</kbd><kbd>T</kbd></span></div>
-          <div class="key">Search<span><kbd>⌘</kbd><kbd>K</kbd></span></div>
-          <div class="key">Go to file<span><kbd>⌘</kbd><kbd>P</kbd></span></div>
-          <div class="key">Switch model<span><kbd>⌘</kbd><kbd>.</kbd></span></div>
-          <div class="key">Split the pane<span><kbd>⌘</kbd><kbd>D</kbd></span></div>
-          <div class="key">Terminal<span><kbd>⌘</kbd><kbd>J</kbd></span></div>
-          <div class="key">Your bot<span><kbd>⌘</kbd><kbd>I</kbd></span></div>
-          <div class="key">Next agent<span><kbd>⌥</kbd><kbd>⌘</kbd><kbd>A</kbd></span></div>
+        <div class="keys-grid rise" id="keys-grid">
+          <div class="key" data-k="t">New thread<span><kbd>⌘</kbd><kbd>T</kbd></span></div>
+          <div class="key" data-k="k">Search<span><kbd>⌘</kbd><kbd>K</kbd></span></div>
+          <div class="key" data-k="p">Go to file<span><kbd>⌘</kbd><kbd>P</kbd></span></div>
+          <div class="key" data-k=".">Switch model<span><kbd>⌘</kbd><kbd>.</kbd></span></div>
+          <div class="key" data-k="d">Split the pane<span><kbd>⌘</kbd><kbd>D</kbd></span></div>
+          <div class="key" data-k="j">Terminal<span><kbd>⌘</kbd><kbd>J</kbd></span></div>
+          <div class="key" data-k="i">Your bot<span><kbd>⌘</kbd><kbd>I</kbd></span></div>
+          <div class="key" data-k="a" data-alt>Next agent<span><kbd>⌥</kbd><kbd>⌘</kbd><kbd>A</kbd></span></div>
         </div>
+        <p class="keys-hint rise">Try them: hold <kbd>⌘</kbd> and press a key.</p>
       </div>
     </section>
 
@@ -496,7 +633,7 @@
           <span class="eyebrow">Install</span>
           <h2>Running in a minute.</h2>
         </div>
-        <ol class="steps">
+        <ol class="steps" id="steps">
           <li class="rise"><h3>Download it</h3><p><a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-arm64.dmg">Apple Silicon</a> for M1 and later, or <a href="https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.dmg">Intel</a>. Drag BenCode into Applications. It keeps itself up to date from there.</p></li>
           <!-- While builds are not notarized by Apple (docs/releasing.md), macOS
                asks users to confirm the first launch. Remove this step once
@@ -508,8 +645,9 @@
       </div>
     </section>
 
-    <section class="closing">
-      <img class="rise" src="icon.png" alt="" width="84" height="84" loading="lazy">
+    <section class="closing" id="closing">
+      <canvas id="embers" aria-hidden="true"></canvas>
+      <div class="orb rise"><img src="icon.png" alt="" width="84" height="84" loading="lazy"></div>
       <h2 class="rise" style="--d:1">Give every agent a seat.</h2>
       <p class="rise" style="--d:2">Free and open source. Bring the CLIs you already use.</p>
       <div class="cta rise" style="--d:3">
@@ -541,22 +679,191 @@
       set();
     }
 
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const fine = matchMedia('(hover: hover) and (pointer: fine)').matches;
+    const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+
+    // Headings: split into words that blur in one after another. Text nodes
+    // only, so <b> and the like keep their markup.
+    document.querySelectorAll('[data-split], .head h2, .closing h2').forEach((el) => {
+      let i = 0;
+      const walk = (node) => {
+        for (const child of [...node.childNodes]) {
+          if (child.nodeType === 3) {
+            const frag = document.createDocumentFragment();
+            child.textContent.split(/(\s+)/).forEach((part) => {
+              if (!part) return;
+              if (/^\s+$/.test(part)) { frag.append(' '); return; }
+              const w = document.createElement('span');
+              w.className = 'w'; w.textContent = part; w.style.setProperty('--wi', i++);
+              frag.append(w);
+            });
+            child.replaceWith(frag);
+          } else if (child.nodeType === 1) walk(child);
+        }
+      };
+      el.setAttribute('aria-label', el.textContent.replace(/\s+/g, ' ').trim());
+      walk(el);
+      el.querySelectorAll('.w').forEach((w) => w.setAttribute('aria-hidden', 'true'));
+      if (!el.classList.contains('rise')) el.classList.add('rise');
+    });
+
     // Reveal on scroll, once.
     {
       const io = new IntersectionObserver((seen) => {
         for (const e of seen) if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); }
       }, { rootMargin: '0px 0px -6% 0px' });
-      document.querySelectorAll('.rise, #gone').forEach((el) => io.observe(el));
+      document.querySelectorAll('.rise, #gone, #steps').forEach((el) => io.observe(el));
     }
 
-    // Cards: a soft light follows the pointer.
+    // Run `start` while `el` is on screen and `stop` once it leaves.
+    const whileSeen = (el, start, stop) => new IntersectionObserver(([e]) => (e.isIntersecting ? start() : stop())).observe(el);
+
+    // Scroll progress, and the hero window that lies back and rises flat.
+    {
+      const bar = document.getElementById('progress');
+      const stage = document.querySelector('.stage');
+      const win = stage.querySelector('.window');
+      let queued = false;
+      const update = () => {
+        queued = false;
+        const max = document.documentElement.scrollHeight - innerHeight;
+        bar.style.transform = `scaleX(${max > 0 ? scrollY / max : 0})`;
+        if (calm) return;
+        const r = stage.getBoundingClientRect();
+        const t = clamp(1 - (r.top - innerHeight * .25) / (innerHeight * .6));
+        win.style.setProperty('--tilt', `${(1 - t) * 24}deg`);
+        win.style.setProperty('--sc', (.9 + t * .1).toFixed(4));
+      };
+      addEventListener('scroll', () => { if (!queued) { queued = true; requestAnimationFrame(update); } }, { passive: true });
+      addEventListener('resize', update);
+      update();
+    }
+
+    // Hero: the grid lights up around the pointer.
+    {
+      const hero = document.getElementById('hero');
+      hero.addEventListener('pointermove', (e) => {
+        const r = hero.getBoundingClientRect();
+        hero.style.setProperty('--x', `${e.clientX - r.left}px`);
+        hero.style.setProperty('--y', `${e.clientY - r.top}px`);
+      });
+    }
+
+    // Cards tilt toward the pointer; their edge and a soft light follow it.
     document.querySelectorAll('.card').forEach((card) => {
       card.addEventListener('pointermove', (e) => {
         const r = card.getBoundingClientRect();
-        card.style.setProperty('--mx', `${e.clientX - r.left}px`);
-        card.style.setProperty('--my', `${e.clientY - r.top}px`);
+        const x = e.clientX - r.left, y = e.clientY - r.top;
+        card.style.setProperty('--mx', `${x}px`);
+        card.style.setProperty('--my', `${y}px`);
+        if (calm || !fine) return;
+        card.classList.add('tilting');
+        card.style.setProperty('--rx', `${(.5 - y / r.height) * 7}deg`);
+        card.style.setProperty('--ry', `${(x / r.width - .5) * 7}deg`);
+      });
+      card.addEventListener('pointerleave', () => {
+        card.classList.remove('tilting');
+        card.style.setProperty('--rx', '0deg');
+        card.style.setProperty('--ry', '0deg');
       });
     });
+    {
+      const also = document.querySelector('.also');
+      also.addEventListener('pointermove', (e) => {
+        const r = also.getBoundingClientRect();
+        also.style.setProperty('--mx', `${e.clientX - r.left}px`);
+        also.style.setProperty('--my', `${e.clientY - r.top}px`);
+      });
+    }
+
+    // Primary buttons lean toward the pointer.
+    if (!calm && fine) document.querySelectorAll('.btn-primary:not(.btn-sm)').forEach((btn) => {
+      btn.addEventListener('pointermove', (e) => {
+        const r = btn.getBoundingClientRect();
+        btn.style.translate = `${(e.clientX - r.left - r.width / 2) * .18}px ${(e.clientY - r.top - r.height / 2) * .3}px`;
+      });
+      btn.addEventListener('pointerleave', () => { btn.style.translate = ''; });
+    });
+
+    // The agents marquee: a second, hidden copy makes the loop seamless.
+    {
+      const list = document.getElementById('agents');
+      [...list.children].forEach((li) => { const c = li.cloneNode(true); c.setAttribute('aria-hidden', 'true'); list.append(c); });
+    }
+
+    // Stats count up the first time they are seen.
+    {
+      const nums = document.querySelectorAll('[data-count]');
+      const run = (el) => {
+        const from = Number(el.dataset.from || 0), start = performance.now(), dur = 1400;
+        const step = (now) => {
+          const to = Number(el.dataset.count), t = clamp((now - start) / dur), e = 1 - Math.pow(1 - t, 4);
+          el.textContent = Math.round(from + (to - from) * e);
+          if (t < 1) requestAnimationFrame(step);
+        };
+        el.textContent = from;
+        requestAnimationFrame(step);
+      };
+      if (!calm) {
+        const io = new IntersectionObserver((seen) => {
+          for (const e of seen) if (e.isIntersecting) { run(e.target); io.unobserve(e.target); }
+        }, { threshold: .6 });
+        nums.forEach((el) => io.observe(el));
+      }
+    }
+
+    // Keys: press themselves in turn, and answer the real keyboard.
+    {
+      const grid = document.getElementById('keys-grid');
+      const keys = [...grid.querySelectorAll('.key')];
+      const hit = (key, ms = 520) => { key.classList.add('hit'); setTimeout(() => key.classList.remove('hit'), ms); };
+      let i = 0, timer = 0, idleUntil = 0;
+      const tick = () => { if (performance.now() > idleUntil) hit(keys[i++ % keys.length]); };
+      if (!calm) whileSeen(grid, () => { clearInterval(timer); timer = setInterval(tick, 900); }, () => clearInterval(timer));
+      addEventListener('keydown', (e) => {
+        if (!e.metaKey && !e.ctrlKey) return;
+        const key = keys.find((k) => k.dataset.k === e.key.toLowerCase() && ('alt' in k.dataset) === e.altKey);
+        if (key) { idleUntil = performance.now() + 4000; hit(key, 700); }
+      });
+    }
+
+    // Closing: embers rise toward the icon. Paused off screen.
+    if (!calm) {
+      const section = document.getElementById('closing');
+      const canvas = document.getElementById('embers');
+      const ctx = canvas.getContext('2d');
+      let w = 0, h = 0, dpr = 1, raf = 0, parts = [];
+      const fit = () => {
+        dpr = Math.min(devicePixelRatio || 1, 2);
+        w = section.clientWidth; h = section.clientHeight;
+        canvas.width = w * dpr; canvas.height = h * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        parts = Array.from({ length: Math.round(Math.min(90, w / 14)) }, () => spawn(true));
+      };
+      const spawn = (anywhere) => ({
+        x: Math.random() * w, y: anywhere ? Math.random() * h : h + 10,
+        r: Math.random() * 1.8 + .4, v: Math.random() * .5 + .2, drift: Math.random() * Math.PI * 2,
+        hue: 18 + Math.random() * 22, life: Math.random() * .6 + .4,
+      });
+      const frame = (now) => {
+        ctx.clearRect(0, 0, w, h);
+        ctx.globalCompositeOperation = 'lighter';
+        for (const p of parts) {
+          p.y -= p.v; p.x += Math.sin(now / 1400 + p.drift) * .25 + (w / 2 - p.x) * .0006;
+          if (p.y < -10) Object.assign(p, spawn(false));
+          const a = clamp(p.y / h) * p.life;
+          ctx.fillStyle = `hsla(${p.hue}, 100%, 62%, ${a})`;
+          ctx.shadowColor = `hsla(${p.hue}, 100%, 55%, ${a})`;
+          ctx.shadowBlur = 8;
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+        }
+        raf = requestAnimationFrame(frame);
+      };
+      addEventListener('resize', fit);
+      fit();
+      whileSeen(section, () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); }, () => cancelAnimationFrame(raf));
+    }
 
     // The latest release's version and size, and the star count. Offline or
     // rate-limited, the static words stay.
@@ -566,7 +873,7 @@
       const dmg = (release.assets || []).find((a) => a.name === 'BenCode-arm64.dmg');
       const mb = dmg && Math.round(dmg.size / 1048576);
       document.querySelectorAll('[data-release]').forEach((el) => { el.textContent = `${release.tag_name} is out${mb ? `, ${mb} MB` : ''}`; });
-      if (mb) document.querySelectorAll('[data-size]').forEach((el) => { el.textContent = mb; });
+      if (mb) document.querySelectorAll('[data-size]').forEach((el) => { el.textContent = mb; el.dataset.count = mb; });
     });
     gh('').then((repo) => {
       const el = document.querySelector('[data-stars]');
