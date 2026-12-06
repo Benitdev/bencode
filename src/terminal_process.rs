@@ -82,11 +82,23 @@ fn is_interpreter(name: &str) -> bool {
 }
 
 /// MonoCode `is_shell_name`, plus `login` (the process macOS runs the shell
-/// under) and a login shell's leading `-`.
+/// under), a login shell's leading `-`, and Windows' shells.
 fn is_shell_name(name: &str) -> bool {
     matches!(
         name.trim_start_matches('-'),
-        "zsh" | "bash" | "sh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "zsh5" | "login"
+        "zsh"
+            | "bash"
+            | "sh"
+            | "fish"
+            | "nu"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "zsh5"
+            | "login"
+            | "cmd"
+            | "powershell"
+            | "pwsh"
     )
 }
 
@@ -189,7 +201,7 @@ mod sys {
 
     /// The command line of `pid`, as MonoCode reads it (`ps -o args=`).
     pub fn args(pid: u32) -> Option<String> {
-        let output = std::process::Command::new("ps")
+        let output = bencode_core::platform::command("ps")
             .args(["-p", &pid.to_string(), "-o", "args="])
             .output()
             .inspect_err(|err| log::debug!("ps for terminal job {pid}: {err}"))
@@ -199,8 +211,132 @@ mod sys {
     }
 }
 
+/// Windows has no process groups or foreground job: a tab's job is the
+/// newest program its shell started, named by its executable (the snapshot
+/// holds no command lines). The shell's folder is not read.
+#[cfg(windows)]
+mod sys {
+    use std::mem::{size_of, zeroed};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    /// What the console host runs beside every shell; never a job.
+    const CONSOLE_HOSTS: [&str; 2] = ["conhost", "OpenConsole"];
+
+    struct Process {
+        pid: u32,
+        parent: u32,
+        name: String,
+    }
+
+    fn processes() -> Vec<Process> {
+        // SAFETY: a snapshot of all processes; closed below.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            log::debug!("process snapshot: {}", std::io::Error::last_os_error());
+            return Vec::new();
+        }
+        // SAFETY: plain data; `dwSize` set as the API asks.
+        let mut entry: PROCESSENTRY32W = unsafe { zeroed() };
+        entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut list = Vec::new();
+        // SAFETY: `entry` is a valid, sized PROCESSENTRY32W for each call.
+        let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+        while more {
+            let file = &entry.szExeFile;
+            let len = file.iter().position(|&c| c == 0).unwrap_or(file.len());
+            let name = String::from_utf16_lossy(&file[..len]);
+            let name = match name.rsplit_once('.') {
+                Some((stem, ext)) if ext.eq_ignore_ascii_case("exe") => stem.to_string(),
+                _ => name,
+            };
+            list.push(Process {
+                pid: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                name,
+            });
+            // SAFETY: as above.
+            more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+        }
+        // SAFETY: the snapshot handle opened above.
+        unsafe { CloseHandle(snapshot) };
+        list
+    }
+
+    /// When `pid` started, in 100 ns ticks; `None` once it is gone.
+    fn started(pid: u32) -> Option<u64> {
+        // SAFETY: query-only access; the handle is closed below.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return None;
+        }
+        // SAFETY: plain data the call fills.
+        let mut times: [FILETIME; 4] = unsafe { zeroed() };
+        let [created, exited, kernel, user] = &mut times;
+        // SAFETY: four valid FILETIME out-pointers and a live handle.
+        let ok = unsafe { GetProcessTimes(handle, created, exited, kernel, user) } != 0;
+        // SAFETY: the handle opened above.
+        unsafe { CloseHandle(handle) };
+        ok.then(|| (u64::from(times[0].dwHighDateTime) << 32) | u64::from(times[0].dwLowDateTime))
+    }
+
+    /// `pid`'s children, oldest first. Windows keeps an exited parent's id
+    /// in its children and reuses ids, so a child counts only when it
+    /// started after `pid` did.
+    pub fn children(pid: u32) -> Vec<u32> {
+        let Some(parent_start) = started(pid) else {
+            return Vec::new();
+        };
+        let mut kids: Vec<(u64, u32)> = processes()
+            .into_iter()
+            .filter(|p| p.parent == pid && p.pid != pid)
+            .filter(|p| {
+                !CONSOLE_HOSTS
+                    .iter()
+                    .any(|host| host.eq_ignore_ascii_case(&p.name))
+            })
+            .filter_map(|p| Some((started(p.pid)?, p.pid)))
+            .filter(|(start, _)| *start >= parent_start)
+            .collect();
+        kids.sort_unstable();
+        kids.into_iter().map(|(_, pid)| pid).collect()
+    }
+
+    pub fn name(pid: u32) -> Option<String> {
+        processes()
+            .into_iter()
+            .find(|p| p.pid == pid)
+            .map(|p| p.name)
+    }
+
+    /// The tab's process is the shell itself.
+    pub fn shell(root: u32) -> Option<u32> {
+        bencode_core::platform::is_process_running(root).then_some(root)
+    }
+
+    pub fn foreground(shell: u32) -> Option<u32> {
+        children(shell).pop()
+    }
+
+    pub fn cwd(_: u32) -> Option<String> {
+        None
+    }
+
+    /// The executable's name: the snapshot has no command line.
+    pub fn args(pid: u32) -> Option<String> {
+        name(pid)
+    }
+}
+
 /// Elsewhere the dock's terminals report no processes.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod sys {
     pub fn children(_: u32) -> Vec<u32> {
         Vec::new()
@@ -247,6 +383,14 @@ mod tests {
         assert!(is_shell_name("-zsh"));
         assert!(is_shell_name("login"));
         assert!(!is_shell_name("npm"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_this_process_on_windows() {
+        let me = std::process::id();
+        assert!(sys::name(me).is_some_and(|name| !name.is_empty()));
+        assert_eq!(sys::shell(me), Some(me));
     }
 
     #[cfg(target_os = "macos")]

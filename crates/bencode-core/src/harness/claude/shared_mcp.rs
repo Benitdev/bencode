@@ -22,7 +22,7 @@ const FILE_NAME: &str = "bencode-mcp.json";
 /// returns the file, or None when there are none (or it could not be done,
 /// logged). Reads one small file: called as the child starts.
 pub fn config_file(profile: &AccountProfile, cwd: &str) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let home = crate::paths::home_os().map(PathBuf::from)?;
     let config = read_config(&home.join(".claude.json"))?;
     let servers = shared_servers(&config, cwd);
     if servers.is_empty() {

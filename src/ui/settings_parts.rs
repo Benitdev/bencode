@@ -33,7 +33,7 @@ impl SettingsPage {
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
+        self.description = Some(bencode_ui::typography::keys::platform_shared(text));
         self
     }
 
@@ -95,7 +95,7 @@ impl SettingsGroup {
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
+        self.description = Some(bencode_ui::typography::keys::platform_shared(text));
         self
     }
 
@@ -118,7 +118,9 @@ impl SettingsGroup {
 
     /// A line of quiet text in the card: an empty, loading or note state.
     pub fn note(self, text: impl Into<SharedString>) -> Self {
-        self.row(SettingsNote(text.into()))
+        self.row(SettingsNote(bencode_ui::typography::keys::platform_shared(
+            text,
+        )))
     }
 }
 
@@ -224,13 +226,13 @@ impl SettingsRow {
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
+        self.description = Some(bencode_ui::typography::keys::platform_shared(text));
         self
     }
 
     /// The description, in the danger colour.
     pub fn error(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
+        self.description = Some(bencode_ui::typography::keys::platform_shared(text));
         self.error = true;
         self
     }

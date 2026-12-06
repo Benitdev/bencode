@@ -204,6 +204,7 @@ impl BenCodeApp {
             }
             None => format!("{full}\nOpen beside this thread (⌘-click for {tracker})"),
         };
+        let tip = bencode_ui::typography::keys::platform_text(&tip).into_owned();
         let (url, middle_url, sid) = (item.url.clone(), item.url.clone(), session.id.clone());
         Some(
             div()

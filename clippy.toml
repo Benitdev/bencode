@@ -9,4 +9,6 @@ disallowed-methods = [
     { path = "bencode_ui::motion::Spinner::new", reason = "Looping animations must go through crate::ui::spinner / crate::ui::marks::mark on the mark layer." },
     { path = "gpui::Animation::repeat", reason = "Looping animations notify their view every frame; use crate::ui::marks::mark on the mark layer instead." },
     { path = "gpui::InteractiveElement::on_key_down", reason = "Shortcuts live in src/app/commands.rs via actions and key contexts, not raw on_key_down handlers." },
+    { path = "std::process::Command::new", reason = "Use bencode_core::platform::command, which opens no console window on Windows." },
+    { path = "tokio::process::Command::new", reason = "Use bencode_core::platform::async_command, which opens no console window on Windows." },
 ]

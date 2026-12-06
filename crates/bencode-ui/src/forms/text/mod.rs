@@ -150,7 +150,7 @@ impl TextInput {
     }
 
     pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
-        self.placeholder = text.into();
+        self.placeholder = crate::typography::keys::platform_shared(text);
         self
     }
 
@@ -233,7 +233,7 @@ impl TextInput {
     }
 
     pub fn set_placeholder(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.placeholder = text.into();
+        self.placeholder = crate::typography::keys::platform_shared(text);
         cx.notify();
     }
 

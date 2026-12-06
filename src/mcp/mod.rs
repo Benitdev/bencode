@@ -15,7 +15,6 @@ pub mod server;
 use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -146,7 +145,7 @@ fn add_json_file(
 
 /// Discovers all available MCP servers configured on the system or in the workspace.
 pub fn discover_mcp_servers(cwd: &str) -> Vec<McpConnection> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = bencode_core::paths::home_os().map(PathBuf::from);
     let mut connections = Vec::new();
 
     let Some(home) = home else {
@@ -288,7 +287,7 @@ pub fn add_claude_only_servers(
 /// MonoCode `claude_mcp_list`: Claude's own health check of its servers
 /// (it connects to each, so it can take a while; capped at 30s).
 pub fn claude_mcp_health(claude: &Path, cwd: &str) -> HashMap<String, String> {
-    let mut command = Command::new(claude);
+    let mut command = bencode_core::platform::program_command(claude);
     command.args(["mcp", "list"]);
     match run_to_end(&mut command, Path::new(cwd), Duration::from_secs(30)) {
         Ok(output) => parse_claude_mcp_list(&output),

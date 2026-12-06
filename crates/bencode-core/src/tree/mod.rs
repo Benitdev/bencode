@@ -59,7 +59,7 @@ fn dir_rel(rel: &str) -> Result<&str, String> {
 /// be inside `root` (so a symlinked folder cannot lead writes outside).
 fn ensure_inside(root: &Path, path: &Path) -> Result<(), String> {
     let canonical_root =
-        std::fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        crate::platform::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
     let mut probe = path.to_path_buf();
     while probe.symlink_metadata().is_err() {
         if !probe.pop() {
@@ -67,7 +67,7 @@ fn ensure_inside(root: &Path, path: &Path) -> Result<(), String> {
         }
     }
     // Fail closed if `probe` cannot be canonicalized (e.g. a dangling symlink).
-    let Ok(resolved) = std::fs::canonicalize(&probe) else {
+    let Ok(resolved) = crate::platform::canonicalize(&probe) else {
         return Err("A file or folder must stay inside the project.".into());
     };
     if resolved.starts_with(&canonical_root) {
@@ -424,8 +424,8 @@ fn dir_contains(dir: &Path, inner: &Path) -> bool {
     if dir.is_symlink() {
         return false;
     }
-    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let inner = std::fs::canonicalize(inner).unwrap_or_else(|_| inner.to_path_buf());
+    let dir = crate::platform::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let inner = crate::platform::canonicalize(inner).unwrap_or_else(|_| inner.to_path_buf());
     inner.starts_with(&dir)
 }
 

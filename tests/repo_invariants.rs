@@ -466,7 +466,10 @@ fn secrets_never_passed_on_argv() {
 fn bencode_ui_has_no_unreachable_files() {
     let ui_dir = repo_root().join("crates/bencode-ui");
     let script = repo_root().join("scripts/ui-closure.py");
-    let output = Command::new("python3")
+    // A test runs no GUI: a console window is no concern here. Windows
+    // names the interpreter `python`.
+    #[allow(clippy::disallowed_methods)]
+    let output = Command::new(if cfg!(windows) { "python" } else { "python3" })
         .arg(&script)
         .arg("--check")
         .current_dir(&ui_dir)

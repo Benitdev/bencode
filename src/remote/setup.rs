@@ -12,7 +12,6 @@
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -239,15 +238,17 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
     // ControlMaster socket path stays well below macOS's 104-byte AF_UNIX
     // `sun_path` limit even with OpenSSH's 17-byte mux temp suffix, while
     // never exposing the socket in a world-accessible folder.
+    #[cfg(unix)]
     struct MasterGuard {
         dir: PathBuf,
         path: PathBuf,
         target: String,
     }
+    #[cfg(unix)]
     impl Drop for MasterGuard {
         fn drop(&mut self) {
             if self.path.exists() {
-                let _ = std::process::Command::new("ssh")
+                let _ = bencode_core::platform::command("ssh")
                     .args(["-S"])
                     .arg(&self.path)
                     .args(["-O", "stop", "--", &self.target])
@@ -260,20 +261,28 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
             let _ = std::fs::remove_dir(&self.dir);
         }
     }
-    let master_dir = create_ssh_mux_dir()?;
-    let master_guard = MasterGuard {
-        path: master_dir.join("s"),
-        dir: master_dir,
-        target: machine.target.clone(),
+    // Windows' OpenSSH shares no connections (`ControlMaster`): each step
+    // there logs in on its own.
+    #[cfg(unix)]
+    let master_guard = {
+        let master_dir = create_ssh_mux_dir()?;
+        Some(MasterGuard {
+            path: master_dir.join("s"),
+            dir: master_dir,
+            target: machine.target.clone(),
+        })
     };
-    let master = master_guard.path.clone();
+    #[cfg(unix)]
+    let master = master_guard.as_ref().map(|guard| guard.path.clone());
+    #[cfg(not(unix))]
+    let master: Option<PathBuf> = None;
 
     job.message("Checking the remote machine…");
     let probe = run_remote(
         job,
         &askpass,
         &machine,
-        &master,
+        master.as_deref(),
         "uname -s; uname -m; \"$HOME/.bencode-host/bin/bencode-host\" --version 2>/dev/null || true",
         Vec::new(),
     )?;
@@ -300,7 +309,7 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
                 job,
                 &askpass,
                 &machine,
-                &master,
+                master.as_deref(),
                 &format!("sh -c {}", super::ssh::shell_quote(&script)),
                 bytes,
             )?;
@@ -318,7 +327,7 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
         job,
         &askpass,
         &machine,
-        &master,
+        master.as_deref(),
         "sh -s",
         script.into_bytes(),
     )?;
@@ -342,7 +351,7 @@ fn run(job: &Arc<Job>, purpose: Purpose) -> Result<(Arc<Connection>, Option<Stri
         }
         None => super::new_connection(machine.clone()),
     };
-    let info = conn.connect(Some(&askpass), Some(&master))?;
+    let info = conn.connect(Some(&askpass), master.as_deref())?;
     if machine.id.is_empty() {
         machine.id = info.environment_id.clone();
         if machine.name.is_empty() {
@@ -384,7 +393,10 @@ fn local_host_binary(os: &str, arch: &str) -> Option<PathBuf> {
         return None;
     }
     let beside = std::env::current_exe().ok()?.with_file_name("bencode-host");
-    let version = Command::new(&beside).arg("--version").output().ok()?;
+    let version = bencode_core::platform::command(&beside)
+        .arg("--version")
+        .output()
+        .ok()?;
     (String::from_utf8_lossy(&version.stdout).trim() == VERSION).then_some(beside)
 }
 
@@ -394,14 +406,14 @@ fn run_remote(
     job: &Arc<Job>,
     askpass: &Askpass,
     machine: &Machine,
-    master: &std::path::Path,
+    master: Option<&std::path::Path>,
     remote: &str,
     input: Vec<u8>,
 ) -> Result<String, String> {
     if job.is_cancelled() {
         return Err("Connection cancelled".into());
     }
-    let mut command = super::ssh::command(machine, true, Some(master));
+    let mut command = super::ssh::command(machine, true, master);
     askpass.configure(&mut command)?;
     command.arg("--").arg(&machine.target).arg(remote);
     let mut child = command
@@ -466,6 +478,7 @@ fn capture(mut reader: impl std::io::Read + Send + 'static) -> std::thread::Join
 /// temporary SSH `ControlMaster` socket so `dir.join("s")` stays well under
 /// macOS's 104-byte `AF_UNIX` `sun_path` limit (even with OpenSSH's 17-byte
 /// mux temp suffix) regardless of `$TMPDIR` length.
+#[cfg(unix)]
 fn create_ssh_mux_dir() -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt as _;
     let base = std::path::Path::new("/tmp");
@@ -497,10 +510,11 @@ mod tests {
         assert!(bootstrap_script(true).contains("UPGRADE=1"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_bootstrap_is_valid_sh() {
         let script = bootstrap_script(false);
-        let check = std::process::Command::new("sh")
+        let check = bencode_core::platform::command("sh")
             .args(["-n", "-c", &script])
             .output()
             .unwrap();
@@ -527,6 +541,7 @@ mod tests {
         assert!(job.answer(&prompt.id, "yes".into()).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn ssh_mux_dir_is_private_and_within_macos_unix_socket_limit() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -551,7 +566,7 @@ mod tests {
 /// Code. Needs `cargo build -p bencode-host` first and a loopback `sshd` on
 /// `127.0.0.1:2299` with `SetEnv HOME=$BENCODE_TEST_SSH_DIR/home
 /// BENCODE_HOST_KEEP_PATH=1`, `known_hosts`, and `client_key` authorized.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod loopback {
     use std::os::unix::fs::PermissionsExt as _;
     use std::sync::Arc;

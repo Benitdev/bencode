@@ -72,7 +72,7 @@ impl Tooltip {
     /// One line as it is; several (split on `\n`) as a heading over the
     /// rest, a step quieter.
     pub fn text(title: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
-        let title: SharedString = title.into();
+        let title = crate::typography::keys::platform_shared(title);
         let mut lines = title
             .lines()
             .map(|line| SharedString::from(line.to_string()));

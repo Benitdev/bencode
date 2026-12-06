@@ -218,9 +218,18 @@ BenCode began as a native port of [MonoCode](https://github.com/hardbeat920/mono
 
 After that BenCode keeps itself up to date.
 
+**Windows** (10 version 1809 or later, x64): download
+[`BenCode-x86_64.windows.zip`](https://github.com/Benitdev/bencode/releases/latest/download/BenCode-x86_64.windows.zip),
+unzip it into a folder you can write to (say `%LOCALAPPDATA%\Programs`) and run
+`BenCode\bencode.exe`. The build is not code-signed yet, so SmartScreen asks once:
+**More info › Run anyway**. It updates itself in that folder. WebView2 (for the
+browser) ships with Windows 11 and current Windows 10. On Windows, machines
+(BenCode Host) still run on a Mac or Linux machine, and dock terminals end
+with the app instead of outliving it.
+
 ### Requirements
 
-- **macOS 12** or later.
+- **macOS 12** or later, or **Windows 10 1809** or later (x64).
 - **git** on your `PATH`.
 - At least one agent CLI, installed and signed in: `claude`, `codex`, `agy`, `grok` or `opencode`.
 - Optional: **`gh`** (the GitHub CLI) for the Inbox and pull requests; **`ssh`** for machines.

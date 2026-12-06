@@ -3,13 +3,15 @@
 BenCode ships through **GitHub Releases** and a **landing page** on GitHub
 Pages, not the App Store. Each release has one disk image per
 architecture, `BenCode-arm64.dmg` (Apple Silicon) and `BenCode-x86_64.dmg`
-(Intel), for macOS 12 or later.
+(Intel), for macOS 12 or later, and `BenCode-x86_64.windows.zip` for Windows 10
+1809 or later.
 
 | Piece | Where |
 | :--- | :--- |
 | App icon (source: `icon.mjs`; generates the SVG and the 1024 PNG) | `packaging/macos/icon.mjs`, `icon.svg`, `icon-1024.png` |
 | `Info.plist`, entitlements | `packaging/macos/` |
 | `.app` / `.dmg` bundling script | `packaging/macos/bundle.sh` |
+| Windows zip script; the exe's icon and manifest (embedded by `build.rs`) | `packaging/windows/package.sh`, `bencode.ico`, `bencode.exe.manifest` |
 | Self-signed signing certificate (run once) | `packaging/macos/make-signing-cert.sh` |
 | Release workflow (`v*` tags) | `.github/workflows/release.yml` |
 | Landing page | `site/index.html`, deployed by `.github/workflows/pages.yml` |
@@ -53,13 +55,17 @@ architecture, `BenCode-arm64.dmg` (Apple Silicon) and `BenCode-x86_64.dmg`
 
 5. Watch **Actions › Release**. The workflow builds both architectures with
    LTO, so it takes about 30 to 60 minutes. When it finishes, Release `v0.1.0`
-   has `BenCode-arm64.dmg` and `BenCode-x86_64.dmg`, each with its `.sha256`,
+   has `BenCode-arm64.dmg`, `BenCode-x86_64.dmg` and
+   `BenCode-x86_64.windows.zip` (built on `windows-latest`, signed and added to
+   `latest.json` by the `publish` job), each with its `.sha256`,
    and the host packages Settings › Connections installs on a machine:
    `bencode-host-{darwin,linux}-{arm64,x64}.tar.gz` with theirs
    (`packaging/host/package.sh`; Linux is cross-built with cargo-zigbuild).
 6. Test on another machine (or a fresh macOS user): download from the landing
    page, drag into Applications, launch for the first time, run a turn with an
-   agent, open the terminal, Help › Show Logs.
+   agent, open the terminal, Help › Show Logs. On Windows: unzip, run
+   `BenCode\bencode.exe`, and check the same, plus a notification and the
+   Bots tray icon.
 
 The workflow stops immediately if the tag does not match the version in
 `Cargo.toml`.
@@ -108,8 +114,18 @@ rail shows an "Update to X" button. Clicking it makes the app:
 3. check the bundle ID, the version and `codesign --verify`;
 4. replace the running `BenCode.app` with the new one and relaunch.
 
+On Windows the archive is `BenCode-x86_64.windows.zip` (the `windows-x86_64`
+entry): the app checks its signature and `VERSION`, moves its running files
+aside as `*.old` (Windows renames a running exe but will not overwrite it),
+puts the new ones in place and restarts; the next launch removes the `*.old`
+files. A folder without `VERSION` (`cargo run`) does not update itself.
+
 On the next launch the rail shows an "Updated to X / What's new" card. The
 notes come from the `CHANGELOG.md` embedded in the app.
+
+**Changing the Windows icon:** `packaging/windows/bencode.ico` holds 16 to 256
+px PNGs made from `packaging/macos/icon-1024.png` (`sips -z` for each size,
+then packed into one `.ico`); regenerate it when the icon changes.
 
 The app reads `https://github.com/Benitdev/bencode/releases/latest/download/latest.json`
 (Tauri's `latest.json` format). `bundle.sh` generates that file together with

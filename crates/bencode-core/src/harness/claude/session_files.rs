@@ -18,7 +18,7 @@ pub fn config_dir(profile: Option<&AccountProfile>) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude"))
+    Some(PathBuf::from(crate::paths::home_os()?).join(".claude"))
 }
 
 /// Copies session `session_id` from the config folder `from` into `to`,

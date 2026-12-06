@@ -66,7 +66,8 @@ impl MenuAction {
     }
 
     pub fn tooltip(mut self, text: Option<String>) -> Self {
-        self.tooltip = text;
+        self.tooltip =
+            text.map(|text| bencode_ui::typography::keys::platform_text(&text).into_owned());
         self
     }
 
@@ -76,12 +77,13 @@ impl MenuAction {
     }
 
     pub fn description(mut self, text: Option<String>) -> Self {
-        self.description = text;
+        self.description =
+            text.map(|text| bencode_ui::typography::keys::platform_text(&text).into_owned());
         self
     }
 
     pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
-        self.shortcut = Some(keys.into());
+        self.shortcut = Some(bencode_ui::typography::keys::platform_shared(keys));
         self
     }
 

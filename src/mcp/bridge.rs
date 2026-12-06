@@ -5,9 +5,8 @@
 //! The socket sits in the user's temporary folder (private to them), named
 //! for this process, so two BenCodes never answer each other's agents.
 
+use crate::ipc::UnixStream;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
@@ -122,10 +121,9 @@ fn write_token(path: &Path, token: &str) -> Result<()> {
     if path.exists() {
         let _ = std::fs::remove_file(path);
     }
-    let mut file = std::fs::OpenOptions::new()
+    let mut file = bencode_core::platform::private_options()
         .write(true)
         .create_new(true)
-        .mode(0o600)
         .open(path)
         .with_context(|| format!("could not create {}", path.display()))?;
     file.write_all(token.as_bytes())
@@ -152,7 +150,8 @@ fn sweep_stale() {
 pub fn listen(calls: mpsc::UnboundedSender<ToolCall>) -> Result<PathBuf> {
     let path = socket_path();
     // A socket of an earlier process with this pid.
-    if path.exists()
+    // `symlink_metadata`: Windows cannot follow a socket file's reparse point.
+    if std::fs::symlink_metadata(&path).is_ok()
         && let Err(err) = std::fs::remove_file(&path)
     {
         log::warn!("MCP bridge: could not remove {}: {err}", path.display());
@@ -160,11 +159,8 @@ pub fn listen(calls: mpsc::UnboundedSender<ToolCall>) -> Result<PathBuf> {
     let token = crate::app_cli::random_hex(32);
     let token_file = token_path(&path);
     write_token(&token_file, &token)?;
-    let listener = UnixListener::bind(&path)
+    let listener = crate::ipc::bind_private(&path)
         .with_context(|| format!("could not listen on {}", path.display()))?;
-    if let Err(err) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-        log::warn!("MCP bridge: could not restrict {}: {err}", path.display());
-    }
     std::thread::Builder::new()
         .name("mcp-bridge".into())
         .spawn(move || {
@@ -296,14 +292,13 @@ mod tests {
     fn a_call_round_trips_through_the_socket_and_rejects_bad_requests() {
         let (tx, mut rx) = mpsc::unbounded_channel::<ToolCall>();
         let path = listen(tx).unwrap();
-        let sock_mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        let tok_mode = std::fs::metadata(token_path(&path))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(sock_mode, 0o600);
-        assert_eq!(tok_mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&path), 0o600);
+            assert_eq!(mode(&token_path(&path)), 0o600);
+        }
 
         // Wrong token is rejected before reaching the app channel.
         let unauth = call(

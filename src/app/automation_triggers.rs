@@ -89,7 +89,7 @@ fn source_key(source: Source) -> String {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+    bencode_core::paths::home_os().map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 /// Collapses newlines and neutralizes `<event` / `</event` tags so untrusted

@@ -383,7 +383,8 @@ fn model_chip_tooltip(
     if let Some(effort) = catalog::effort_setting_for(key, account_id) {
         parts.push(effort.value_label(values).to_string());
     }
-    format!("{} · Recent models: right-click or ⌘.", parts.join(" · "))
+    let tip = format!("{} · Recent models: right-click or ⌘.", parts.join(" · "));
+    bencode_ui::typography::keys::platform_text(&tip).into_owned()
 }
 
 fn focus_id_key(session: Option<&SessionRow>) -> String {
@@ -827,7 +828,7 @@ impl BenCodeApp {
             .item(
                 MenuItem::new("New terminal")
                     .icon(IconName::Terminal)
-                    .keys("⌘`")
+                    .keys("secondary-`")
                     .on_click(app_callback(cx, |this, cx| this.new_terminal(cx))),
             );
         DropdownMenu::new("composer-project", project.to_string(), menu)

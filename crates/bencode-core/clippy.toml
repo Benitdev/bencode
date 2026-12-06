@@ -1,3 +1,7 @@
 # Override workspace root clippy.toml: bencode-core owns the Tokio harness
-# runtime, so tokio::spawn is allowed here.
-disallowed-methods = []
+# runtime, so tokio::spawn is allowed here. Children still go through
+# `platform::command` so Windows opens no console window for them.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "Use crate::platform::command, which opens no console window on Windows." },
+    { path = "tokio::process::Command::new", reason = "Use crate::platform::async_command, which opens no console window on Windows." },
+]

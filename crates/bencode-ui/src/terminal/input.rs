@@ -35,7 +35,7 @@ actions!(
     ]
 );
 
-pub(crate) const CONTEXT: &str = "ElyTerminal";
+pub const CONTEXT: &str = "ElyTerminal";
 
 /// Copy, Paste, Clear, Find and Select All: a shell keeps Ctrl's plain
 /// letters.
@@ -109,7 +109,7 @@ pub(crate) fn listen<E: InteractiveElement>(root: E, cx: &mut Context<Terminal>)
         .on_scroll(cx.listener(Terminal::wheel))
         .on_modifiers_changed(
             cx.listener(|terminal, event: &ModifiersChangedEvent, _, cx| {
-                if !event.modifiers.platform && terminal.hovered.take().is_some() {
+                if !event.modifiers.secondary(cx) && terminal.hovered.take().is_some() {
                     cx.notify();
                 }
             }),
@@ -247,7 +247,7 @@ impl Terminal {
 
     fn press(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let (row, cell, side) = self.cell_at(event.position);
-        if event.modifiers.platform
+        if event.modifiers.secondary(cx)
             && let Some((_, _, target)) = self.link_at(row, cell.column.0)
         {
             log::info!("terminal: open {target:?}");
@@ -278,7 +278,7 @@ impl Terminal {
         }
         let hovered = event
             .modifiers
-            .platform
+            .secondary(cx)
             .then(|| self.link_at(row, cell.column.0))
             .flatten();
         if hovered != self.hovered {

@@ -228,7 +228,6 @@ impl Store {
 /// so a crash cannot leave half a token.
 fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     use std::sync::atomic::{AtomicU64, Ordering};
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent() {
@@ -238,10 +237,9 @@ fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("token");
     let temp = path.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
     let result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = crate::platform::private_options()
             .write(true)
             .create_new(true)
-            .mode(0o600)
             .open(&temp)?;
         file.write_all(contents.as_bytes())?;
         file.sync_all()?;
@@ -309,7 +307,7 @@ fn delete_live() -> Result<(), String> {
 /// Keeps `~/.gemini/jetski-standalone-oauth-token` (the decoded item) in
 /// step, as `agy-switch` did, when something already keeps one.
 fn sync_jetski_token(item: &str) {
-    let Some(path) = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(JETSKI_TOKEN))
+    let Some(path) = crate::paths::home_os().map(|home| PathBuf::from(home).join(JETSKI_TOKEN))
     else {
         return;
     };
@@ -331,7 +329,7 @@ pub fn load() -> Result<Snapshot, String> {
     let store = Store::open()?;
     let mut imported = Vec::new();
     if !store.root.exists() {
-        if let Some(home) = std::env::var_os("HOME") {
+        if let Some(home) = crate::paths::home_os() {
             imported = store.import_from(&PathBuf::from(home).join(SCRIPT_PROFILES));
         }
         if let Err(err) = std::fs::create_dir_all(&store.root) {

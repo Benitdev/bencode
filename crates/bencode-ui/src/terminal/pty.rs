@@ -33,6 +33,8 @@ pub struct Launch {
 pub(crate) struct Session {
     pub term: Arc<FairMutex<Term<Listener>>>,
     pub pty: Option<Notifier>,
+    /// The process the pseudo-terminal started.
+    pub pid: Option<u32>,
     pub events: UnboundedReceiver<Event>,
 }
 
@@ -43,6 +45,7 @@ pub(crate) fn detached(size: TermSize) -> Session {
     Session {
         term: Arc::new(FairMutex::new(term)),
         pty: None,
+        pid: None,
         events,
     }
 }
@@ -87,6 +90,10 @@ pub(crate) fn spawn(launch: &Launch, size: TermSize, cell: (u16, u16)) -> anyhow
         escape_args: true,
     };
     let pty = tty::new(&options, window_size(&size, cell), 0)?;
+    #[cfg(unix)]
+    let pid = Some(pty.child().id());
+    #[cfg(windows)]
+    let pid = pty.child_watcher().pid().map(std::num::NonZeroU32::get);
     let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
     let pty = Notifier(event_loop.channel());
     event_loop.spawn();
@@ -94,6 +101,7 @@ pub(crate) fn spawn(launch: &Launch, size: TermSize, cell: (u16, u16)) -> anyhow
     Ok(Session {
         term,
         pty: Some(pty),
+        pid,
         events,
     })
 }

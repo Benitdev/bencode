@@ -278,7 +278,7 @@ fn shortcut_hint(keys: &'static str, fg: Hsla) -> impl IntoElement {
         .flex_none()
         .text_size(Text::Sm.px())
         .text_color(fg.ink(Ink::Muted))
-        .child(keys)
+        .child(bencode_ui::typography::keys::platform_shared(keys))
 }
 
 /// MonoCode `ProjectSectionHeader`'s buttons: `grid size-5 rounded-md

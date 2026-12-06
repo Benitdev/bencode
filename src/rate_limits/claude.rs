@@ -174,7 +174,7 @@ fn valid_id(value: &str, max_len: usize) -> bool {
 fn read_organization_uuid(config_dir: Option<&Path>) -> Option<String> {
     let path = match config_dir {
         Some(dir) => dir.join(".claude.json"),
-        None => std::env::var_os("HOME")
+        None => bencode_core::paths::home_os()
             .map(PathBuf::from)?
             .join(".claude.json"),
     };
@@ -219,7 +219,9 @@ fn read_credentials(config_dir: Option<&Path>) -> Option<Credentials> {
     }
     let dir = match config_dir {
         Some(dir) => dir.to_path_buf(),
-        None => std::env::var_os("HOME").map(PathBuf::from)?.join(".claude"),
+        None => bencode_core::paths::home_os()
+            .map(PathBuf::from)?
+            .join(".claude"),
     };
     let raw = std::fs::read_to_string(dir.join(".credentials.json")).ok()?;
     credentials_from_blob(&raw)

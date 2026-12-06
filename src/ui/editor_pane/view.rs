@@ -65,8 +65,8 @@ impl BenCodeApp {
                 .size_full()
                 .px_1p5()
                 .pb_1p5()
-                .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    let jump = event.button == MouseButton::Left && event.modifiers.platform;
+                .capture_any_mouse_down(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let jump = event.button == MouseButton::Left && event.modifiers.secondary(cx);
                     this.definition.jump_on_click = jump.then(|| down.clone());
                 }))
                 .capture_any_mouse_up(cx.listener(move |this, _: &MouseUpEvent, _, _| {

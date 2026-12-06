@@ -3,9 +3,8 @@
 //! process, one connection per call. A call is one line of JSON each way;
 //! the app answers it on the UI thread.
 
+use crate::ipc::UnixStream;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -100,16 +99,14 @@ fn sweep_stale() {
 /// Starts listening; calls arrive on `calls`. Returns the socket's path.
 pub fn listen(calls: mpsc::UnboundedSender<AppCall>) -> Result<PathBuf> {
     let path = socket_path();
-    if path.exists()
+    // `symlink_metadata`: Windows cannot follow a socket file's reparse point.
+    if std::fs::symlink_metadata(&path).is_ok()
         && let Err(err) = std::fs::remove_file(&path)
     {
         log::warn!("app access: could not remove {}: {err}", path.display());
     }
-    let listener = UnixListener::bind(&path)
+    let listener = crate::ipc::bind_private(&path)
         .with_context(|| format!("could not listen on {}", path.display()))?;
-    if let Err(err) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-        log::warn!("app access: could not restrict {}: {err}", path.display());
-    }
     std::thread::Builder::new()
         .name("app-access".into())
         .spawn(move || {

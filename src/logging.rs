@@ -31,7 +31,8 @@ pub fn init() {
 
 /// The terminal host and its attach clients: their own log file, never
 /// stderr, which for a client is the terminal it shows. Without the file
-/// nothing is logged.
+/// nothing is logged. Unix only, as the host is.
+#[cfg(unix)]
 pub fn init_file(name: &str) {
     let mut builder =
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"));

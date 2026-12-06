@@ -9,6 +9,12 @@
 //! key built in at `BENCODE_UPDATE_PUBKEY`; a build without one does not
 //! update itself.
 //!
+//! On Windows the release is `BenCode-<arch>.windows.zip` (a `BenCode`
+//! folder with `bencode.exe` and a `VERSION` file), signed the same way,
+//! under a `windows-<arch>` entry. Windows will not overwrite a running
+//! executable but will rename it: the old files go aside as `*.old`, the
+//! new ones take their names, and the next launch removes the old ones.
+//!
 //! Everything here blocks; the app runs it on the background executor.
 
 use std::path::{Path, PathBuf};
@@ -30,6 +36,14 @@ const PUBLIC_KEY: Option<&str> = option_env!("BENCODE_UPDATE_PUBKEY");
 /// The installed-update marker in the data folder (MonoCode
 /// `monocode.installedUpdate`).
 const INSTALLED_MARKER: &str = "installed-update";
+/// Beside a Windows release's `bencode.exe`: the version it is. A folder
+/// without one (`cargo run`) does not update itself.
+#[cfg(windows)]
+const VERSION_FILE: &str = "VERSION";
+/// Set on a relaunched BenCode to the pid it waits out (Windows), so two
+/// never hold the same data folder at once.
+#[cfg(windows)]
+const RELAUNCH_AFTER_ENV: &str = "BENCODE_RELAUNCH_AFTER";
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -40,7 +54,7 @@ pub fn current_version() -> &'static str {
 pub enum NotConfigured {
     /// Built without the release key (`cargo run`, a local bundle).
     NoKey,
-    /// Not running from a `.app` bundle.
+    /// Not running from a `.app` bundle (on Windows, a release's folder).
     NoBundle,
 }
 
@@ -127,9 +141,16 @@ pub fn check() -> Result<Check> {
     parse_feed(&response.body, current_version(), &platform_key())
 }
 
-/// `darwin-aarch64` or `darwin-x86_64`, as Tauri names them.
+/// `darwin-aarch64`, `windows-x86_64`, …, as Tauri names them.
 fn platform_key() -> String {
-    format!("darwin-{}", std::env::consts::ARCH)
+    let os = if cfg!(windows) {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    format!("{os}-{}", std::env::consts::ARCH)
 }
 
 fn parse_feed(body: &str, current: &str, platform: &str) -> Result<Check> {
@@ -183,7 +204,16 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64, bool, String)> {
     Some((major, minor, patch, pre.is_empty(), pre))
 }
 
+/// The release folder for `…\BenCode\bencode.exe`: the one with a
+/// `VERSION` file beside the executable.
+#[cfg(windows)]
+fn bundle_of(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    dir.join(VERSION_FILE).is_file().then(|| dir.to_path_buf())
+}
+
 /// `BenCode.app` for an executable at `BenCode.app/Contents/MacOS/bencode`.
+#[cfg(not(windows))]
 fn bundle_of(exe: &Path) -> Option<PathBuf> {
     let bundle = exe.parent()?.parent()?.parent()?;
     let looks_right = exe.parent()?.file_name()? == "MacOS"
@@ -210,6 +240,7 @@ fn verify_signature(bytes: &[u8], signature: &str, public_key: &str) -> Result<(
 
 /// Downloads, checks and puts the update in place of `bundle`; BenCode then
 /// needs a restart ([`relaunch`]). The old bundle is removed.
+#[cfg(not(windows))]
 pub fn install(update: &Update, bundle: &Path, progress: &Progress) -> Result<()> {
     let public_key = PUBLIC_KEY.context("this build has no release key")?;
     if bundle
@@ -242,6 +273,7 @@ pub fn install(update: &Update, bundle: &Path, progress: &Progress) -> Result<()
     result
 }
 
+#[cfg(not(windows))]
 fn install_into(
     update: &Update,
     bundle: &Path,
@@ -291,9 +323,168 @@ fn install_into(
     Ok(())
 }
 
+/// Downloads, checks and puts the update's files in place of those in the
+/// release folder `bundle`; BenCode then needs a restart ([`relaunch`]).
+#[cfg(windows)]
+pub fn install(update: &Update, bundle: &Path, progress: &Progress) -> Result<()> {
+    let public_key = PUBLIC_KEY.context("this build has no release key")?;
+    let staging = bundle.join(format!(".update-{}", std::process::id()));
+    if staging.exists() {
+        std::fs::remove_dir_all(&staging)
+            .with_context(|| format!("could not clear {}", staging.display()))?;
+    }
+    std::fs::create_dir(&staging).with_context(|| {
+        format!(
+            "BenCode cannot write to {}. Download the update from {RELEASES_URL}",
+            bundle.display()
+        )
+    })?;
+    let result = install_files(update, bundle, &staging, public_key, progress);
+    if let Err(err) = std::fs::remove_dir_all(&staging) {
+        log::warn!("could not remove {}: {err}", staging.display());
+    }
+    result
+}
+
+#[cfg(windows)]
+fn install_files(
+    update: &Update,
+    bundle: &Path,
+    staging: &Path,
+    public_key: &str,
+    progress: &Progress,
+) -> Result<()> {
+    let archive = staging.join("BenCode.zip");
+    progress
+        .total
+        .store(update.size.unwrap_or(0), Ordering::Relaxed);
+    download(&update.url, &archive, progress)?;
+    let bytes = std::fs::read(&archive).context("could not read the download")?;
+    verify_signature(&bytes, &update.signature, public_key)?;
+    drop(bytes);
+
+    // Windows' own bsdtar reads zip; a Git for Windows `tar` on PATH does not.
+    run(&system_tool("tar.exe"), |cmd| {
+        cmd.arg("-xf").arg(&archive).arg("-C").arg(staging)
+    })
+    .context("could not unpack the update")?;
+    let fresh = staging.join("BenCode");
+    let got_version = std::fs::read_to_string(fresh.join(VERSION_FILE))
+        .context("the update has no VERSION")?
+        .trim()
+        .to_string();
+    if got_version != update.version {
+        bail!("the update says {got_version}, not {}", update.version);
+    }
+    let mut placed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let swap = (|| -> Result<()> {
+        for entry in std::fs::read_dir(&fresh).context("could not read the update")? {
+            let entry = entry?;
+            let target = bundle.join(entry.file_name());
+            let aside = if std::fs::symlink_metadata(&target).is_ok() {
+                let aside = old_name(&target);
+                remove_any(&aside);
+                std::fs::rename(&target, &aside)
+                    .with_context(|| format!("could not move {} aside", target.display()))?;
+                Some(aside)
+            } else {
+                None
+            };
+            placed.push((target.clone(), aside));
+            std::fs::rename(entry.path(), &target)
+                .with_context(|| format!("could not put {} in place", target.display()))?;
+        }
+        Ok(())
+    })();
+    if swap.is_err() {
+        for (target, aside) in placed.into_iter().rev() {
+            remove_any(&target);
+            if let Some(aside) = aside
+                && let Err(err) = std::fs::rename(&aside, &target)
+            {
+                log::error!("could not put {} back: {err}", target.display());
+            }
+        }
+    }
+    swap
+}
+
+/// `name.old` beside `path`.
+#[cfg(windows)]
+fn old_name(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".old");
+    path.with_file_name(name)
+}
+
+#[cfg(windows)]
+fn remove_any(path: &Path) {
+    let removed = match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(_) => return,
+    };
+    if let Err(err) = removed {
+        log::warn!("could not remove {}: {err}", path.display());
+    }
+}
+
+/// `%SystemRoot%\System32\<name>`: Windows' own `curl` and `tar` (1803+),
+/// never another found first on PATH.
+#[cfg(windows)]
+fn system_tool(name: &str) -> String {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(root)
+        .join("System32")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// What a previous update left aside (`*.old` beside the executable), and
+/// the BenCode that relaunched this one, waited out first. Call before the
+/// app opens its data.
+#[cfg(windows)]
+pub fn finish_previous_update() {
+    if let Some(pid) = std::env::var(RELAUNCH_AFTER_ENV)
+        .ok()
+        .and_then(|pid| pid.parse::<u32>().ok())
+    {
+        // SAFETY: only this startup path touches the variable, before any
+        // thread that reads the environment starts.
+        unsafe { std::env::remove_var(RELAUNCH_AFTER_ENV) };
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while bencode_core::platform::is_process_running(pid)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "old") {
+            remove_any(&path);
+        }
+    }
+}
+
 /// curl to `dest`, with the file's growing size as the progress.
 fn download(url: &str, dest: &Path, progress: &Progress) -> Result<()> {
-    let mut child = Command::new("curl")
+    #[cfg(windows)]
+    let curl = system_tool("curl.exe");
+    #[cfg(not(windows))]
+    let curl = "curl";
+    let mut command = bencode_core::platform::command(curl);
+    command
         .args([
             "-q",
             "--fail",
@@ -313,9 +504,9 @@ fn download(url: &str, dest: &Path, progress: &Progress) -> Result<()> {
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("could not start curl")?;
+        .stderr(Stdio::piped());
+    bencode_core::platform::CommandExt::no_window(&mut command);
+    let mut child = command.spawn().context("could not start curl")?;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -346,9 +537,10 @@ fn download(url: &str, dest: &Path, progress: &Progress) -> Result<()> {
 }
 
 /// One key of a bundle's `Info.plist`.
+#[cfg(not(windows))]
 fn bundle_value(bundle: &Path, key: &str) -> Result<String> {
     let plist = bundle.join("Contents/Info.plist");
-    let output = Command::new("plutil")
+    let output = bencode_core::platform::command("plutil")
         .args(["-extract", key, "raw", "-o", "-"])
         .arg(&plist)
         .output()
@@ -360,8 +552,9 @@ fn bundle_value(bundle: &Path, key: &str) -> Result<String> {
 }
 
 fn run(program: &str, args: impl FnOnce(&mut Command) -> &mut Command) -> Result<()> {
-    let mut command = Command::new(program);
+    let mut command = bencode_core::platform::command(program);
     args(&mut command);
+    bencode_core::platform::CommandExt::no_window(&mut command);
     let output = command
         .stdin(Stdio::null())
         .output()
@@ -372,11 +565,35 @@ fn run(program: &str, args: impl FnOnce(&mut Command) -> &mut Command) -> Result
     Ok(())
 }
 
+/// Starts the release folder's BenCode, which waits for this process to
+/// exit (`finish_previous_update`); the caller quits right after.
+#[cfg(windows)]
+pub fn relaunch(bundle: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let exe = std::env::current_exe().context("cannot find BenCode's executable")?;
+    let name = exe
+        .file_name()
+        .context("BenCode's executable has no name")?;
+    bencode_core::platform::command(bundle.join(name))
+        .current_dir(bundle)
+        .env(RELAUNCH_AFTER_ENV, std::process::id().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+        .spawn()
+        .context("could not schedule the restart")?;
+    Ok(())
+}
+
 /// Opens `bundle` once this process has exited (MonoCode `relaunch`); the
 /// caller quits right after.
+#[cfg(not(windows))]
 pub fn relaunch(bundle: &Path) -> Result<()> {
     use std::os::unix::process::CommandExt as _;
-    Command::new("/bin/sh")
+    bencode_core::platform::command("/bin/sh")
         .arg("-c")
         .arg(r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open "$2""#)
         .arg("bencode-relaunch")
@@ -475,6 +692,30 @@ mod tests {
         assert!(err.to_string().contains("https"), "{err}");
     }
 
+    #[test]
+    fn feeds_name_builds_by_os_and_arch() {
+        let key = platform_key();
+        assert!(key.ends_with(std::env::consts::ARCH), "{key}");
+        #[cfg(windows)]
+        assert!(key.starts_with("windows-"), "{key}");
+        #[cfg(target_os = "macos")]
+        assert!(key.starts_with("darwin-"), "{key}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_release_folder_has_its_version_file() {
+        let dir = std::env::temp_dir().join(format!("bc-updater-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("bencode.exe");
+        assert_eq!(bundle_of(&exe), None);
+        std::fs::write(dir.join(VERSION_FILE), "0.1.0").unwrap();
+        assert_eq!(bundle_of(&exe), Some(dir.clone()));
+        assert_eq!(old_name(&exe), dir.join("bencode.exe.old"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(not(windows))]
     #[test]
     fn the_bundle_is_three_levels_up() {
         let exe = Path::new("/Applications/BenCode.app/Contents/MacOS/bencode");

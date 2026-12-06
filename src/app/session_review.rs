@@ -425,7 +425,7 @@ mod tests {
             std::fs::create_dir_all(base.join("repo")).unwrap();
             // macOS' temp folder sits behind a symlink; the store compares
             // real paths with git's top level.
-            let base = std::fs::canonicalize(base).unwrap();
+            let base = bencode_core::platform::canonicalize(base).unwrap();
             let fixture = Self {
                 checkpoints: Checkpoints::new(CheckpointStore::new(base.join("store"))),
                 base,
@@ -438,7 +438,7 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) {
-            let output = std::process::Command::new("git")
+            let output = bencode_core::platform::command("git")
                 .arg("-C")
                 .arg(self.base.join("repo"))
                 .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])

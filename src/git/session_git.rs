@@ -40,7 +40,7 @@ pub struct SessionCommit {
 /// but not a final symlink git tracks as a file, nor a deleted file.
 fn resolved(path: &Path) -> PathBuf {
     path.parent()
-        .and_then(|parent| std::fs::canonicalize(parent).ok())
+        .and_then(|parent| bencode_core::platform::canonicalize(parent).ok())
         .zip(path.file_name())
         .map_or_else(|| path.to_path_buf(), |(parent, name)| parent.join(name))
 }
@@ -50,7 +50,7 @@ fn resolved(path: &Path) -> PathBuf {
 fn inside_checkout(cwd: &str, paths: &[String]) -> Option<(String, Vec<String>)> {
     let top = run_git_string(cwd, &["rev-parse", "--show-toplevel"]).ok()?;
     let top = top.trim();
-    let root = std::fs::canonicalize(top).unwrap_or_else(|_| PathBuf::from(top));
+    let root = bencode_core::platform::canonicalize(top).unwrap_or_else(|_| PathBuf::from(top));
     let inside: Vec<String> = paths
         .iter()
         .filter(|path| !path.trim().is_empty())
@@ -273,7 +273,7 @@ mod tests {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             ));
             std::fs::create_dir_all(&root).unwrap();
-            let repo = Self(root.canonicalize().unwrap());
+            let repo = Self(bencode_core::platform::canonicalize(&root).unwrap());
             repo.git(&["init", "-q"]);
             for name in ["own.rs", "other.rs"] {
                 std::fs::write(repo.0.join(name), "base\n").unwrap();
@@ -288,7 +288,7 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) {
-            let out = std::process::Command::new("git")
+            let out = bencode_core::platform::command("git")
                 .args([
                     "-c",
                     "user.name=Test",

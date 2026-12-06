@@ -90,7 +90,7 @@ impl BenCodeApp {
         self.integrations.skills_loading = true;
         self.integrations.skills_generation += 1;
         let generation = self.integrations.skills_generation;
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = bencode_core::paths::home_os().map(std::path::PathBuf::from);
         let scan_project = project;
         let task = cx.background_executor().spawn(async move {
             let disabled = std::collections::HashSet::new();

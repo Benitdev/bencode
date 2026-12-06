@@ -43,6 +43,7 @@ pub fn mark(step: &str) {
 
 /// The process's CPU time so far (every thread), which tells a step that
 /// works from one that waits.
+#[cfg(unix)]
 fn cpu_ms() -> f64 {
     // SAFETY: `getrusage` fills the struct it is given.
     let usage = unsafe {
@@ -52,6 +53,36 @@ fn cpu_ms() -> f64 {
     };
     let ms = |t: libc::timeval| t.tv_sec as f64 * 1000.0 + t.tv_usec as f64 / 1000.0;
     ms(usage.ru_utime) + ms(usage.ru_stime)
+}
+
+/// The process's CPU time so far (`GetProcessTimes`: kernel plus user).
+#[cfg(windows)]
+fn cpu_ms() -> f64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let zero = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the pseudo handle needs no closing; each out-pointer is a live local.
+    let ok = unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+    };
+    if ok == 0 {
+        return 0.0;
+    }
+    // FILETIMEs count 100 ns.
+    let ms = |t: FILETIME| {
+        ((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)) as f64 / 10_000.0
+    };
+    ms(kernel) + ms(user)
 }
 
 /// What a launch waits for before it counts as done: the first frame, the

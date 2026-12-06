@@ -42,7 +42,7 @@ pub fn same_project_path(a: &str, b: &str) -> bool {
 
 /// `$HOME` (MonoCode `host.home()`).
 pub(super) fn home_dir() -> Option<String> {
-    std::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned())
+    bencode_core::paths::home_os().map(|home| home.to_string_lossy().into_owned())
 }
 
 /// The home folder is no project: Bots' conversations run there, and

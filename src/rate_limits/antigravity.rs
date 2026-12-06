@@ -5,7 +5,6 @@
 //! Claude and GPT), so a snapshot is one group's.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -112,8 +111,8 @@ fn read_usage() -> Reply {
     if !reports_usage(&program) {
         return Reply::Unavailable("Antigravity usage needs agy 1.5.22 or later".into());
     }
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    let mut command = Command::new(&program);
+    let home = bencode_core::paths::home_os().map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let mut command = bencode_core::platform::program_command(&program);
     command
         .args(["usage", "--output-format", "json"])
         // A usage read never updates `agy` behind the user's back.

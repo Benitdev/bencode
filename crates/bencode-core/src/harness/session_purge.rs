@@ -45,7 +45,7 @@ pub fn homes(harness: &str) -> Vec<PathBuf> {
 /// [`homes`], each with the account profile it belongs to (`None` for the
 /// default home). Blocking.
 pub fn homes_by_account(harness: &str) -> Vec<(Option<String>, PathBuf)> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::paths::home_os().map(PathBuf::from);
     let profiles = |provider: &str| {
         profiles_on_disk()
             .into_iter()

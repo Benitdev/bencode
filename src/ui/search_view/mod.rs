@@ -180,7 +180,7 @@ impl BenCodeApp {
         self.search.corpus = Some(Arc::new(Corpus {
             sessions: self.sessions.clone(),
             projects: self.recent_projects.clone(),
-            home: std::env::var("HOME").unwrap_or_default(),
+            home: bencode_core::paths::home_var().unwrap_or_default(),
         }));
         self.search_modal_input
             .update(cx, |input, cx| input.set_text("", cx));

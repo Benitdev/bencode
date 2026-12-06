@@ -42,7 +42,7 @@ pub enum ImportOutcome {
 /// Imports once: nothing happens when BenCode already has a database, or
 /// when there is nothing to bring. Blocking; run before the database opens.
 pub fn import_once() -> ImportOutcome {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let Some(home) = bencode_core::paths::home_os().map(PathBuf::from) else {
         return ImportOutcome::Nothing;
     };
     let Some(db) = crate::storage::db_path() else {

@@ -8,17 +8,38 @@
 //! daemon runs the agents and keeps each run's events on disk, so a turn
 //! goes on when SSH drops or the app quits, and the app picks it up again.
 
+//!
+//! The daemon's socket, locks and sessions are Unix's; a Windows machine
+//! is reached from the app, not served as a host, so there the binary only
+//! says so.
+
+#[cfg(unix)]
 mod daemon;
+#[cfg(unix)]
 mod dirs;
+#[cfg(unix)]
 mod ops;
+#[cfg(unix)]
 mod proxy;
+#[cfg(unix)]
 mod runs;
+#[cfg(unix)]
 mod session;
 
 use std::process::ExitCode;
 
+#[cfg(not(unix))]
+fn main() -> ExitCode {
+    eprintln!(
+        "bencode-host runs on Linux and macOS; install it on the machine BenCode connects to"
+    );
+    ExitCode::FAILURE
+}
+
+#[cfg(unix)]
 const USAGE: &str = "usage: bencode-host <connect | daemon | status | stop | --version>";
 
+#[cfg(unix)]
 fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     let code = match args.next().as_deref() {

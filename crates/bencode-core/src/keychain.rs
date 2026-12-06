@@ -3,7 +3,7 @@
 //! to five seconds: call it on a background executor.
 
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -76,7 +76,7 @@ fn run_command_with_input(
     input: Option<&str>,
     timeout: Duration,
 ) -> Result<Output, String> {
-    let mut child = Command::new(program)
+    let mut child = crate::platform::command(program)
         .args(args)
         .stdin(if input.is_some() {
             Stdio::piped()
@@ -173,11 +173,10 @@ pub fn delete_claude_credentials(config_dir: &std::path::Path) -> Result<(), Str
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn large_output_drains_without_deadlock_and_timeouts_reap() {
         // Output > 64 KiB (larger than macOS pipe buffer) must drain cleanly.

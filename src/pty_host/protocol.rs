@@ -38,6 +38,7 @@ pub enum Frame {
 
 /// `Attach`'s payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub struct AttachRequest {
     pub id: String,
     /// Where a new session's shell starts.
@@ -50,6 +51,7 @@ pub struct AttachRequest {
 
 /// `Attached`'s payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub struct Attached {
     /// The process the session started (`login` on macOS).
     pub pid: u32,

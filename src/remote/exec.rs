@@ -6,8 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write as _};
-use std::os::unix::process::ExitStatusExt as _;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use bencode_core::remote::protocol::{B64, ExecOutput, Program, Request};
@@ -86,12 +85,12 @@ impl Cmd {
     fn local_output(self) -> io::Result<Output> {
         let mut command = match self.program {
             Program::Git => {
-                let mut git = Command::new(bencode_core::git_cli::program());
+                let mut git = bencode_core::platform::command(bencode_core::git_cli::program());
                 // Hooks run the user's tools (`php`, `npx`), which a Finder app's PATH lacks.
                 git.env("PATH", bencode_core::login_path::path());
                 git
             }
-            Program::Gh => Command::new(self.program.binary()),
+            Program::Gh => bencode_core::platform::command(self.program.binary()),
         };
         command.args(&self.leading);
         match (self.program, &self.cwd) {
@@ -178,14 +177,30 @@ impl Cmd {
             )
             .map_err(io::Error::other)?;
         Ok(Output {
-            // A command the host had to kill reads as killed by a signal.
-            status: match out.status {
-                Some(code) => std::process::ExitStatus::from_raw((code & 0xff) << 8),
-                None => std::process::ExitStatus::from_raw(9),
-            },
+            status: remote_status(out.status),
             stdout: out.stdout.0,
             stderr: out.stderr.0,
         })
+    }
+}
+
+/// The status a host's exit code reads as here; a command the host had to
+/// kill (`None`) reads as killed by a signal (on Windows, as ended by
+/// Ctrl+C, `STATUS_CONTROL_C_EXIT`).
+fn remote_status(code: Option<i32>) -> std::process::ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        match code {
+            Some(code) => std::process::ExitStatus::from_raw((code & 0xff) << 8),
+            None => std::process::ExitStatus::from_raw(9),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt as _;
+        const STATUS_CONTROL_C_EXIT: u32 = 0xC000_013A;
+        std::process::ExitStatus::from_raw(code.map_or(STATUS_CONTROL_C_EXIT, |code| code as u32))
     }
 }
 
@@ -209,9 +224,10 @@ mod tests {
 
     #[test]
     fn exit_codes_survive_the_round_trip() {
-        let status = std::process::ExitStatus::from_raw((1 & 0xff) << 8);
-        assert_eq!(status.code(), Some(1));
-        assert!(std::process::ExitStatus::from_raw(9).code().is_none());
+        assert_eq!(remote_status(Some(1)).code(), Some(1));
+        assert!(!remote_status(None).success());
+        #[cfg(unix)]
+        assert!(remote_status(None).code().is_none());
     }
 
     #[test]

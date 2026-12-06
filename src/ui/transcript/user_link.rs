@@ -138,7 +138,7 @@ fn state_color(label: &str, cx: &App) -> gpui::Hsla {
 /// gone (MonoCode `gh_root`).
 fn gh_root(cwd: &str) -> PathBuf {
     if !crate::remote::is_remote(cwd) && !std::path::Path::new(cwd).is_dir() {
-        return std::env::var_os("HOME").map_or_else(std::env::temp_dir, PathBuf::from);
+        return bencode_core::paths::home_os().map_or_else(std::env::temp_dir, PathBuf::from);
     }
     PathBuf::from(cwd)
 }

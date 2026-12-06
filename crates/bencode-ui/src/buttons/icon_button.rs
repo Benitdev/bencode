@@ -102,7 +102,7 @@ impl IconButton {
 
     /// Names what the icon does, on hover.
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
-        self.tooltip = Some(text.into());
+        self.tooltip = Some(crate::typography::keys::platform_shared(text));
         self
     }
 

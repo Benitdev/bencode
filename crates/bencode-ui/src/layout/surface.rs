@@ -69,7 +69,7 @@ impl CardHeader {
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
+        self.description = Some(crate::typography::keys::platform_shared(text));
         self
     }
 
@@ -242,7 +242,7 @@ impl Section {
     }
 
     pub fn description(mut self, text: impl Into<SharedString>) -> Self {
-        self.description = Some(text.into());
+        self.description = Some(crate::typography::keys::platform_shared(text));
         self
     }
 

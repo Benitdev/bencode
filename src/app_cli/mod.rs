@@ -25,8 +25,6 @@ pub mod notes;
 mod report;
 pub mod server;
 
-use std::io::Read as _;
-
 const ARG: &str = "app";
 
 /// Runs the CLI when `main` was started as `bencode app …`; returns the
@@ -62,7 +60,7 @@ fn quoted(value: &str) -> String {
 /// `bytes` from the system's random source, as hex.
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
-    let read = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf));
+    let read = bencode_core::platform::random_bytes(&mut buf);
     if let Err(err) = read {
         // Never a predictable credential: the time and pid at least differ.
         log::error!("no random source ({err}); falling back to the clock");

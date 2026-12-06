@@ -182,8 +182,8 @@ fn fill_status(tree: &mut Worktree, has_remotes: bool) {
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
-    let a = a.canonicalize().unwrap_or_else(|_| a.to_path_buf());
-    let b = b.canonicalize().unwrap_or_else(|_| b.to_path_buf());
+    let a = bencode_core::platform::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let b = bencode_core::platform::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
     a == b
 }
 
@@ -384,7 +384,6 @@ pub fn head_commit_time(path: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     #[test]
     fn parse_porcelain_worktrees_output() {
@@ -426,7 +425,7 @@ mod tests {
     }
 
     fn run(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let output = bencode_core::platform::command("git")
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
@@ -457,7 +456,7 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&base).unwrap();
-        let base = base.canonicalize().unwrap();
+        let base = bencode_core::platform::canonicalize(&base).unwrap();
         let main = base.join("project");
         std::fs::create_dir_all(&main).unwrap();
         run(&main, &["init", "-q"]);

@@ -64,7 +64,7 @@ impl Choice {
 
     /// Quiet text at the row's end, such as a count or a shortcut.
     pub fn note(mut self, note: impl Into<SharedString>) -> Self {
-        self.note = Some(note.into());
+        self.note = Some(crate::typography::keys::platform_shared(note));
         self
     }
 }

@@ -5,7 +5,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -183,7 +183,7 @@ fn latest_version(feed: Feed) -> Result<String> {
 
 /// Grok's own `config.toml`; empty when it has none.
 fn grok_config() -> String {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = crate::paths::home_os() else {
         return String::new();
     };
     std::fs::read_to_string(Path::new(&home).join(".grok/config.toml")).unwrap_or_default()
@@ -229,7 +229,7 @@ fn run_while(
     timeout: Duration,
     mut keep_going: impl FnMut() -> bool,
 ) -> Result<Option<Ended>> {
-    let mut child = Command::new(program)
+    let mut child = crate::platform::program_command(program)
         .args(args)
         .env("PATH", child_path(program))
         .stdin(Stdio::null())

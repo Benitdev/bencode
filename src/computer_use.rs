@@ -791,7 +791,7 @@ fn open_app(bundle_id: &str, grant: &Grant) -> Result<Option<windows::Window>> {
     let pid = if let Some(pid) = try_activate_running(bundle_id) {
         Some(pid)
     } else {
-        let mut child = std::process::Command::new("/usr/bin/open")
+        let mut child = bencode_core::platform::command("/usr/bin/open")
             .args(["-b", bundle_id])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

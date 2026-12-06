@@ -7,7 +7,7 @@
 //! Runs a process and blocks; use the background executor.
 
 use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -241,7 +241,7 @@ pub(crate) fn run_claude_on(
     })?;
     // Not per-thread (the Changes panel), so the default account, as in
     // MonoCode's `generateCommitMessage`.
-    let mut child = Command::new(&claude)
+    let mut child = bencode_core::platform::program_command(&claude)
         .current_dir(cwd)
         .args(claude_text_args(model))
         .env("PATH", crate::harness::process::child_path(&claude))

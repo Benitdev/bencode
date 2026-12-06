@@ -243,6 +243,9 @@ fn spawn_attached(session: &str, cwd: &str, cx: &mut Context<Terminal>) -> Termi
             log::warn!("terminal in {cwd}: {err}");
             return Terminal::replay(format!("{err}\r\n").as_bytes(), 80, 24, cx);
         }
+        // No terminal host on Windows: the tab's shell is its own, and
+        // ends with the app.
+        None if cfg!(windows) => None,
         None => crate::pty_host::attach_command(session, cwd)
             .inspect_err(|err| {
                 log::error!("terminal {session}: {err:#}; a shell of its own instead")
@@ -361,6 +364,12 @@ impl BenCodeApp {
     ) -> u64 {
         let cwd = cwd.to_string();
         let entity = cx.new(|cx| spawn_attached(&session, &cwd, cx));
+        // Without the host, the shell is the pseudo-terminal's own process.
+        let pid = if cfg!(windows) {
+            entity.read(cx).pid()
+        } else {
+            pid
+        };
         let view = cx.new(|_| ime::TerminalIme::new(entity.clone()));
         let id = self.terminals_mut(cx, |docks| {
             docks.next_id += 1;
@@ -628,7 +637,9 @@ impl BenCodeApp {
                 .justify_center()
                 .text_size(Text::Base.px())
                 .text_color(cx.theme().colors.fg_muted)
-                .child("No terminal. Press ⌘` to open one.")
+                .child(bencode_ui::typography::keys::platform_shared(
+                    "No terminal. Press ⌘` to open one.",
+                ))
                 .into_any_element(),
         };
         let glass = self.glass(cx);

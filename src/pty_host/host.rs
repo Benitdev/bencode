@@ -545,7 +545,7 @@ fn shell_command(user: &ShellUser) -> Command {
     let name = user.shell.rsplit('/').next().unwrap_or("zsh");
     let exec = format!("exec -a -{name} {}", user.shell);
     let hushed = Path::new(&user.home).join(".hushlogin").exists();
-    let mut command = Command::new("/usr/bin/login");
+    let mut command = bencode_core::platform::command("/usr/bin/login");
     command.args([
         if hushed { "-qflp" } else { "-flp" },
         &user.name,
@@ -558,7 +558,7 @@ fn shell_command(user: &ShellUser) -> Command {
 
 #[cfg(not(target_os = "macos"))]
 fn shell_command(user: &ShellUser) -> Command {
-    Command::new(&user.shell)
+    bencode_core::platform::command(&user.shell)
 }
 
 #[cfg(test)]

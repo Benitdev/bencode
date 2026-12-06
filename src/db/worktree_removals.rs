@@ -44,7 +44,7 @@ pub struct SessionBeforeRemoval {
 }
 
 pub(crate) fn expand_home(path: &str) -> PathBuf {
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let home = || bencode_core::paths::home_os().map(PathBuf::from);
     if path == "~" {
         return home().unwrap_or_else(|| PathBuf::from(path));
     }

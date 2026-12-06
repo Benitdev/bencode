@@ -68,7 +68,12 @@ impl BenCodeApp {
                 .map_or(crate::app::summon::SUMMON_OFF, |key| key.id);
             let keys = crate::app::summon::SUMMON_KEYS
                 .iter()
-                .map(|key| Choice::new(key.id, key.label))
+                .map(|key| {
+                    Choice::new(
+                        key.id,
+                        bencode_ui::typography::keys::platform_shared(key.label),
+                    )
+                })
                 .chain([Choice::new(crate::app::summon::SUMMON_OFF, "Off")]);
             let picker = Select::new("bot-summon-key", keys)
                 .size(ControlSize::Sm)

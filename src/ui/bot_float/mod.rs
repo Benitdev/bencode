@@ -338,7 +338,7 @@ impl BotFloat {
                 }
                 // MonoCode `onPaste`: images and files on the clipboard
                 // attach instead of pasting as text.
-                if key == "v" && modifiers.platform && !modifiers.shift {
+                if key == "v" && modifiers.secondary(cx) && !modifiers.shift {
                     let attached = weak.update(cx, |this, cx| this.paste_files(cx));
                     if matches!(attached, Ok(true)) {
                         cx.stop_propagation();

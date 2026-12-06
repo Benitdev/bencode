@@ -42,7 +42,7 @@ pub fn shell_quote(value: &str) -> String {
 /// authenticated connection between a setup's steps, so a password is
 /// asked for once.
 pub fn command(machine: &Machine, interactive: bool, master: Option<&Path>) -> Command {
-    let mut command = Command::new("ssh");
+    let mut command = bencode_core::platform::command("ssh");
     command.args([
         "-T",
         "-o",

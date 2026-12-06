@@ -42,7 +42,7 @@ impl AccountIdentity {
 /// `provider`'s signed-in identity for `account` (None is the default
 /// profile); None when the profile is not signed in.
 pub fn read(provider: &str, account: Option<&AccountProfile>) -> Option<AccountIdentity> {
-    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    let home = || crate::paths::home_os().map(PathBuf::from);
     let dir = account.map(|account| account.dir.clone());
     match provider {
         "claude" => {

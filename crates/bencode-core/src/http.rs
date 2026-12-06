@@ -5,7 +5,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -89,7 +89,7 @@ pub fn download(
 
 /// Runs curl on `config` (given on stdin) and returns what it printed.
 fn curl(config: &str) -> Result<String> {
-    let mut child = Command::new("curl")
+    let mut child = crate::platform::command("curl")
         // -q: no ~/.curlrc, so nothing there can reshape the output.
         .args(["-q", "--silent", "--show-error", "--config", "-"])
         .stdin(Stdio::piped())

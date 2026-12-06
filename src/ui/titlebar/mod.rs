@@ -11,6 +11,8 @@
 
 mod bot;
 pub mod tabs;
+#[cfg(windows)]
+mod window_controls;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -1162,7 +1164,8 @@ impl BenCodeApp {
         }
         self.sync_title_strip(&all, window);
         let (pins, tabs): (Vec<TitleTab>, Vec<TitleTab>) = all.into_iter().partition(|t| t.pinned);
-        self.window_drag_region(div(), cx)
+        let bar = self
+            .window_drag_region(div(), cx)
             .flex()
             .items_stretch()
             .h(crate::ui::scale::px(crate::ui::sidebar::TITLEBAR_HEIGHT)) // MonoCode `h-10`
@@ -1178,7 +1181,11 @@ impl BenCodeApp {
             .children((!pins.is_empty()).then(|| self.render_pinned_tabs(&pins, cx)))
             .child(self.render_tab_strip(&tabs, cx))
             .children(self.render_tab_menu(cx))
-            .child(self.render_titlebar_trailing(cx))
+            .child(self.render_titlebar_trailing(cx));
+        // Windows draws no caption buttons over a transparent title bar.
+        #[cfg(windows)]
+        let bar = bar.child(self.render_window_controls(window, cx));
+        bar
     }
 
     /// With the navigator hidden the title bar takes over its traffic-light
@@ -1197,9 +1204,14 @@ impl BenCodeApp {
             .gap_0p5()
             .when(rail_hidden, |el| el.px_1p5())
             .when(self.compact_title_bar(), |el| {
-                el.pl(crate::ui::scale::real_px(70.0))
-                    .pr(px(4.0))
-                    .children(self.history_buttons("titlebar", cx))
+                // Room for the traffic lights; elsewhere only an inset.
+                el.pl(crate::ui::scale::real_px(if cfg!(target_os = "macos") {
+                    70.0
+                } else {
+                    8.0
+                }))
+                .pr(px(4.0))
+                .children(self.history_buttons("titlebar", cx))
             })
             .when(rail_hidden && cfg!(target_os = "macos"), |el| {
                 el.child(div().w(TRAFFIC_LIGHT_SPACE))

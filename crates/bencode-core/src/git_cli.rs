@@ -47,7 +47,7 @@ fn developer_git() -> Option<PathBuf> {
 /// `git` with BenCode's options, run where the caller says. For a launch
 /// outside any repository (`diff --no-index`); the others use `command`.
 pub fn base_command() -> Command {
-    let mut cmd = Command::new(program());
+    let mut cmd = crate::platform::command(program());
     cmd.args(["-c", "core.quotepath=false", "-c", "color.ui=never"])
         // Status polling from the UI must not fight other git processes for index.lock.
         .env("GIT_OPTIONAL_LOCKS", "0")

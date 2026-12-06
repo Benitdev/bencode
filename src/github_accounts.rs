@@ -100,7 +100,7 @@ fn parse_accounts(json: &str) -> Result<Vec<Account>, String> {
 
 /// The accounts `gh` is signed in with, the active one first.
 pub fn list() -> Result<Vec<Account>, String> {
-    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
+    let home = bencode_core::paths::home_os().unwrap_or_else(|| "/".into());
     let json = crate::github::run_gh(
         Path::new(&home),
         &["auth", "status", "--json", "hosts"],
@@ -135,7 +135,7 @@ fn token(login: &str) -> Option<String> {
     if let Some(token) = state()?.tokens.get(login).cloned() {
         return Some(token);
     }
-    let home = std::env::var_os("HOME").unwrap_or_else(|| "/".into());
+    let home = bencode_core::paths::home_os().unwrap_or_else(|| "/".into());
     let args = ["auth", "token", "--hostname", HOST, "--user", login];
     match crate::github::run_gh(Path::new(&home), &args, None) {
         Ok(token) if !token.is_empty() => {

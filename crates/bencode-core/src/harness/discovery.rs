@@ -13,7 +13,6 @@
 //! on a background executor.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -49,7 +48,7 @@ pub fn discover_for(
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+    crate::paths::home_os().map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 fn str_field<'a>(rec: &'a Value, key: &str) -> Option<&'a str> {
@@ -71,7 +70,7 @@ fn discover_claude(account: Option<&AccountProfile>) -> Result<Vec<ModelOption>>
         );
     }
     let program = HarnessResolver::resolve_claude().context("Claude Code is not installed")?;
-    let mut command = Command::new(program);
+    let mut command = crate::platform::program_command(program);
     command.args([
         "-p",
         "--output-format",
@@ -463,7 +462,7 @@ fn discover_antigravity() -> Result<Vec<ModelOption>> {
     // Kept, so a turn's launch need not ask.
     crate::harness::antigravity::speaks_acp(&program);
     let out = run_to_end(
-        Command::new(program).arg("models"),
+        crate::platform::program_command(program).arg("models"),
         &home(),
         DISCOVERY_TIMEOUT,
     )?;
@@ -503,7 +502,7 @@ fn discover_grok() -> Result<Vec<ModelOption>> {
         Err(err) => log::debug!("grok ACP catalog: {err:#}"),
     }
     let out = run_to_end(
-        Command::new(&program).arg("models"),
+        crate::platform::program_command(&program).arg("models"),
         &home(),
         DISCOVERY_TIMEOUT,
     )?;
@@ -513,7 +512,7 @@ fn discover_grok() -> Result<Vec<ModelOption>> {
 fn discover_grok_acp(program: &std::path::Path) -> Result<Vec<ModelOption>> {
     let home = home();
     let mut probe = LineProbe::spawn(
-        Command::new(program).args(grok::probe_args()),
+        crate::platform::program_command(program).args(grok::probe_args()),
         &home,
         DISCOVERY_TIMEOUT,
     )?;
@@ -579,12 +578,12 @@ fn discover_opencode() -> Result<Vec<ModelOption>> {
         return discover_opencode_v2(&program);
     }
     let models = run_to_end(
-        Command::new(&program).args(["models", "--verbose"]),
+        crate::platform::program_command(&program).args(["models", "--verbose"]),
         &home(),
         DISCOVERY_TIMEOUT,
     )?;
     let agents = match run_to_end(
-        Command::new(&program).args(["agent", "list"]),
+        crate::platform::program_command(&program).args(["agent", "list"]),
         &home(),
         DISCOVERY_TIMEOUT,
     ) {
@@ -604,7 +603,7 @@ fn discover_opencode() -> Result<Vec<ModelOption>> {
 fn discover_opencode_v2(program: &std::path::Path) -> Result<Vec<ModelOption>> {
     let api = |path: &str| {
         run_to_end(
-            Command::new(program).args(["api", "--standalone", "GET", path]),
+            crate::platform::program_command(program).args(["api", "--standalone", "GET", path]),
             &home(),
             DISCOVERY_TIMEOUT,
         )

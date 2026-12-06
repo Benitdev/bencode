@@ -176,7 +176,9 @@ impl BenCodeApp {
                     cx,
                 )
                 .icon(
-                    "Reload (⌘⇧R or ⇧-click skips the cache)",
+                    bencode_ui::typography::keys::platform_shared(
+                        "Reload (⌘⇧R or ⇧-click skips the cache)",
+                    ),
                     move |this, event, _, cx| this.browser_reload(id, event.modifiers().shift, cx),
                 )
                 .disabled(!has_page),

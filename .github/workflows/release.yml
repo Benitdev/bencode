@@ -1,8 +1,9 @@
 name: Release
 
 # Pushing a tag `vX.Y.Z` (matching Cargo.toml's version) builds
-# BenCode-arm64.dmg and BenCode-x86_64.dmg and publishes them as a GitHub
-# Release, with that version's CHANGELOG.md section as the notes. A tag with
+# BenCode-arm64.dmg, BenCode-x86_64.dmg and BenCode-x86_64.windows.zip and
+# publishes them as a GitHub Release, with that version's CHANGELOG.md
+# section as the notes. A tag with
 # a hyphen (v0.2.0-beta.1) is a pre-release. Running the workflow by hand only
 # builds the dmg and keeps it as a workflow artifact; every build also
 # packages BenCode Host for macOS and Linux (packaging/host/package.sh),
@@ -38,6 +39,9 @@ jobs:
   macos:
     runs-on: macos-latest
     timeout-minutes: 120
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      developer_id: ${{ steps.identity.outputs.developer_id }}
     env:
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
       # Auto-update: the release key's two halves (docs/releasing.md).
@@ -105,6 +109,10 @@ jobs:
           fi
           echo "MACOS_SIGNING_IDENTITY=$identity" >>"$GITHUB_ENV"
 
+      - name: Record the signing identity
+        id: identity
+        run: echo "developer_id=${DEVELOPER_ID:-false}" >>"$GITHUB_OUTPUT"
+
       - name: Check the update key
         if: env.UPDATES == 'true' || env.HAS_UPDATE_PUBKEY == 'true'
         run: |
@@ -150,11 +158,94 @@ jobs:
             target/bundle/latest.json
           if-no-files-found: error
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_RELEASE_LTO: ${{ inputs.quick == false && 'fat' || 'thin' }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.quick == false && '1' || '16' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+      - name: Build the zip
+        env:
+          BENCODE_UPDATE_PUBKEY: ${{ vars.BENCODE_UPDATE_PUBKEY }}
+        run: packaging/windows/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BenCode-windows
+          path: |
+            target/bundle/BenCode-*.windows.zip
+            target/bundle/BenCode-*.windows.zip.sha256
+          if-no-files-found: error
+
+  # Signs the Windows zip with the release key, adds it to latest.json
+  # (written by the macOS job) and publishes everything; tags only.
+  publish:
+    if: github.ref_type == 'tag'
+    needs: [macos, windows]
+    runs-on: macos-latest
+    env:
+      UPDATES: ${{ secrets.MINISIGN_SECRET_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: BenCode-${{ needs.macos.outputs.version }}
+          path: target/bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: BenCode-windows
+          path: target/bundle
+      - name: Sign the Windows update
+        if: env.UPDATES == 'true'
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          BENCODE_UPDATE_PUBKEY: ${{ vars.BENCODE_UPDATE_PUBKEY }}
+          VERSION: ${{ needs.macos.outputs.version }}
+        run: |
+          brew list minisign >/dev/null 2>&1 || brew install minisign
+          key_file="$RUNNER_TEMP/minisign.key"
+          printf '%s\n' "$MINISIGN_SECRET_KEY" >"$key_file"
+          archive=target/bundle/BenCode-x86_64.windows.zip
+          minisign -S -s "$key_file" -m "$archive" -x "$archive.minisig" -t "BenCode $VERSION (windows-x86_64)"
+          rm -f "$key_file"
+          # The public half as a key line or a whole .pub file.
+          public_key="$(printf '%s\n' "$BENCODE_UPDATE_PUBKEY" | tr -d '\r' | grep -v '^untrusted comment:' | grep -v '^[[:space:]]*$' | tail -n 1 | tr -d '[:space:]')"
+          minisign -V -P "$public_key" -m "$archive" -x "$archive.minisig"
+          python3 - "$archive" <<'PY'
+          import json, os, sys
+          archive = sys.argv[1]
+          feed_path = "target/bundle/latest.json"
+          feed = json.load(open(feed_path))
+          name = os.path.basename(archive)
+          base = f"https://github.com/Benitdev/bencode/releases/download/v{feed['version']}/"
+          feed["platforms"]["windows-x86_64"] = {
+              "url": base + name,
+              "signature": open(archive + ".minisig").read(),
+              "size": os.path.getsize(archive),
+          }
+          json.dump(feed, open(feed_path, "w"), indent=2)
+          PY
+          cat target/bundle/latest.json
+
       - name: Publish the release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.macos.outputs.version }}
+          DEVELOPER_ID: ${{ needs.macos.outputs.developer_id }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
           # This version's section of CHANGELOG.md: from its "## [x.y.z]"
@@ -171,6 +262,10 @@ jobs:
 
           - **Apple Silicon** (M1 and later): `BenCode-arm64.dmg`
           - **Intel**: `BenCode-x86_64.dmg`
+          - **Windows** (10 1809 or later, x64): `BenCode-x86_64.windows.zip`. Unzip it
+            anywhere you can write (say `%LOCALAPPDATA%\Programs`) and run
+            `BenCode\bencode.exe`; it updates itself in that folder. The build is not
+            code-signed, so SmartScreen asks once: **More info › Run anyway**.
           EOF
           if [[ "${DEVELOPER_ID:-}" != true ]]; then
             cat >>"$notes" <<'EOF'
@@ -191,11 +286,13 @@ jobs:
           fi
           # The host packages Settings › Connections installs on a machine.
           assets=(target/bundle/BenCode-*.dmg target/bundle/BenCode-*.dmg.sha256
+            target/bundle/BenCode-*.windows.zip target/bundle/BenCode-*.windows.zip.sha256
             target/bundle/bencode-host-*.tar.gz target/bundle/bencode-host-*.tar.gz.sha256)
           # The update archives and the feed the app checks (latest.json is
           # read from the newest release, so it ships with every one).
           if [[ "$UPDATES" == true ]]; then
-            assets+=(target/bundle/BenCode-*.app.tar.gz target/bundle/BenCode-*.app.tar.gz.minisig target/bundle/latest.json)
+            assets+=(target/bundle/BenCode-*.app.tar.gz target/bundle/BenCode-*.app.tar.gz.minisig
+              target/bundle/BenCode-*.windows.zip.minisig target/bundle/latest.json)
           fi
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
             --title "BenCode $VERSION" --notes-file "$notes" --verify-tag "${flags[@]}"

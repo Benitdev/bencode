@@ -73,3 +73,22 @@ jobs:
         run: cargo clippy --locked -p bencode-core -p bencode-host --all-targets -- -D warnings
       - name: Test (core + host)
         run: cargo test --locked -p bencode-core -p bencode-host
+
+  check-windows:
+    # The Windows build: GPUI's DirectX backend, WebView2, ConPTY.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --locked

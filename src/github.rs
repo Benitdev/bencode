@@ -5,7 +5,6 @@
 //! Every call runs `gh` and blocks; use the background executor.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -88,7 +87,7 @@ fn run_gh_inner(
     use std::io::Write as _;
     use std::process::Stdio;
     let program = gh_path().ok_or_else(|| "GitHub CLI (`gh`) is not installed.".to_string())?;
-    let mut command = Command::new(program);
+    let mut command = bencode_core::platform::command(program);
     if let Some(token) = token {
         command.env("GH_TOKEN", token);
     }
@@ -147,7 +146,7 @@ pub fn status() -> Status {
     let Some(program) = gh_path() else {
         return Status::NotInstalled;
     };
-    let signed_in = Command::new(program)
+    let signed_in = bencode_core::platform::command(program)
         .args(["auth", "status", "--active", "--hostname", "github.com"])
         .env("GH_PROMPT_DISABLED", "1")
         .output()

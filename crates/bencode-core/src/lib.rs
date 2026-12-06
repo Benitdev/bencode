@@ -12,6 +12,7 @@ pub mod keychain;
 pub mod login_path;
 pub mod mcp;
 pub mod paths;
+pub mod platform;
 pub mod remote;
 pub mod search;
 pub mod tree;

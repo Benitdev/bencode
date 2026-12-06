@@ -143,31 +143,55 @@ pub struct OpenInBrowser(pub String);
 
 /// Shortcuts, matching MonoCode's menu accelerators and its workspace keys
 /// (`workspace/model/tabKeys.ts`).
+/// A chord with the platform's primary modifier, as `KeyBinding::new`
+/// needs it: a static string with explicit modifiers (it rejects GPUI's
+/// `secondary-`). ⌘ on the Mac, Ctrl elsewhere.
+macro_rules! secondary {
+    ($rest:literal) => {
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $rest)
+        } else {
+            concat!("ctrl-", $rest)
+        }
+    };
+}
+
 pub(crate) fn keymap() -> Vec<KeyBinding> {
     let mut keys = vec![
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new(secondary!("q"), Quit, None),
+        KeyBinding::new(secondary!(","), OpenSettings, None),
         #[cfg(target_os = "macos")]
-        KeyBinding::new("cmd-alt-.", StopComputerUse, None),
-        KeyBinding::new("cmd-k", Search, None),
-        KeyBinding::new("cmd-t", NewThread, None),
-        KeyBinding::new("cmd-w", CloseActive, None),
-        KeyBinding::new("cmd-s", Save, None),
-        KeyBinding::new("cmd-o", OpenProject, None),
+        KeyBinding::new(secondary!("alt-."), StopComputerUse, None),
+        KeyBinding::new(secondary!("k"), Search, None),
+        KeyBinding::new(secondary!("t"), NewThread, None),
+        KeyBinding::new(secondary!("w"), CloseActive, None),
+        KeyBinding::new(secondary!("s"), Save, None),
+        KeyBinding::new(secondary!("o"), OpenProject, None),
         KeyBinding::new("escape", CloseView, None),
-        KeyBinding::new("cmd-.", SwitchModel, None),
-        KeyBinding::new("cmd-f", FindInConversation, None),
-        KeyBinding::new("cmd-l", FocusPrompt, None),
-        KeyBinding::new("cmd-shift-f", FindInProject, None),
-        KeyBinding::new("cmd-p", GoToFile, None),
-        KeyBinding::new("cmd-shift-p", CommandPalette, None),
-        KeyBinding::new("cmd-alt-h", ShowFileHistory, None),
+        KeyBinding::new(secondary!("."), SwitchModel, None),
+        KeyBinding::new(secondary!("f"), FindInConversation, None),
+        KeyBinding::new(secondary!("l"), FocusPrompt, None),
+        KeyBinding::new(secondary!("shift-f"), FindInProject, None),
+        KeyBinding::new(secondary!("p"), GoToFile, None),
+        KeyBinding::new(secondary!("shift-p"), CommandPalette, None),
+        KeyBinding::new(secondary!("alt-h"), ShowFileHistory, None),
         KeyBinding::new("f12", GoToDefinition, None),
-        KeyBinding::new("cmd-g", FindNext, None),
-        KeyBinding::new("cmd-shift-g", FindPrevious, None),
+        KeyBinding::new(secondary!("g"), FindNext, None),
+        // Windows keeps Ctrl+Shift+G for Changes (Source Control, as VS
+        // Code) and finds with F3 / Shift+F3.
+        #[cfg(target_os = "macos")]
+        KeyBinding::new(secondary!("shift-g"), FindPrevious, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("f3", FindNext, None),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("shift-f3", FindPrevious, None),
         // MonoCode "Composer: Toggle Workspace", only in a new thread's
         // composer; deeper than the global ⌘⇧G, so it wins there.
-        KeyBinding::new("cmd-shift-g", ToggleWorkspaceMode, Some("DraftComposer")),
+        KeyBinding::new(
+            secondary!("shift-g"),
+            ToggleWorkspaceMode,
+            Some("DraftComposer"),
+        ),
         // The Inbox list, while it has focus.
         // MonoCode `PromptOutline`: the rail is one tab stop; arrows walk it.
         KeyBinding::new("down", OutlineNext, Some("PromptOutline")),
@@ -178,8 +202,12 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
         KeyBinding::new("up", InboxPrevious, Some("InboxList")),
         KeyBinding::new("j", InboxNext, Some("InboxList")),
         KeyBinding::new("k", InboxPrevious, Some("InboxList")),
-        KeyBinding::new("cmd-enter", InboxSendToAgent, Some("InboxList")),
-        KeyBinding::new("cmd-shift-enter", InboxChatWithBot, Some("InboxList")),
+        KeyBinding::new(secondary!("enter"), InboxSendToAgent, Some("InboxList")),
+        KeyBinding::new(
+            secondary!("shift-enter"),
+            InboxChatWithBot,
+            Some("InboxList"),
+        ),
         KeyBinding::new("o", InboxOpenInTracker, Some("InboxList")),
         KeyBinding::new("b", InboxOpenBeside, Some("InboxList")),
         KeyBinding::new("/", InboxFocusFilter, Some("InboxList")),
@@ -198,93 +226,100 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
         // Deeper than the global Esc: the filter field hands the keyboard
         // back to the list instead of closing the Inbox.
         KeyBinding::new("escape", InboxFocusList, Some("InboxFilter")),
-        KeyBinding::new("cmd-b", ToggleSidebar, None),
-        KeyBinding::new("cmd-shift-b", ToggleInspector, None),
-        KeyBinding::new("cmd-shift-e", ShowExplorer, None),
+        KeyBinding::new(secondary!("b"), ToggleSidebar, None),
+        KeyBinding::new(secondary!("shift-b"), ToggleInspector, None),
+        KeyBinding::new(secondary!("shift-e"), ShowExplorer, None),
         KeyBinding::new("ctrl-shift-g", ShowChanges, None),
-        KeyBinding::new("cmd-[", GoBack, None),
-        KeyBinding::new("cmd-]", GoForward, None),
+        KeyBinding::new(secondary!("["), GoBack, None),
+        KeyBinding::new(secondary!("]"), GoForward, None),
         // MonoCode "View: Zoom In" / "Zoom Out" / "Reset Zoom".
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-shift-=", ZoomIn, None),
-        KeyBinding::new("cmd-0", ZoomReset, None),
-        KeyBinding::new("cmd-j", ToggleTerminal, None),
-        KeyBinding::new("cmd-i", ToggleBot, None),
-        KeyBinding::new("cmd-shift-i", AskBot, None),
-        KeyBinding::new("cmd-shift-o", OpenBrowser, None),
+        KeyBinding::new(secondary!("="), ZoomIn, None),
+        KeyBinding::new(secondary!("+"), ZoomIn, None),
+        KeyBinding::new(secondary!("-"), ZoomOut, None),
+        KeyBinding::new(secondary!("shift-="), ZoomIn, None),
+        KeyBinding::new(secondary!("0"), ZoomReset, None),
+        KeyBinding::new(secondary!("j"), ToggleTerminal, None),
+        KeyBinding::new(secondary!("i"), ToggleBot, None),
+        KeyBinding::new(secondary!("shift-i"), AskBot, None),
+        KeyBinding::new(secondary!("shift-o"), OpenBrowser, None),
         // Chrome's hard reload. A menu item, so it also reaches a page that
         // has the keyboard.
-        KeyBinding::new("cmd-shift-r", ReloadIgnoringCache, None),
-        KeyBinding::new("cmd-`", NewTerminal, None),
+        KeyBinding::new(secondary!("shift-r"), ReloadIgnoringCache, None),
+        KeyBinding::new(secondary!("`"), NewTerminal, None),
         // MonoCode "Terminal: New Tab"; every BenCode terminal is a dock tab.
-        KeyBinding::new("cmd-shift-`", NewTerminal, None),
-        KeyBinding::new("cmd-~", NewTerminal, None),
+        KeyBinding::new(secondary!("shift-`"), NewTerminal, None),
+        KeyBinding::new(secondary!("~"), NewTerminal, None),
         // MonoCode's terminal split is ⇧⌘J; BenCode's terminals split in
         // the dock, and this moves the dock's one beside the chat.
-        KeyBinding::new("cmd-shift-j", MoveTerminalToTab, None),
-        KeyBinding::new("cmd-d", SplitRight, None),
-        KeyBinding::new("cmd-shift-d", SplitDown, None),
-        KeyBinding::new("cmd-alt-left", FocusLeft, None),
-        KeyBinding::new("cmd-alt-right", FocusRight, None),
-        KeyBinding::new("cmd-alt-up", FocusUp, None),
-        KeyBinding::new("cmd-alt-down", FocusDown, None),
-        KeyBinding::new("cmd-alt-s", SwapFilePaneSide, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new(secondary!("shift-j"), MoveTerminalToTab, None),
+        KeyBinding::new(secondary!("d"), SplitRight, None),
+        KeyBinding::new(secondary!("shift-d"), SplitDown, None),
+        KeyBinding::new(secondary!("alt-left"), FocusLeft, None),
+        KeyBinding::new(secondary!("alt-right"), FocusRight, None),
+        KeyBinding::new(secondary!("alt-up"), FocusUp, None),
+        KeyBinding::new(secondary!("alt-down"), FocusDown, None),
+        KeyBinding::new(secondary!("alt-s"), SwapFilePaneSide, None),
+        KeyBinding::new(secondary!("shift-]"), NextTab, None),
+        KeyBinding::new(secondary!("shift-["), PreviousTab, None),
         // The same chords as the layout reports them with Shift held.
-        KeyBinding::new("cmd-}", NextTab, None),
-        KeyBinding::new("cmd-{", PreviousTab, None),
+        KeyBinding::new(secondary!("}"), NextTab, None),
+        KeyBinding::new(secondary!("{"), PreviousTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
-        KeyBinding::new("cmd-alt-t", CloseOtherTabs, None),
-        KeyBinding::new("cmd-shift-w", CloseAllTabs, None),
-        KeyBinding::new("cmd-shift-a", ArchiveSession, None),
+        KeyBinding::new(secondary!("alt-t"), CloseOtherTabs, None),
+        KeyBinding::new(secondary!("shift-w"), CloseAllTabs, None),
+        KeyBinding::new(secondary!("shift-a"), ArchiveSession, None),
         // Stepping through the sidebar's threads and the rail's projects.
         // A focused text field keeps these chords for its own caret moves.
-        KeyBinding::new("cmd-shift-up", PreviousSession, None),
-        KeyBinding::new("cmd-shift-down", NextSession, None),
-        KeyBinding::new("cmd-up", PreviousSessionInTab, None),
-        KeyBinding::new("cmd-down", NextSessionInTab, None),
-        KeyBinding::new("cmd-shift-left", PreviousProject, None),
-        KeyBinding::new("cmd-shift-right", NextProject, None),
+        KeyBinding::new(secondary!("shift-up"), PreviousSession, None),
+        KeyBinding::new(secondary!("shift-down"), NextSession, None),
+        KeyBinding::new(secondary!("up"), PreviousSessionInTab, None),
+        KeyBinding::new(secondary!("down"), NextSessionInTab, None),
+        KeyBinding::new(secondary!("shift-left"), PreviousProject, None),
+        KeyBinding::new(secondary!("shift-right"), NextProject, None),
         // MonoCode `Project: Move Back/Forward`; the rail is a column.
-        KeyBinding::new("cmd-alt-shift-up", MoveProjectUp, None),
-        KeyBinding::new("cmd-alt-shift-down", MoveProjectDown, None),
+        KeyBinding::new(secondary!("alt-shift-up"), MoveProjectUp, None),
+        KeyBinding::new(secondary!("alt-shift-down"), MoveProjectDown, None),
         // The Agents section's threads, those waiting on you first.
-        KeyBinding::new("cmd-alt-a", NextAgent, None),
-        KeyBinding::new("cmd-alt-shift-a", NextWaitingAgent, None),
+        KeyBinding::new(secondary!("alt-a"), NextAgent, None),
+        KeyBinding::new(secondary!("alt-shift-a"), NextWaitingAgent, None),
         // MonoCode session cards: F2 renames, ⌫ deletes, Esc drops the picks.
         KeyBinding::new("f2", RenameSelectedSession, Some("SessionList")),
         KeyBinding::new("backspace", DeleteSelectedSessions, Some("SessionList")),
         KeyBinding::new("delete", DeleteSelectedSessions, Some("SessionList")),
         KeyBinding::new("escape", ClearSessionSelection, Some("SessionList")),
         // MonoCode Explorer keys on the selection (else the root).
-        KeyBinding::new("cmd-shift-c", TreeCopyPath, Some("FileTree")),
-        KeyBinding::new("cmd-c", TreeCopy, Some("FileTree")),
-        KeyBinding::new("cmd-x", TreeCut, Some("FileTree")),
-        KeyBinding::new("cmd-v", TreePaste, Some("FileTree")),
+        KeyBinding::new(secondary!("shift-c"), TreeCopyPath, Some("FileTree")),
+        KeyBinding::new(secondary!("c"), TreeCopy, Some("FileTree")),
+        KeyBinding::new(secondary!("x"), TreeCut, Some("FileTree")),
+        KeyBinding::new(secondary!("v"), TreePaste, Some("FileTree")),
         KeyBinding::new("f2", TreeRename, Some("FileTree")),
         KeyBinding::new("backspace", TreeDelete, Some("FileTree")),
         KeyBinding::new("delete", TreeDelete, Some("FileTree")),
         KeyBinding::new("escape", TreeClearCut, Some("FileTree")),
         // Transcript text the pointer selected (MonoCode's native ⌘C / ⌘A).
-        KeyBinding::new("cmd-c", TranscriptCopy, Some("Transcript")),
-        KeyBinding::new("cmd-a", TranscriptSelectAll, Some("Transcript")),
+        KeyBinding::new(secondary!("c"), TranscriptCopy, Some("Transcript")),
+        KeyBinding::new(secondary!("a"), TranscriptSelectAll, Some("Transcript")),
         KeyBinding::new("escape", TranscriptClearSelection, Some("Transcript")),
         // A review's lines the pointer selected.
-        KeyBinding::new("cmd-c", DiffCopy, Some("DiffText")),
-        KeyBinding::new("cmd-a", DiffSelectAll, Some("DiffText")),
+        KeyBinding::new(secondary!("c"), DiffCopy, Some("DiffText")),
+        KeyBinding::new(secondary!("a"), DiffSelectAll, Some("DiffText")),
         KeyBinding::new("escape", DiffClearSelection, Some("DiffText")),
         // An Inbox item's text the pointer selected.
-        KeyBinding::new("cmd-c", InboxCopy, Some("InboxText")),
-        KeyBinding::new("cmd-a", InboxSelectAll, Some("InboxText")),
+        KeyBinding::new(secondary!("c"), InboxCopy, Some("InboxText")),
+        KeyBinding::new(secondary!("a"), InboxSelectAll, Some("InboxText")),
         KeyBinding::new("escape", InboxClearSelection, Some("InboxText")),
     ];
     // Spelled out: `KeyBinding::new` takes only static keystrokes.
     let slots = [
-        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8",
+        secondary!("1"),
+        secondary!("2"),
+        secondary!("3"),
+        secondary!("4"),
+        secondary!("5"),
+        secondary!("6"),
+        secondary!("7"),
+        secondary!("8"),
     ];
     keys.extend(
         slots
@@ -292,8 +327,54 @@ pub(crate) fn keymap() -> Vec<KeyBinding> {
             .enumerate()
             .map(|(slot, chord)| KeyBinding::new(chord, ActivateTab(Some(slot)), None)),
     );
-    keys.push(KeyBinding::new("cmd-9", ActivateTab(None), None));
+    keys.push(KeyBinding::new(secondary!("9"), ActivateTab(None), None));
+    keys.extend(shell_keeps_ctrl(&keys));
     keys
+}
+
+/// Off the Mac the app's chords take Ctrl, which a shell reads as control
+/// characters (Ctrl+C, Ctrl+L, Ctrl+R, Ctrl+[ …). In a terminal those go to
+/// the shell: each global Ctrl+key chord is unbound there (`NoAction`), and
+/// the terminal's own Ctrl+Shift chords copy and paste. Ctrl+J still toggles
+/// the terminal, so the keyboard can always leave it.
+fn shell_keeps_ctrl(keys: &[KeyBinding]) -> Vec<KeyBinding> {
+    // Spelled out: `KeyBinding::new` takes only static keystrokes.
+    const CTRL_KEYS: [&str; 29] = [
+        "ctrl-a", "ctrl-b", "ctrl-c", "ctrl-d", "ctrl-e", "ctrl-f", "ctrl-g", "ctrl-h", "ctrl-i",
+        "ctrl-j", "ctrl-k", "ctrl-l", "ctrl-m", "ctrl-n", "ctrl-o", "ctrl-p", "ctrl-q", "ctrl-r",
+        "ctrl-s", "ctrl-t", "ctrl-u", "ctrl-v", "ctrl-w", "ctrl-x", "ctrl-y", "ctrl-z", "ctrl-[",
+        "ctrl-]", "ctrl-\\",
+    ];
+    if cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let mut unbound: Vec<&'static str> = Vec::new();
+    for binding in keys.iter().filter(|binding| binding.predicate().is_none()) {
+        let [stroke] = binding.keystrokes() else {
+            continue;
+        };
+        let stroke = stroke.inner();
+        let m = &stroke.modifiers;
+        if !m.control || m.shift || m.alt || m.platform || stroke.key == "j" {
+            continue;
+        }
+        let chord = format!("ctrl-{}", stroke.key);
+        if let Some(chord) = CTRL_KEYS.iter().find(|known| **known == chord)
+            && !unbound.contains(chord)
+        {
+            unbound.push(chord);
+        }
+    }
+    unbound
+        .into_iter()
+        .map(|chord| {
+            KeyBinding::new(
+                chord,
+                gpui::NoAction,
+                Some(bencode_ui::terminal::KEY_CONTEXT),
+            )
+        })
+        .collect()
 }
 
 /// The first chord `keys` binds to `action` in `context` (`None`: bound
@@ -931,16 +1012,25 @@ mod tests {
     #[test]
     fn chords_are_found_by_action_and_context() {
         let keys = keymap();
-        assert_eq!(chord_for(&keys, &NewThread, None).as_deref(), Some("cmd-t"));
+        // `secondary` is ⌘ on the Mac, Ctrl elsewhere.
+        let primary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
         assert_eq!(
-            chord_for(&keys, &ToggleWorkspaceMode, Some("DraftComposer")).as_deref(),
-            Some("cmd-shift-g")
+            chord_for(&keys, &NewThread, None),
+            Some(format!("{primary}-t"))
+        );
+        assert_eq!(
+            chord_for(&keys, &ToggleWorkspaceMode, Some("DraftComposer")),
+            Some(format!("{primary}-shift-g"))
         );
         // Bound only in the session list, so not found anywhere else.
         assert_eq!(chord_for(&keys, &RenameSelectedSession, None), None);
         assert_eq!(
-            chord_for(&keys, &ActivateTab(Some(1)), None).as_deref(),
-            Some("cmd-2")
+            chord_for(&keys, &ActivateTab(Some(1)), None),
+            Some(format!("{primary}-2"))
         );
     }
 

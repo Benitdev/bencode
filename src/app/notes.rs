@@ -298,14 +298,14 @@ fn looks_like_project(path: &str, home: Option<&str>) -> bool {
 
 /// `looks_like_project` for the home folder of this user.
 pub fn is_project_folder(path: &str) -> bool {
-    let home = std::env::var("HOME").ok();
+    let home = bencode_core::paths::home_var().ok();
     looks_like_project(path, home.as_deref())
 }
 
 /// MonoCode `noteSourceProject`: the folder name of the note's project.
 pub fn note_project(note: &Note) -> Option<&str> {
     let cwd = note.source_cwd.as_deref()?;
-    let home = std::env::var("HOME").ok();
+    let home = bencode_core::paths::home_var().ok();
     let name = cwd.trim_end_matches('/').rsplit('/').next()?;
     (looks_like_project(cwd, home.as_deref()) && !name.is_empty()).then_some(name)
 }
@@ -492,7 +492,7 @@ impl BenCodeApp {
         }
         self.save_note_if_dirty(cx);
         self.notes.creating = true;
-        let home = std::env::var("HOME").ok();
+        let home = bencode_core::paths::home_var().ok();
         let upsert = NoteUpsert {
             id: unique_id("note"),
             title: UNTITLED_NOTE.to_string(),

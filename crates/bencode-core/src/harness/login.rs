@@ -9,7 +9,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -84,8 +84,8 @@ pub fn login(
             "{title} does not offer a single browser sign-in flow."
         ));
     };
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
-    let mut command = Command::new(program);
+    let home = crate::paths::home_os().map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let mut command = crate::platform::program_command(program);
     command
         .args(args)
         .current_dir(home)

@@ -4,8 +4,8 @@
 //! account can open, with a secret the app made, and prints the answer for
 //! ssh. Answers never touch argv or a file.
 
+use crate::ipc::UnixStream;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -89,16 +89,7 @@ impl Askpass {
         let secret = random_hex(32).map_err(|err| err.to_string())?;
         let sock_id = random_hex(6).map_err(|err| err.to_string())?;
         let socket = crate::storage::runtime_dir().join(format!("ask-{sock_id}.sock"));
-        let listener = UnixListener::bind(&socket).map_err(|err| err.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            if let Err(err) =
-                std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
-            {
-                log::warn!("askpass: could not restrict {}: {err}", socket.display());
-            }
-        }
+        let listener = crate::ipc::bind_private(&socket).map_err(|err| err.to_string())?;
         listener
             .set_nonblocking(true)
             .map_err(|err| err.to_string())?;
@@ -159,7 +150,7 @@ impl Drop for Askpass {
 /// `bytes` random bytes as hex, from the system's random source.
 pub fn random_hex(bytes: usize) -> std::io::Result<String> {
     let mut raw = vec![0u8; bytes];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut raw)?;
+    bencode_core::platform::random_bytes(&mut raw)?;
     Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
 }
 

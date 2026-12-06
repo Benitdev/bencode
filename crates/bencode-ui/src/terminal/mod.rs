@@ -16,9 +16,10 @@ mod search;
 mod view;
 
 #[cfg(not(target_family = "wasm"))]
+pub use input::CONTEXT as KEY_CONTEXT;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use input::bind_keys;
 pub use links::{Target, links};
-#[cfg(not(target_family = "wasm"))]
 pub use pty::Launch;
 #[cfg(not(target_family = "wasm"))]
 pub use view::{Terminal, TerminalEvent};

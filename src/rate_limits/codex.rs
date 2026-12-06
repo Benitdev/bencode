@@ -18,7 +18,7 @@ pub fn fetch(account: Option<&AccountProfile>, now: i64) -> Fetched {
     let Some(program) = HarnessResolver::resolve_codex() else {
         return Fetched::Unavailable("Codex CLI not found".into());
     };
-    let home = std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    let home = bencode_core::paths::home_os().map_or_else(|| PathBuf::from("/"), PathBuf::from);
     let result = AppServer::open(&program, &home, PROBE_TIMEOUT, account)
         .and_then(|mut server| server.call("account/rateLimits/read", json!({})));
     match result {

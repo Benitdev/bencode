@@ -187,6 +187,12 @@ impl Drop for LineProbe {
                 return;
             }
         }
+        // Windows has no signal for one process; what the probe started dies
+        // with it.
+        #[cfg(windows)]
+        if let Err(err) = crate::platform::kill_tree(self.child.id()) {
+            log::debug!("killing probe {}: {err}", self.child.id());
+        }
         if let Err(err) = self.child.kill() {
             log::debug!("probe already exited: {err}");
         }
@@ -211,7 +217,7 @@ impl AppServer {
         timeout: Duration,
         account: Option<&AccountProfile>,
     ) -> Result<Self> {
-        let mut command = Command::new(program);
+        let mut command = crate::platform::program_command(program);
         command.arg("app-server");
         if let Some(account) = account {
             account.apply(&mut command);

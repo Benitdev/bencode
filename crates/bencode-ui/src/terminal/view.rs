@@ -51,6 +51,7 @@ pub enum TerminalEvent {
 pub struct Terminal {
     pub(crate) term: Arc<FairMutex<Term<Listener>>>,
     pub(crate) pty: Option<Notifier>,
+    pid: Option<u32>,
     pub(crate) focus: FocusHandle,
     /// Its right click's Copy, Paste and Clear, while open.
     pub(crate) menu: Option<crate::menus::PointMenu>,
@@ -117,6 +118,7 @@ impl Terminal {
         let Session {
             term,
             pty,
+            pid,
             mut events,
         } = session;
         let task = cx.spawn(async move |this, cx| {
@@ -136,6 +138,7 @@ impl Terminal {
         Self {
             term,
             pty,
+            pid,
             focus: cx.focus_handle().tab_stop(true),
             menu: None,
             title,
@@ -151,6 +154,11 @@ impl Terminal {
             bell: None,
             _events: task,
         }
+    }
+
+    /// The process the pseudo-terminal started; `None` for replayed output.
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
     }
 
     /// How the program ended, once it has.

@@ -1,3 +1,7 @@
+// No console window behind the app on Windows (release builds; a dev build
+// keeps one for its log).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod app_cli;
 mod backlog;
@@ -14,6 +18,7 @@ mod github_accounts;
 mod gpu_trim;
 mod helper_turn;
 mod hotkey;
+mod ipc;
 mod jira;
 mod launch;
 mod logging;
@@ -38,11 +43,18 @@ mod updater;
 mod work_items;
 mod workspace;
 
-use bencode_core::{harness, keychain};
+use bencode_core::harness;
+// `crate::keychain`: the Keychain reads only macOS makes.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+use bencode_core::keychain;
 
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, size};
 
 fn main() {
+    // A GUI app has no console of its own; the modes below that print
+    // (`bencode app`, the askpass) write to their caller's.
+    #[cfg(windows)]
+    attach_parent_console();
     startup_trace::init();
     // The terminal host and the dock's attach clients are this binary too.
     if let Some(code) = pty_host::run_from_args() {
@@ -71,6 +83,14 @@ fn main() {
         std::process::exit(code);
     }
     logging::init();
+    // A restart into an update waits for the old process, then clears what
+    // the update moved aside.
+    #[cfg(windows)]
+    updater::finish_previous_update();
+    // Before any window: the taskbar groups windows under the id the
+    // process has when they open, and toasts are filed under it.
+    #[cfg(windows)]
+    notifications::register_app_id();
     startup_trace::mark("main");
     // Read while the app starts; git launches use it once it is known.
     bencode_core::login_path::resolve_in_background();
@@ -189,6 +209,12 @@ fn main() {
             // chat open, only this window goes.
             let hide_on_close = window.update(cx, |_, window, cx| {
                 window.on_window_should_close(cx, |window, cx| {
+                    // Windows has no Dock to bring a hidden window back:
+                    // Close is Quit there, with its running-chats question.
+                    if cfg!(windows) {
+                        window.dispatch_action(Box::new(app::commands::Quit), cx);
+                        return false;
+                    }
                     ui::native_window::order_out(window, cx);
                     if cx.windows().len() <= 1 {
                         cx.hide();
@@ -236,4 +262,14 @@ fn main() {
                 ui::native_window::activate_app(cx);
             }
         });
+}
+
+/// Writes to the console the app was started from, if any (`bencode app`
+/// typed in a terminal); a launch from Explorer has none and gets none. Pipes
+/// an agent or ssh gave the process stay as they are.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    // SAFETY: a plain call; failing (no parent console) leaves nothing to undo.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }

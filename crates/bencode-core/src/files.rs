@@ -48,7 +48,7 @@ fn skip_dir_name(name: &str) -> bool {
 
 /// MonoCode `is_indexable_root`: never index the home folder or a volume root.
 fn indexable_root(root: &Path) -> bool {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::paths::home_os().map(PathBuf::from);
     let broad = [
         home,
         Some("/Users".into()),

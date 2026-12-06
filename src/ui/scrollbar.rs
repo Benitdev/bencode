@@ -45,7 +45,33 @@ pub fn system_style() -> Style {
             return Style::Legacy;
         }
     }
+    #[cfg(windows)]
+    if windows_always_shows_scrollbars() {
+        return Style::Legacy;
+    }
     Style::Overlay
+}
+
+/// Settings › Accessibility › Visual effects › "Always show scrollbars"
+/// (`DynamicScrollbars` 0). Read at most once a second: this runs each frame.
+#[cfg(windows)]
+fn windows_always_shows_scrollbars() -> bool {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let Ok(mut last) = LAST.lock() else {
+        return false;
+    };
+    match *last {
+        Some((at, always)) if at.elapsed() < Duration::from_secs(1) => always,
+        _ => {
+            let always = bencode_core::platform::user_registry_dword(
+                r"Control Panel\Accessibility",
+                "DynamicScrollbars",
+            ) == Some(0);
+            *last = Some((Instant::now(), always));
+            always
+        }
+    }
 }
 
 /// `NSScroller`'s legacy width, and the knob inside it.

@@ -13,7 +13,7 @@ use super::{HabitTrigger, TriggerEvent, TriggerKind, ask_label, mentions};
 
 /// The account `gh` uses outside any project.
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map_or_else(|| PathBuf::from("/"), PathBuf::from)
+    bencode_core::paths::home_os().map_or_else(|| PathBuf::from("/"), PathBuf::from)
 }
 
 fn gh(cwd: &Path, args: &[&str]) -> Result<String, String> {

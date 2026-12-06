@@ -105,7 +105,7 @@ pub fn list_skills(project: &Path, home: Option<&Path>, disabled: &HashSet<Strin
     let mut by_name: HashMap<String, Skill> = HashMap::new();
     let mut seen_roots = HashSet::new();
     for (root, scope, source) in skill_roots(project, home) {
-        let key = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let key = bencode_core::platform::canonicalize(&root).unwrap_or_else(|_| root.clone());
         if !seen_roots.insert(key) {
             continue;
         }

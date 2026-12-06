@@ -716,7 +716,7 @@ mod tests {
         for (name, js) in samples {
             // `new Function(src)` syntax-checks the script in WebKit's own JS engine without running DOM code.
             let check = format!("new Function({});", serde_json::to_string(&js).unwrap());
-            let output = std::process::Command::new(jsc)
+            let output = bencode_core::platform::command(jsc)
                 .args(["-e", &check])
                 .output()
                 .expect("run jsc");

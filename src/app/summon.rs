@@ -96,8 +96,9 @@ impl BenCodeApp {
             Some(key) => hotkey::register(hotkey::Shortcut::Summon, key.code, key.modifiers)
                 .err()
                 .map(|status| {
-                    log::warn!("could not register {}: OSStatus {status}", key.label);
-                    format!("{} is taken by another app. Pick another.", key.label)
+                    let label = bencode_ui::typography::keys::platform_text(key.label);
+                    log::warn!("could not register {label}: status {status}");
+                    format!("{label} is taken by another app. Pick another.")
                 }),
             None => {
                 hotkey::unregister(hotkey::Shortcut::Summon);

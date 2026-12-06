@@ -7,7 +7,7 @@
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::protocol::{AttachRequest, Frame, PROTOCOL_VERSION, read_frame, write_frame};
@@ -149,7 +149,7 @@ fn connect_or_start() -> anyhow::Result<UnixStream> {
 /// this terminal, so neither this process nor the app ending ends it.
 fn start_host() -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
-    let mut command = Command::new(exe);
+    let mut command = bencode_core::platform::command(exe);
     command
         .arg(super::HOST_ARG)
         .stdin(Stdio::null())

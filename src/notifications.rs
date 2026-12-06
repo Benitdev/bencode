@@ -2,8 +2,10 @@
 //! `UNUserNotificationCenter`, which reports the real permission and hands a
 //! click back through its delegate. The center only exists for a bundled
 //! app: run from `cargo run`, BenCode has no bundle id and notifications
-//! are `Unsupported`. Blocking calls; run them on a background executor.
+//! are `Unsupported`. On Windows, toasts (`platform` below). Blocking
+//! calls; run them on a background executor.
 
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
 /// MonoCode `NotificationPermission`.
@@ -57,11 +59,263 @@ pub fn parse_click(identifier: &str) -> Option<Click> {
 }
 
 /// A dispatch still unanswered by now has lost to the in-app cue.
+#[cfg(target_os = "macos")]
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[cfg(windows)]
+pub use platform::register_app_id;
 pub use platform::{install_delegate, open_settings, permission, request_permission, show};
 
-#[cfg(not(target_os = "macos"))]
+/// Windows toasts through WinRT's `ToastNotificationManager`. An unpackaged
+/// app shows them under an AppUserModelID it registers for itself in the
+/// user's registry (its name in the banner and in Settings ›
+/// Notifications); a click reaches the toast's `Activated` handler while
+/// BenCode runs. Blocking calls; run them on a background executor.
+#[cfg(windows)]
+mod platform {
+    use std::collections::VecDeque;
+    use std::sync::{Mutex, OnceLock};
+
+    use anyhow::{Context as _, Result, bail};
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{
+        NotificationSetting, ToastNotification, ToastNotificationManager, ToastNotifier,
+    };
+    use windows::core::{HSTRING, IInspectable};
+
+    use super::Permission;
+
+    /// BenCode's AppUserModelID: the taskbar groups its windows under it and
+    /// Windows files its toasts under it.
+    const APP_ID: &str = "Kozocom.BenCode";
+    /// Toasts kept alive so their `Activated` handlers still fire; Windows
+    /// drops the handler with the last reference.
+    const KEPT: usize = 32;
+
+    /// Names this process `APP_ID` and registers the id once, so toasts and
+    /// the taskbar show "BenCode". Idempotent; failures only log.
+    pub fn register_app_id() {
+        static DONE: OnceLock<()> = OnceLock::new();
+        DONE.get_or_init(|| {
+            if let Err(err) = registry::register(APP_ID, "BenCode") {
+                log::warn!("notifications: could not register {APP_ID}: {err}");
+            }
+            let id = HSTRING::from(APP_ID);
+            // SAFETY: a valid, NUL-terminated wide string for the call.
+            let set =
+                unsafe { windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(&id) };
+            if let Err(err) = set {
+                log::warn!("notifications: could not name the process {APP_ID}: {err}");
+            }
+        });
+    }
+
+    fn notifier() -> windows::core::Result<ToastNotifier> {
+        register_app_id();
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(APP_ID))
+    }
+
+    pub fn permission() -> Permission {
+        match notifier().and_then(|notifier| notifier.Setting()) {
+            Ok(NotificationSetting::Enabled) => Permission::Granted,
+            Ok(_) => Permission::Denied,
+            Err(err) => {
+                log::debug!("notification setting: {err}");
+                Permission::Unsupported
+            }
+        }
+    }
+
+    /// Windows never prompts: toasts are on unless switched off in Settings.
+    pub fn request_permission() -> Permission {
+        permission()
+    }
+
+    fn clicks() -> &'static Mutex<Option<UnboundedSender<String>>> {
+        static CLICKS: OnceLock<Mutex<Option<UnboundedSender<String>>>> = OnceLock::new();
+        CLICKS.get_or_init(|| Mutex::new(None))
+    }
+
+    fn kept() -> &'static Mutex<VecDeque<ToastNotification>> {
+        static KEPT_TOASTS: OnceLock<Mutex<VecDeque<ToastNotification>>> = OnceLock::new();
+        KEPT_TOASTS.get_or_init(|| Mutex::new(VecDeque::new()))
+    }
+
+    pub fn install_delegate() -> Option<UnboundedReceiver<String>> {
+        register_app_id();
+        let (tx, rx) = unbounded_channel();
+        match clicks().lock() {
+            Ok(mut slot) => *slot = Some(tx),
+            Err(err) => {
+                log::warn!("notification clicks: {err}");
+                return None;
+            }
+        }
+        Some(rx)
+    }
+
+    /// Escapes text for an XML element or attribute.
+    pub(super) fn xml_escape(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                '\'' => out.push_str("&apos;"),
+                // XML 1.0 has no other control characters.
+                c if c < ' ' && !matches!(c, '\t' | '\n' | '\r') => {}
+                c => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// The toast's XML: title, subtitle and body lines, a "Show" button.
+    pub(super) fn toast_xml(
+        identifier: &str,
+        title: &str,
+        subtitle: &str,
+        body: &str,
+        sound: bool,
+    ) -> String {
+        let launch = xml_escape(identifier);
+        let lines: String = [title, subtitle, body]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .map(|line| format!("<text>{}</text>", xml_escape(line)))
+            .collect();
+        let audio = if sound {
+            ""
+        } else {
+            r#"<audio silent="true"/>"#
+        };
+        format!(
+            r#"<toast launch="{launch}" activationType="foreground"><visual><binding template="ToastGeneric">{lines}</binding></visual><actions><action content="Show" arguments="{launch}" activationType="foreground"/></actions>{audio}</toast>"#
+        )
+    }
+
+    pub fn show(
+        identifier: &str,
+        title: &str,
+        subtitle: &str,
+        body: &str,
+        sound: bool,
+    ) -> Result<()> {
+        let notifier = notifier().context("no toast notifier")?;
+        if notifier.Setting().ok() != Some(NotificationSetting::Enabled) {
+            bail!("notifications are switched off in Windows Settings");
+        }
+        let xml = XmlDocument::new()?;
+        xml.LoadXml(&HSTRING::from(toast_xml(
+            identifier, title, subtitle, body, sound,
+        )))?;
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        let identifier = identifier.to_string();
+        toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
+            move |_, _| {
+                if let Ok(slot) = clicks().lock()
+                    && let Some(tx) = slot.as_ref()
+                    && tx.send(identifier.clone()).is_err()
+                {
+                    log::debug!("notification click after the app stopped listening");
+                }
+                Ok(())
+            },
+        ))?;
+        notifier.Show(&toast)?;
+        if let Ok(mut kept) = kept().lock() {
+            kept.push_back(toast);
+            while kept.len() > KEPT {
+                kept.pop_front();
+            }
+        }
+        Ok(())
+    }
+
+    /// Settings › System › Notifications.
+    pub fn open_settings() -> Result<()> {
+        bencode_core::platform::command("explorer.exe")
+            .arg("ms-settings:notifications")
+            .spawn()?;
+        Ok(())
+    }
+
+    /// `HKCU\Software\Classes\AppUserModelId\<id>`, where Windows looks up
+    /// an unpackaged app's toast name.
+    mod registry {
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+            RegCreateKeyExW, RegSetValueExW,
+        };
+
+        fn wide(text: &str) -> Vec<u16> {
+            text.encode_utf16().chain(std::iter::once(0)).collect()
+        }
+
+        pub fn register(app_id: &str, name: &str) -> std::io::Result<()> {
+            let path = wide(&format!(r"Software\Classes\AppUserModelId\{app_id}"));
+            let mut key: HKEY = std::ptr::null_mut();
+            // SAFETY: valid wide strings and out-pointer; the key is closed below.
+            let status = unsafe {
+                RegCreateKeyExW(
+                    HKEY_CURRENT_USER,
+                    path.as_ptr(),
+                    0,
+                    std::ptr::null(),
+                    REG_OPTION_NON_VOLATILE,
+                    KEY_SET_VALUE,
+                    std::ptr::null(),
+                    &mut key,
+                    std::ptr::null_mut(),
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return Err(std::io::Error::from_raw_os_error(status as i32));
+            }
+            let value = wide("DisplayName");
+            let data = wide(name);
+            // SAFETY: `data` is a NUL-terminated REG_SZ; its size is in bytes.
+            let status = unsafe {
+                RegSetValueExW(
+                    key,
+                    value.as_ptr(),
+                    0,
+                    REG_SZ,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                )
+            };
+            // SAFETY: the key opened above.
+            unsafe { RegCloseKey(key) };
+            if status != ERROR_SUCCESS {
+                return Err(std::io::Error::from_raw_os_error(status as i32));
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn toast_text_is_escaped() {
+            let xml = toast_xml("session:a&b/1", "<Done>", "", "it's \"ok\"", false);
+            assert!(xml.contains(r#"launch="session:a&amp;b/1""#));
+            assert!(xml.contains("<text>&lt;Done&gt;</text>"));
+            assert!(xml.contains("<text>it&apos;s &quot;ok&quot;</text>"));
+            assert_eq!(xml.matches("<text>").count(), 2);
+            assert!(xml.contains("silent"));
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     use super::Permission;
 
@@ -304,7 +558,7 @@ mod platform {
         });
         let url =
             format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={id}");
-        std::process::Command::new("open").arg(url).spawn()?;
+        bencode_core::platform::command("open").arg(url).spawn()?;
         Ok(())
     }
 

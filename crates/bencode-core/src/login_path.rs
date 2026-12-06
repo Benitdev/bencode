@@ -2,27 +2,39 @@
 //! daemon SSH starts, inherit a bare one (`/usr/bin:/bin:…`), so a git hook
 //! that runs `php`, `node` or `npx` from Homebrew or an installer's folder
 //! fails there though it works in the terminal.
+//!
+//! Windows keeps PATH in the registry rather than in shell rc files; a GUI
+//! app inherits Explorer's copy, which misses what an installer added after
+//! Explorer started. There the registry's current value is read instead.
 
 use std::ffi::OsString;
+#[cfg(unix)]
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
+use std::process::{Child, Stdio};
 use std::sync::OnceLock;
+#[cfg(unix)]
 use std::sync::mpsc;
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 static LOGIN: OnceLock<OsString> = OnceLock::new();
 
+#[cfg(unix)]
 /// Set while the shell runs, so a slow `.zshrc` can skip what a PATH does
 /// not need (`[[ -n $BENCODE_RESOLVING_ENVIRONMENT ]] && return`).
 const RESOLVING: &str = "BENCODE_RESOLVING_ENVIRONMENT";
+#[cfg(unix)]
 /// Around the PATH in the shell's output: an rc file may print its own.
 const MARK: &str = "__BENCODE_PATH__";
+#[cfg(unix)]
 /// Longer than any rc file the user would wait for in a terminal.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The login shell's PATH, then this process's folders it lacks. `None`
 /// when the shell cannot say. Runs the shell: never on the UI thread.
+#[cfg(unix)]
 pub fn read() -> Option<OsString> {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into());
     // Interactive as well: nvm, pyenv and conda add their folders in
@@ -32,10 +44,100 @@ pub fn read() -> Option<OsString> {
     join(std::env::split_paths(&login).chain(std::env::split_paths(&current)))
 }
 
+/// The registry's PATH (the machine's, then the user's, as Windows builds
+/// a new session's), then this process's folders it lacks.
+#[cfg(windows)]
+pub fn read() -> Option<OsString> {
+    let machine = registry::path_value(registry::Scope::Machine);
+    let user = registry::path_value(registry::Scope::User);
+    if machine.is_none() && user.is_none() {
+        return None;
+    }
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let registry = [machine, user].into_iter().flatten();
+    join(
+        registry
+            .flat_map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
+            .chain(std::env::split_paths(&current)),
+    )
+}
+
+#[cfg(windows)]
+mod registry {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+        RegGetValueW,
+    };
+
+    pub enum Scope {
+        Machine,
+        User,
+    }
+
+    fn wide(text: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// `Path` under the scope's environment key, its `%VARS%` expanded.
+    pub fn path_value(scope: Scope) -> Option<OsString> {
+        let (root, key): (HKEY, &str) = match scope {
+            Scope::Machine => (
+                HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+            ),
+            Scope::User => (HKEY_CURRENT_USER, "Environment"),
+        };
+        let (key, value) = (wide(key), wide("Path"));
+        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+        let mut bytes = 0u32;
+        // SAFETY: null data asks only for the size, written to `bytes`.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                value.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut bytes,
+            )
+        };
+        if status != 0 || bytes == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let mut bytes = (buf.len() * 2) as u32;
+        // SAFETY: `buf` holds `bytes` bytes; the call writes at most that.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key.as_ptr(),
+                value.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status != 0 {
+            return None;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(OsString::from_wide(&buf[..len]))
+    }
+}
+
+#[cfg(unix)]
 /// The PATH `shell flags` prints, or `None` when it fails, prints none or
 /// outlasts `TIMEOUT`.
 fn shell_path(shell: &str, flags: &str) -> Option<String> {
-    let mut command = Command::new(shell);
+    let mut command = crate::platform::command(shell);
     command
         .args([flags, &format!("printf '{MARK}%s{MARK}' \"$PATH\"")])
         .env(RESOLVING, "1")
@@ -112,6 +214,7 @@ fn shell_path(shell: &str, flags: &str) -> Option<String> {
     path
 }
 
+#[cfg(unix)]
 /// The text between the first two `MARK`s, when it is one non-empty line.
 fn between_marks(output: &str) -> Option<String> {
     let (_, rest) = output.split_once(MARK)?;
@@ -120,8 +223,8 @@ fn between_marks(output: &str) -> Option<String> {
 }
 
 /// Kills the shell and everything in its session, and reaps it.
+#[cfg(unix)]
 fn stop(child: &mut Child) {
-    #[cfg(unix)]
     if let Ok(group) = i32::try_from(child.id()) {
         // SAFETY: a plain syscall; the group is the session `setsid` made.
         unsafe { libc::kill(-group, libc::SIGKILL) };
@@ -155,11 +258,24 @@ pub fn path() -> OsString {
 }
 
 /// This process's PATH, then `~/.local/bin`, Homebrew's and the system's.
+#[cfg(unix)]
 fn fallback() -> OsString {
     let current = std::env::var_os("PATH").unwrap_or_default();
-    let local = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin"));
+    let local = crate::paths::home_os().map(|home| PathBuf::from(home).join(".local/bin"));
     let usual = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from);
     let dirs = std::env::split_paths(&current).chain(local).chain(usual);
+    join(dirs).unwrap_or(current)
+}
+
+/// This process's PATH, then where the agent CLIs' installers put them:
+/// `%USERPROFILE%\.local\bin` (Claude Code's native installer) and
+/// `%APPDATA%\npm` (`npm install -g`).
+#[cfg(windows)]
+fn fallback() -> OsString {
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let local = std::env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join(r".local\bin"));
+    let npm = std::env::var_os("APPDATA").map(|dir| PathBuf::from(dir).join("npm"));
+    let dirs = std::env::split_paths(&current).chain(local).chain(npm);
     join(dirs).unwrap_or(current)
 }
 
@@ -181,9 +297,11 @@ mod tests {
     #[test]
     fn join_keeps_the_first_of_each_folder() {
         let dirs = ["/a", "/b", "/a", "", "/c", "/b"].map(PathBuf::from);
-        assert_eq!(join(dirs.into_iter()), Some(OsString::from("/a:/b:/c")));
+        let expected = std::env::join_paths(["/a", "/b", "/c"]).unwrap();
+        assert_eq!(join(dirs.into_iter()), Some(expected));
     }
 
+    #[cfg(unix)]
     #[test]
     fn between_marks_skips_what_the_rc_file_prints() {
         let out = format!("Welcome!\n{MARK}/a:/b{MARK}\nbye");
@@ -193,6 +311,7 @@ mod tests {
         assert_eq!(between_marks("/a:/b"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn fallback_adds_homebrew_after_the_process_path() {
         let path = fallback();

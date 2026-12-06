@@ -3,6 +3,7 @@
 //! and a new one reads the run again. Everything lives in a temporary
 //! folder; no real CLI is found (the fake one is first on PATH and the
 //! daemon keeps that PATH).
+#![cfg(unix)]
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;

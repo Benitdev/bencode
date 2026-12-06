@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::harness::accounts::AccountProfile;
@@ -154,7 +154,7 @@ impl Launch {
     pub(super) fn spawn(self, spec: ProcessSpec, parser: impl LineParser) -> Result<()> {
         let _guard = runtime().enter();
 
-        let mut cmd = Command::new(&spec.program);
+        let mut cmd = crate::platform::async_program_command(&spec.program);
         cmd.current_dir(&spec.cwd)
             .args(&spec.args)
             .env("PATH", child_path(&spec.program))
@@ -163,8 +163,7 @@ impl Launch {
             .kill_on_drop(true);
         // Isolate the harness in its own process group so `retire()` signals
         // descendants (dev servers, subshells) too rather than stranding them.
-        #[cfg(unix)]
-        cmd.process_group(0);
+        crate::platform::CommandExt::new_process_group(&mut cmd);
         if let Some(account) = &spec.account {
             account.apply_async(&mut cmd);
         }
@@ -506,28 +505,20 @@ async fn retire(child: &mut Child, stdin_tx: &mpsc::UnboundedSender<StdinMsg>) {
     if let Ok(Some(_)) = child.try_wait() {
         return;
     }
-    #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|pid| libc::pid_t::try_from(pid).ok()) {
-        // SAFETY: `kill(-pid, ...)` targets our child's own process group
-        // (`process_group(0)` in `spawn`); the child is not yet reaped
-        // (`try_wait` above), so the pgid cannot belong to another process.
-        if unsafe { libc::kill(-pid, libc::SIGTERM) } != 0 {
-            log::debug!(
-                "SIGTERM to harness group -{pid}: {}",
-                std::io::Error::last_os_error()
-            );
+    // The child leads its own process group (`new_process_group` in
+    // `spawn`) and is not yet reaped (`try_wait` above), so the group cannot
+    // belong to another process.
+    if let Some(pid) = child.id() {
+        if let Err(err) = crate::platform::terminate_tree(pid) {
+            log::debug!("asking harness group {pid} to stop: {err}");
         }
         if let Ok(exit) = tokio::time::timeout(RETIRE_GRACE, child.wait()).await {
             log::debug!("harness {pid} stopped: {exit:?}");
             return;
         }
-        log::debug!("harness {pid} ignored SIGTERM for {RETIRE_GRACE:?}; killing its group");
-        // SAFETY: same un-reaped process group.
-        if unsafe { libc::kill(-pid, libc::SIGKILL) } != 0 {
-            log::debug!(
-                "SIGKILL to harness group -{pid}: {}",
-                std::io::Error::last_os_error()
-            );
+        log::debug!("harness {pid} did not stop within {RETIRE_GRACE:?}; killing its group");
+        if let Err(err) = crate::platform::kill_tree(pid) {
+            log::debug!("killing harness group {pid}: {err}");
         }
     }
     if let Err(err) = child.kill().await {
@@ -788,7 +779,7 @@ pub fn child_path(program: &std::path::Path) -> std::ffi::OsString {
     if let Some(existing) = std::env::var_os("PATH") {
         dirs.extend(std::env::split_paths(&existing));
     }
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+    if let Some(home) = crate::paths::home_os().map(PathBuf::from) {
         dirs.push(home.join(".local/bin"));
     }
     dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));

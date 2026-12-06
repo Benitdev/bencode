@@ -149,7 +149,7 @@ pub fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
         return crate::remote::files::write(remote, contents.as_bytes());
     }
     let target = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
+        Ok(meta) if meta.file_type().is_symlink() => bencode_core::platform::canonicalize(path)?,
         _ => path.to_path_buf(),
     };
     let name = target

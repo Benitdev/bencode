@@ -27,7 +27,7 @@ pub fn checkpoints_dir() -> Option<PathBuf> {
 /// elsewhere.
 pub fn logs_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
+        let home = PathBuf::from(bencode_core::paths::home_os()?);
         Some(home.join("Library/Logs/BenCode"))
     } else {
         data_dir().map(|dir| dir.join("logs"))
@@ -88,9 +88,21 @@ fn pick_runtime_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
+/// `%TEMP%\bc`: the user's temp folder is already theirs alone (its ACL),
+/// and a short name keeps AF_UNIX paths under their 108 bytes.
 #[cfg(not(unix))]
 fn pick_runtime_dir() -> PathBuf {
-    std::env::temp_dir()
+    let dir = std::env::temp_dir().join("bc");
+    match std::fs::create_dir_all(&dir) {
+        Ok(()) => dir,
+        Err(err) => {
+            log::error!(
+                "cannot create {}: {err}; using the temp folder",
+                dir.display()
+            );
+            std::env::temp_dir()
+        }
+    }
 }
 
 /// Writes `value` as JSON for the owner only (`0o600` on Unix), creating
@@ -112,20 +124,13 @@ pub fn write_private_json(path: &Path, value: &impl serde::Serialize) -> Result<
         .map_err(|err| err.to_string())
 }
 
-/// `kill` with no signal only asks; a process of another user (`EPERM`) runs.
-#[cfg(unix)]
+/// Whether process `pid` runs; one of another user counts as running.
 pub fn is_process_running(pid: u32) -> bool {
-    let Ok(pid) = libc::pid_t::try_from(pid) else {
-        return true;
-    };
-    // SAFETY: signal 0 sends nothing.
-    let answered = unsafe { libc::kill(pid, 0) } == 0;
-    answered || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    bencode_core::platform::is_process_running(pid)
 }
 
 /// Removes sockets (and sidecars) left behind by crashed BenCode processes
 /// whose pid is no longer running.
-#[cfg(unix)]
 pub fn sweep_stale_sockets(parse_pid: impl Fn(&str) -> Option<u32>, remove: impl Fn(&Path)) {
     // Builds before 0.2.10 left theirs in the temp folder itself.
     let runtime = runtime_dir();

@@ -78,7 +78,7 @@ impl BenCodeApp {
         }
         let root = match project.filter(|_| draft.project) {
             Some(project) => Some(std::path::PathBuf::from(project)),
-            None => std::env::var_os("HOME").map(std::path::PathBuf::from),
+            None => bencode_core::paths::home_os().map(std::path::PathBuf::from),
         };
         let Some(root) = root else {
             draft.error = Some("Could not find your home folder.".to_string());

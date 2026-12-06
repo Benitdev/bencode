@@ -495,7 +495,7 @@ impl BenCodeApp {
 
 /// MonoCode `prettyCwd`: the home folder as `~`.
 pub(crate) fn pretty_path(path: &str) -> String {
-    match std::env::var("HOME") {
+    match bencode_core::paths::home_var() {
         Ok(home) if !home.is_empty() && path.starts_with(&home) => {
             format!("~{}", &path[home.len()..])
         }

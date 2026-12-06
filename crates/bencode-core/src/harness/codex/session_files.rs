@@ -22,7 +22,7 @@ pub(crate) fn config_dir(profile: Option<&AccountProfile>) -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("CODEX_HOME").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    Some(PathBuf::from(std::env::var_os("HOME")?).join(".codex"))
+    Some(PathBuf::from(crate::paths::home_os()?).join(".codex"))
 }
 
 /// Asks Codex which rollout is current, copies it and any older pages for

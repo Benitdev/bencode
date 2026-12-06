@@ -4,13 +4,16 @@
 //! then Quit BenCode. MonoCode's Quick Composer item is left out: BenCode
 //! has no quick composer. The icon is BenCode's own mark, where MonoCode
 //! draws its logo: the prompt in BenCode's icon (`›_`) as a template image,
-//! with a dot while a bot needs you.
+//! with a dot while a bot needs you. On Windows it is a notification-area
+//! (tray) icon with the same menu.
 
 use std::sync::{Mutex, OnceLock};
 
 use crate::bots::figure::{self, Figure, Frame, Mood};
 
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+#[cfg(target_os = "macos")]
+use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// What a click in the menu asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -27,7 +30,9 @@ pub struct Entry {
     pub portrait: Vec<u8>,
 }
 
+#[cfg(target_os = "macos")]
 const WIDTH: f64 = 260.0;
+#[cfg(target_os = "macos")]
 const PORTRAIT_SIZE: f64 = 28.0;
 pub const PORTRAIT_PIXELS: usize = 56;
 /// The menu bar icon: 18pt at 2×.
@@ -123,6 +128,7 @@ pub fn icon(alert: bool) -> Vec<u8> {
     rgba
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn png(rgba: &[u8], side: usize) -> Option<Vec<u8>> {
     let image = image::RgbaImage::from_raw(side as u32, side as u32, rgba.to_vec())?;
     let mut out = std::io::Cursor::new(Vec::new());
@@ -137,7 +143,158 @@ fn png(rgba: &[u8], side: usize) -> Option<Vec<u8>> {
 
 pub use platform::{install, set_icon, set_menu, set_visible};
 
-#[cfg(not(target_os = "macos"))]
+/// The Windows notification-area (tray) icon, through `tray-icon`: its
+/// hidden window lives on the main thread, whose message loop GPUI runs.
+/// A click (left or right) opens the menu, as tray menus do on Windows.
+#[cfg(windows)]
+mod platform {
+    use std::cell::RefCell;
+
+    use tokio::sync::mpsc::unbounded_channel;
+    use tray_icon::menu::{Icon as MenuIcon, IconMenuItem, Menu, MenuEvent, MenuItem};
+    use tray_icon::menu::{MenuId, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+    use super::*;
+
+    const QUIT_ID: &str = "bencode.quit";
+    const BOT_PREFIX: &str = "bencode.bot:";
+
+    thread_local! {
+        /// Created and used on the main thread only.
+        static TRAY: RefCell<Option<TrayIcon>> = const { RefCell::new(None) };
+    }
+
+    /// The template icon (black on clear) in the taskbar's ink: white on
+    /// the dark taskbar, black on a light one.
+    fn tray_icon(icon: &[u8]) -> Option<Icon> {
+        let ink = if light_taskbar() { 0 } else { 255 };
+        let rgba: Vec<u8> = icon
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|px| [ink, ink, ink, px[3]])
+            .collect();
+        Icon::from_rgba(rgba, ICON_PIXELS as u32, ICON_PIXELS as u32)
+            .inspect_err(|err| log::warn!("tray icon: {err}"))
+            .ok()
+    }
+
+    /// `SystemUsesLightTheme`: the taskbar's theme (Windows 10 1903+).
+    fn light_taskbar() -> bool {
+        bencode_core::platform::user_registry_dword(
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "SystemUsesLightTheme",
+        )
+        .is_some_and(|light| light != 0)
+    }
+
+    pub fn install(icon: &[u8]) -> Option<UnboundedReceiver<Pick>> {
+        if TRAY.with_borrow(Option::is_some) {
+            return None;
+        }
+        let (tx, rx) = unbounded_channel();
+        match picks().lock() {
+            Ok(mut slot) => *slot = Some(tx),
+            Err(err) => {
+                log::warn!("tray picks: {err}");
+                return None;
+            }
+        }
+        MenuEvent::set_event_handler(Some(|event: MenuEvent| {
+            let id = event.id().as_ref();
+            if id == QUIT_ID {
+                send(Pick::Quit);
+            } else if let Some(bot) = id.strip_prefix(BOT_PREFIX) {
+                send(Pick::Bot(bot.to_string()));
+            }
+        }));
+        let mut builder = TrayIconBuilder::new()
+            .with_tooltip("Chat with a bot")
+            .with_menu_on_left_click(true);
+        if let Some(icon) = tray_icon(icon) {
+            builder = builder.with_icon(icon);
+        }
+        let tray = match builder.build() {
+            Ok(tray) => tray,
+            Err(err) => {
+                log::warn!("tray icon: {err}");
+                return None;
+            }
+        };
+        if let Err(err) = tray.set_visible(false) {
+            log::debug!("tray icon hide: {err}");
+        }
+        TRAY.with_borrow_mut(|slot| *slot = Some(tray));
+        Some(rx)
+    }
+
+    pub fn set_icon(icon: &[u8]) {
+        TRAY.with_borrow(|tray| {
+            if let Some(tray) = tray
+                && let Err(err) = tray.set_icon(tray_icon(icon))
+            {
+                log::debug!("tray icon: {err}");
+            }
+        });
+    }
+
+    pub fn set_visible(visible: bool) {
+        TRAY.with_borrow(|tray| {
+            if let Some(tray) = tray
+                && let Err(err) = tray.set_visible(visible)
+            {
+                log::debug!("tray icon visibility: {err}");
+            }
+        });
+    }
+
+    /// MonoCode `menu`: the Bots (or how to get one), then Quit.
+    pub fn set_menu(entries: &[Entry]) {
+        let menu = Menu::new();
+        let mut added = Vec::new();
+        if entries.is_empty() {
+            added.push(menu.append(&MenuItem::new(
+                "Create a bot in BenCode to chat here",
+                false,
+                None,
+            )));
+        }
+        for entry in entries {
+            let portrait = MenuIcon::from_rgba(
+                entry.portrait.clone(),
+                PORTRAIT_PIXELS as u32,
+                PORTRAIT_PIXELS as u32,
+            )
+            .ok();
+            let row = IconMenuItem::with_id(
+                MenuId::new(format!("{BOT_PREFIX}{}", entry.id)),
+                &entry.name,
+                true,
+                portrait,
+                None,
+            );
+            added.push(menu.append(&row));
+        }
+        added.push(menu.append(&PredefinedMenuItem::separator()));
+        added.push(menu.append(&MenuItem::with_id(
+            MenuId::new(QUIT_ID),
+            "Quit BenCode",
+            true,
+            None,
+        )));
+        if let Some(err) = added.into_iter().find_map(Result::err) {
+            log::warn!("tray menu: {err}");
+        }
+        TRAY.with_borrow(|tray| {
+            if let Some(tray) = tray {
+                tray.set_menu(Some(Box::new(menu)));
+            }
+        });
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     use super::*;
 

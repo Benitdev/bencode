@@ -50,7 +50,6 @@ pub struct ResumeState {
 /// Locks `in-flight.lock` in the data folder; `None` while another
 /// BenCode holds it.
 fn claim_lock() -> Option<std::fs::File> {
-    use std::os::fd::AsRawFd as _;
     let path = crate::storage::data_dir()?.join("in-flight.lock");
     let file = match std::fs::OpenOptions::new()
         .create(true)
@@ -64,13 +63,19 @@ fn claim_lock() -> Option<std::fs::File> {
             return None;
         }
     };
-    // SAFETY: `flock` on a descriptor this function owns; the lock lasts as
-    // long as the file stays open.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        log::info!("another BenCode holds the in-flight list; turns are not resumed here");
-        return None;
+    // `flock` on Unix, `LockFileEx` on Windows; it lasts as long as the
+    // file stays open.
+    match file.try_lock() {
+        Ok(()) => Some(file),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            log::info!("another BenCode holds the in-flight list; turns are not resumed here");
+            None
+        }
+        Err(std::fs::TryLockError::Error(err)) => {
+            log::warn!("could not lock {}: {err}", path.display());
+            None
+        }
     }
-    Some(file)
 }
 
 impl ResumeState {

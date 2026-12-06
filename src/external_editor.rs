@@ -102,7 +102,7 @@ pub fn definition(id: &str) -> Option<&'static EditorDefinition> {
 
 #[cfg(target_os = "macos")]
 fn installed_mac_app(editor: &EditorDefinition) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = bencode_core::paths::home_os().map(PathBuf::from);
     let user_applications = home.map(|h| h.join("Applications"));
 
     editor.mac_apps.iter().find_map(|name| {
@@ -141,23 +141,62 @@ fn find_executable_in<I>(dirs: I, cmd: &str) -> Option<PathBuf>
 where
     I: IntoIterator<Item = PathBuf>,
 {
+    let names = bencode_core::platform::executable_names(cmd);
     dirs.into_iter()
-        .map(|dir| dir.join(cmd))
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
         .find(|candidate| is_executable_file(candidate))
 }
 
 /// Fallback locations for CLIs when the GUI app was launched without a login `PATH`.
-const COMMON_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
+#[cfg(unix)]
+fn common_bin_dirs() -> Vec<PathBuf> {
+    ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        .iter()
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Where the editors' Windows installers (per user, then for all users) put
+/// the CLI, for when it was left off `PATH` or `PATH` is stale.
+#[cfg(windows)]
+fn common_bin_dirs() -> Vec<PathBuf> {
+    const INSTALL_BIN_DIRS: &[&str] = &[
+        r"Microsoft VS Code\bin",
+        r"Microsoft VS Code Insiders\bin",
+        r"cursor\resources\app\bin",
+        r"Windsurf\bin",
+        r"VSCodium\bin",
+        r"Antigravity IDE\bin",
+        r"Zed\bin",
+        r"Sublime Text",
+    ];
+    let env = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let roots = [
+        env("LOCALAPPDATA").map(|dir| dir.join("Programs")),
+        env("ProgramFiles"),
+    ];
+    roots
+        .into_iter()
+        .flatten()
+        .flat_map(|root| INSTALL_BIN_DIRS.iter().map(move |dir| root.join(dir)))
+        .collect()
+}
 
 fn resolve_cli_binary(cmd: &str) -> Option<PathBuf> {
     let path_dirs = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
-    let common_dirs = COMMON_BIN_DIRS.iter().map(PathBuf::from);
-    let local_bin = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/bin"));
+    let local_bin = bencode_core::paths::home().map(|home| home.join(".local").join("bin"));
 
     find_executable_in(
-        path_dirs.into_iter().chain(common_dirs).chain(local_bin),
+        path_dirs
+            .into_iter()
+            .chain(common_bin_dirs())
+            .chain(local_bin),
         cmd,
     )
 }
@@ -257,15 +296,13 @@ fn resolve_target(cwd: &str, file_relative: Option<&str>) -> Result<(PathBuf, Pa
     if !cwd_path.is_dir() {
         bail!("{} is not a directory.", cwd_path.display());
     }
-    let cwd_canonical = cwd_path
-        .canonicalize()
+    let cwd_canonical = bencode_core::platform::canonicalize(cwd_path)
         .with_context(|| format!("Cannot resolve {}", cwd_path.display()))?;
     let Some(rel) = file_relative else {
         return Ok((cwd_canonical.clone(), cwd_canonical));
     };
     let joined = cwd_canonical.join(rel);
-    let target = joined
-        .canonicalize()
+    let target = bencode_core::platform::canonicalize(&joined)
         .with_context(|| format!("Cannot resolve {}", joined.display()))?;
     if !target.starts_with(&cwd_canonical) {
         bail!("{rel} is outside the workspace.");
@@ -282,7 +319,7 @@ fn build_command(
 ) -> Command {
     match launcher {
         EditorLauncher::Command(binary) => {
-            let mut command = Command::new(binary);
+            let mut command = bencode_core::platform::program_command(binary);
             match (editor_id, file_relative, line) {
                 // VS Code and its forks support -g file:line
                 (
@@ -307,7 +344,7 @@ fn build_command(
         }
         #[cfg(target_os = "macos")]
         EditorLauncher::MacApp(app) => {
-            let mut command = Command::new("/usr/bin/open");
+            let mut command = bencode_core::platform::command("/usr/bin/open");
             command.arg("-a").arg(app).arg(target_path);
             command
         }

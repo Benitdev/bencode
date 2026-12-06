@@ -377,7 +377,12 @@ mod tests {
             let command = commands.iter().find(|c| c.label == label);
             command.and_then(|c| c.keys.clone())
         };
-        assert_eq!(keys("New Thread").as_deref(), Some("cmd-t"));
+        let primary = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        assert_eq!(keys("New Thread"), Some(format!("{primary}-t")));
         assert_eq!(keys("Inbox: Translate").as_deref(), Some("t"));
         assert_eq!(keys("Reload BenCode"), None);
         // Bound to a selection that the palette's focus would not have.

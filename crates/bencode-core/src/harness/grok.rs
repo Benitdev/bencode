@@ -350,7 +350,7 @@ pub fn seed_models() -> Vec<ModelOption> {
 /// The official installer puts it under `~/.grok`; elsewhere its binary
 /// must name Grok Build.
 pub fn is_grok_build(path: &Path) -> bool {
-    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let resolved = crate::platform::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let in_grok_home = |p: &Path| p.components().any(|c| c.as_os_str() == ".grok");
     in_grok_home(path) || in_grok_home(&resolved) || file_mentions_grok_build(&resolved)
 }

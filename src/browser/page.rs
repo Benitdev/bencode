@@ -33,7 +33,8 @@ pub enum PageEvent {
     /// A message from BenCode's scripts in the page (`picked`, …).
     Message(Value),
     /// The site asks for a user name and password; the page waits for
-    /// `Page::sign_in`.
+    /// `Page::sign_in`. macOS only: WebView2 shows its own prompt.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SignIn(SignIn),
 }
 

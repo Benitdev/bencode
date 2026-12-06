@@ -58,7 +58,7 @@ fn env_var(name: &str) -> Option<String> {
 }
 
 fn home() -> Option<PathBuf> {
-    env_var("HOME").map(PathBuf::from)
+    bencode_core::paths::home()
 }
 
 /// Resolve the OpenCode data directory the same way OpenCode does:

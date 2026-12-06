@@ -9,13 +9,17 @@
 //! One host serves a data folder: it holds `pty-host.lock` while it runs,
 //! so only it ever touches the socket's name.
 
+#[cfg(unix)]
 mod attach;
+#[cfg(unix)]
 mod host;
 mod protocol;
+#[cfg(unix)]
 mod screen;
 
 use std::io;
-use std::os::unix::net::UnixStream;
+
+use crate::ipc::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -25,6 +29,7 @@ pub use protocol::{ControlReply, ControlRequest, SessionInfo};
 use protocol::{Frame, PROTOCOL_VERSION, read_frame, write_frame};
 
 const SOCKET: &str = "pty.sock";
+#[cfg(unix)]
 const LOCK: &str = "pty-host.lock";
 const HOST_ARG: &str = "--pty-host";
 const ATTACH_ARG: &str = "--pty-attach";
@@ -36,6 +41,7 @@ fn socket_path() -> Option<PathBuf> {
     crate::storage::data_dir().map(|dir| dir.join(SOCKET))
 }
 
+#[cfg(unix)]
 fn lock_path() -> Option<PathBuf> {
     crate::storage::data_dir().map(|dir| dir.join(LOCK))
 }
@@ -45,18 +51,25 @@ fn lock_path() -> Option<PathBuf> {
 pub fn run_from_args() -> Option<i32> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
+        #[cfg(unix)]
         Some(HOST_ARG) => Some(host::run()),
+        #[cfg(unix)]
         Some(ATTACH_ARG) => {
             let id = args.next()?;
             let cwd = args.next().unwrap_or_default();
             Some(attach::run(&id, &cwd))
         }
+        #[cfg(not(unix))]
+        Some(HOST_ARG | ATTACH_ARG) => Some(2),
         _ => None,
     }
 }
 
 /// What a dock tab runs to show session `id`, started in `cwd` when new.
 pub fn attach_command(id: &str, cwd: &str) -> Result<(String, Vec<String>)> {
+    if cfg!(not(unix)) {
+        bail!("the terminal host runs on Unix only");
+    }
     let exe = std::env::current_exe().context("cannot find BenCode's executable")?;
     Ok((
         exe.to_string_lossy().into_owned(),

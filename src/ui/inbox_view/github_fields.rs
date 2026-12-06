@@ -1183,7 +1183,11 @@ impl BenCodeApp {
         } else if dialog.action.needs_body() && !typed {
             Some("A comment is required for this review.")
         } else if dialog.action == ReviewAction::Approve {
-            Some("Comment is optional when approving. Press ⌘↩ to submit.")
+            Some(if cfg!(target_os = "macos") {
+                "Comment is optional when approving. Press ⌘↩ to submit."
+            } else {
+                "Comment is optional when approving. Press Ctrl+Enter to submit."
+            })
         } else {
             None
         };

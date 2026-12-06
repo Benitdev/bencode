@@ -145,7 +145,7 @@ impl OverflowMenu {
     }
 
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.tooltip = tooltip.into();
+        self.tooltip = crate::typography::keys::platform_shared(tooltip);
         self
     }
 }
