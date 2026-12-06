@@ -4,6 +4,29 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.19] - 2026-12-06
+
+- **Redesigned model picker:** opening the composer's model chip now goes
+  straight to the provider rail, auto-focused search, and model list. Hovering
+  or stepping onto a model reveals a content-hugging side card anchored to that
+  row so you can adjust Effort, Fast/Thinking, or service-tier settings and
+  activate the model in one step, while the model chip surfaces active speed
+  and effort modes together.
+- **Breadcrumb Bot chat switcher:** moved the Bot chat picker beside the Bot's
+  name on the left side of the title bar (with its external-link button right
+  beside it) and replaced the form select with a fixed-width frosted popover
+  showing `Home chat`, grouped two-line work-item rows (PR/issue icons, unread
+  badges, hover open-in-browser links), keyboard navigation, and search for
+  longer lists.
+- **Narrow split-pane transcript bubbles:** user bubbles with git commit or
+  mini-cards now clamp cleanly to narrow split panes instead of overflowing the
+  left edge, omit the empty text line below card-only messages, and keep
+  standard rounded corners.
+- **Reliability & host fixes:** hardened invariants across Bot Rooms,
+  schedules, transcript parsing/find, file search/tree, checkpoints, SQLite
+  queries, and Unix socket IPC; remote host file creation now falls back cleanly
+  on filesystems without hard links and preserves symlink targets on save.
+
 ## [0.2.18] - 2026-12-05
 
 - **Smooth scrolling on long transcripts:** open activity phases, individual
