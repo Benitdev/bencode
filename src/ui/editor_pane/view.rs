@@ -138,15 +138,17 @@ impl BenCodeApp {
         });
 
         div()
+            .flex_none()
             .flex()
             .items_center()
             .justify_between()
-            .h(px(30.0))
+            .gap_2()
+            .min_h(px(36.0))
             .w_full()
             .min_w_0()
             .overflow_hidden()
             .px_3()
-            .pb_1()
+            .py_1()
             .child(
                 div()
                     .flex()
