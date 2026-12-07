@@ -633,6 +633,9 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                     &mut done,
                     exit_deadline.as_mut(),
                 );
+                if done {
+                    steers.pending.clear();
+                }
                 quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
             }
             read = reader.read_until(b'\n', &mut raw_line) => match read {

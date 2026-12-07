@@ -486,7 +486,8 @@ impl AcpParser {
     }
 
     fn send_followup_prompt(&mut self, events: &mut Vec<AgentEvent>) {
-        let queued = std::mem::take(&mut self.followups);
+        let mut queued = std::mem::take(&mut self.followups);
+        queued.sort_by_key(|(steer_id, _)| *steer_id);
         self.prompt.clear();
         for (steer_id, blocks) in queued {
             self.active_followup_steers.push(steer_id);
