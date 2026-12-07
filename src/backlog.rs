@@ -451,10 +451,15 @@ fn catalog(config: &Config) -> Result<Catalog, String> {
             })
             .collect()
     });
+    let complete = statuses.len() == projects.len();
     let catalog = Catalog { projects, statuses };
-    match CATALOG.lock() {
-        Ok(mut cached) => *cached = Some((Instant::now(), config.space.clone(), catalog.clone())),
-        Err(err) => log::warn!("backlog catalog lock poisoned: {err}"),
+    if complete {
+        match CATALOG.lock() {
+            Ok(mut cached) => {
+                *cached = Some((Instant::now(), config.space.clone(), catalog.clone()))
+            }
+            Err(err) => log::warn!("backlog catalog lock poisoned: {err}"),
+        }
     }
     Ok(catalog)
 }
@@ -717,6 +722,38 @@ pub(crate) fn trigger_get(path: &str, query: &[(&str, String)]) -> Result<Value,
     call(&require_config()?, None, path, query, &[])
 }
 
+fn open_statuses_for(catalog: &Catalog, project_id: Option<&str>) -> Vec<i64> {
+    let mut open: Vec<i64> = match project_id {
+        Some(id) => catalog
+            .statuses
+            .get(id)
+            .into_iter()
+            .flatten()
+            .map(|status| status.id)
+            .filter(|id| *id != CLOSED_STATUS)
+            .collect(),
+        None if catalog
+            .projects
+            .iter()
+            .all(|project| catalog.statuses.contains_key(&project.id)) =>
+        {
+            catalog
+                .statuses
+                .values()
+                .flatten()
+                .map(|status| status.id)
+                .filter(|id| *id != CLOSED_STATUS)
+                .collect()
+        }
+        // A partial catalog must not produce a space-wide server-side filter,
+        // or custom statuses in the missing project would be silently dropped.
+        None => Vec::new(),
+    };
+    open.sort_unstable();
+    open.dedup();
+    open
+}
+
 /// For event/habit triggers (`bots/triggers/backlog.rs`): resolves an optional
 /// project key to its numeric project id and the open (non-Closed) status ids
 /// for querying `GET /issues`.
@@ -724,30 +761,13 @@ pub(crate) fn trigger_assigned_scope(project: &str) -> Result<(Option<String>, V
     let config = require_config()?;
     let catalog = catalog(&config)?;
     let project = project.trim();
-    let (project_id, mut open): (Option<String>, Vec<i64>) = if project.is_empty() {
-        let ids = catalog
-            .statuses
-            .values()
-            .flatten()
-            .map(|status| status.id)
-            .filter(|id| *id != CLOSED_STATUS)
-            .collect();
-        (None, ids)
-    } else {
-        let found = project_by_key(&catalog.projects, project)?;
-        let ids = catalog
-            .statuses
-            .get(&found.id)
-            .into_iter()
-            .flatten()
-            .map(|status| status.id)
-            .filter(|id| *id != CLOSED_STATUS)
-            .collect();
-        (Some(found.id.clone()), ids)
-    };
-    open.sort_unstable();
-    open.dedup();
-    Ok((project_id, open))
+    if project.is_empty() {
+        let open = open_statuses_for(&catalog, None);
+        return Ok((None, open));
+    }
+    let found = project_by_key(&catalog.projects, project)?;
+    let open = open_statuses_for(&catalog, Some(&found.id));
+    Ok((Some(found.id.clone()), open))
 }
 
 /// The issue's description, who opened it and its fields; the pictures
@@ -1246,5 +1266,36 @@ mod tests {
                 color: "#b0be3c".into()
             }
         );
+    }
+
+    #[test]
+    fn open_statuses_for_space_skips_filter_when_catalog_is_partial() {
+        let status = |id| StatusOption {
+            id,
+            name: String::new(),
+            color: String::new(),
+        };
+        let project = |id: &str, key: &str| Project {
+            id: id.into(),
+            key: key.into(),
+            name: key.into(),
+        };
+        let complete = Catalog {
+            projects: vec![project("1", "APP"), project("2", "OPS")],
+            statuses: HashMap::from([
+                ("1".to_string(), vec![status(1), status(2), status(4)]),
+                ("2".to_string(), vec![status(1), status(77), status(4)]),
+            ]),
+        };
+        assert_eq!(open_statuses_for(&complete, None), vec![1, 2, 77]);
+        assert_eq!(open_statuses_for(&complete, Some("2")), vec![1, 77]);
+
+        let partial = Catalog {
+            projects: vec![project("1", "APP"), project("2", "OPS")],
+            statuses: HashMap::from([("1".to_string(), vec![status(1), status(2), status(4)])]),
+        };
+        assert!(open_statuses_for(&partial, None).is_empty());
+        assert_eq!(open_statuses_for(&partial, Some("1")), vec![1, 2]);
+        assert!(open_statuses_for(&partial, Some("2")).is_empty());
     }
 }

@@ -183,8 +183,13 @@ fn poll_all(
                         &known,
                     )
                 }
-                Source::Backlog => triggers::backlog::poll(trigger, &handle, watch.is_none())
-                    .unwrap_or_else(|| Err("Connect Backlog in Settings to watch it".into())),
+                Source::Backlog => triggers::backlog::poll(
+                    trigger,
+                    &handle,
+                    watch.as_ref().map(|w| w.armed_at),
+                    now,
+                )
+                .unwrap_or_else(|| Err("Connect Backlog in Settings to watch it".into())),
                 Source::Jira => triggers::jira::poll(trigger, "", watch.is_none())
                     .unwrap_or_else(|| Err("Connect Jira in Settings to watch it".into())),
             };
