@@ -35,7 +35,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// Backlog's largest page.
 const PAGE: usize = 100;
 /// Backlog's built-in "Closed" status; a project cannot replace it.
-const CLOSED_STATUS: i64 = 4;
+pub(crate) const CLOSED_STATUS: i64 = 4;
 /// Backlog's built-in "High" priority; the names follow the user's language.
 const HIGH_PRIORITY: i64 = 2;
 /// Backlog's built-in "Normal" priority, what a new issue takes by default.
@@ -715,6 +715,39 @@ pub(crate) fn trigger_connection() -> Option<Result<(String, i64), String>> {
 /// `/api/v2`, whose segments the caller has checked.
 pub(crate) fn trigger_get(path: &str, query: &[(&str, String)]) -> Result<Value, String> {
     call(&require_config()?, None, path, query, &[])
+}
+
+/// For event/habit triggers (`bots/triggers/backlog.rs`): resolves an optional
+/// project key to its numeric project id and the open (non-Closed) status ids
+/// for querying `GET /issues`.
+pub(crate) fn trigger_assigned_scope(project: &str) -> Result<(Option<String>, Vec<i64>), String> {
+    let config = require_config()?;
+    let catalog = catalog(&config)?;
+    let project = project.trim();
+    let (project_id, mut open): (Option<String>, Vec<i64>) = if project.is_empty() {
+        let ids = catalog
+            .statuses
+            .values()
+            .flatten()
+            .map(|status| status.id)
+            .filter(|id| *id != CLOSED_STATUS)
+            .collect();
+        (None, ids)
+    } else {
+        let found = project_by_key(&catalog.projects, project)?;
+        let ids = catalog
+            .statuses
+            .get(&found.id)
+            .into_iter()
+            .flatten()
+            .map(|status| status.id)
+            .filter(|id| *id != CLOSED_STATUS)
+            .collect();
+        (Some(found.id.clone()), ids)
+    };
+    open.sort_unstable();
+    open.dedup();
+    Ok((project_id, open))
 }
 
 /// The issue's description, who opened it and its fields; the pictures

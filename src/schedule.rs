@@ -378,8 +378,13 @@ impl EventTrigger {
     /// What its watch memory tracks: changing kind, target, label or actor
     /// starts over from what is already there.
     pub fn fingerprint(&self) -> String {
+        let suffix = if self.kind == EventTriggerKind::BacklogAssigned {
+            "|issues"
+        } else {
+            ""
+        };
         format!(
-            "{}.{}|{}|{}|{}",
+            "{}.{}|{}|{}|{}{suffix}",
             self.kind.kind_id(),
             self.kind.event_id(),
             self.target.to_ascii_lowercase(),

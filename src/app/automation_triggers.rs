@@ -521,7 +521,7 @@ fn poll_all(
                         &known,
                     )
                 }
-                Source::Backlog => triggers::backlog::poll(&habit_trigger, "")
+                Source::Backlog => triggers::backlog::poll(&habit_trigger, "", seeding)
                     .unwrap_or_else(|| Err("Connect Backlog in Settings to watch it".into())),
                 Source::Jira => triggers::jira::poll(&habit_trigger, &trigger.label, seeding)
                     .unwrap_or_else(|| Err("Connect Jira in Settings to watch it".into())),

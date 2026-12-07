@@ -225,8 +225,13 @@ impl HabitTrigger {
     /// What its memory is about: a new kind, place or bot name starts over
     /// from what is already there. The allowlist and interval are not part.
     pub fn fingerprint(&self, handle: &str) -> String {
+        let suffix = if self.kind == Some(TriggerKind::BacklogAssigned) {
+            "|issues"
+        } else {
+            ""
+        };
         format!(
-            "{}|{}|{}",
+            "{}|{}|{}{suffix}",
             self.kind_id,
             self.target.to_ascii_lowercase(),
             handle
