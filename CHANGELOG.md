@@ -4,6 +4,21 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.21] - 2026-12-07
+
+- **Backlog assigned-to-me triggers:** switched Backlog assigned Automation and
+  Habit triggers from `/notifications` to `/issues` with assignment `changeLog`
+  lookup so self-assigned issues and re-assignments trigger reliably, Habit
+  allowlists check the actual assigner instead of the last editor, edits to
+  older issues outside the initial seed never fire spuriously, and partial
+  space status fetches never silently drop custom statuses.
+- **Mid-turn steer & follow-up reliability:** correlated per-steer ACKs across
+  Claude, Codex, Grok, and remote hosts, preserved remote FIFO steer order,
+  prevented dropped follow-ups when a turn finishes, cleared pending steers on
+  quiet Done, and kept ACP fallback ordering consistent.
+- **Editor toolbar polish:** kept the editor toolbar tall enough for the
+  Preview/Source toggle.
+
 ## [0.2.20] - 2026-12-06
 
 - **Monochrome app icon:** redesigned the BenCode app icon as a two-module
