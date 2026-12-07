@@ -24,10 +24,14 @@ mod tasks;
 use tasks::{is_agent_tool, is_subagent_message};
 
 const DENY_MESSAGE: &str = "User declined tool execution.";
-/// MonoCode `RESUME_GRACE_MS`: how long a finished background task may
-/// take to wake Claude before the turn is let go anyway. The follow-up
-/// turn normally starts within a second or two.
+/// MonoCode `RESUME_GRACE_MS`: how long a finished background task or a
+/// steered follow-up may take to wake Claude before the turn is let go anyway.
+/// The follow-up turn normally starts within a second or two.
 const RESUME_GRACE: Duration = Duration::from_secs(15);
+/// Brief grace after `result` when a new assistant message started after a
+/// mid-turn steer: Claude usually folded the steer into that message, but if
+/// the API request was already in flight, turn 2 starts locally right away.
+const STEER_SETTLE_GRACE: Duration = Duration::from_millis(1500);
 
 pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_claude().unwrap_or_else(|| "claude".into());
@@ -232,12 +236,27 @@ struct AgentTask {
     backgrounded: bool,
 }
 
+/// Whether a steered follow-up sent on stdin has been picked up by Claude.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SteerWait {
+    #[default]
+    None,
+    /// Written to stdin, and no new assistant message or follow-up turn has
+    /// started since: turn 1's `result` cannot have answered it.
+    Pending,
+    /// A new assistant message started after the steer (likely folding it in,
+    /// though that API call may already have been in flight).
+    MaybeFolded,
+}
+
 #[derive(Default)]
 pub struct ClaudeParser {
     session_announced: bool,
     /// Message ids whose text already arrived via `stream_event` deltas, so the
     /// trailing `assistant` snapshot must not repeat it.
     streamed_messages: HashSet<String>,
+    /// All parent assistant message ids already seen in this process.
+    seen_messages: HashSet<String>,
     current_stream_message: Option<String>,
     /// The parent's tool calls, by id: name and input.
     tools: HashMap<String, (String, Value)>,
@@ -260,12 +279,14 @@ pub struct ClaudeParser {
     yielded: Option<DoneStatus>,
     /// Claude has yielded once in this process: the prompt has its answer.
     answered: bool,
-    /// A task finished after Claude yielded; its follow-up turn is on the
-    /// way, until `RESUME_GRACE` after this.
-    awaiting_resume: Option<Instant>,
+    /// A finished task or steered follow-up should wake Claude for another
+    /// turn before this deadline.
+    awaiting_resume_until: Option<Instant>,
     /// A task finished while Claude was still working: its notification
     /// waits in Claude's queue and wakes it once it yields.
     wake_queued: bool,
+    /// Tracks whether a steered follow-up still needs a follow-up turn.
+    steer_wait: SteerWait,
     /// What finished subagents reported, held until Claude picks back up.
     task_notes: Vec<String>,
     /// The last list sent as `AgentEvent::Background`.
@@ -325,7 +346,7 @@ impl LineParser for ClaudeParser {
                 let status = on_result(&rec, self.rate_limited.take(), &mut events);
                 self.yielded = Some(status);
                 self.answered = true;
-                self.note_yielded();
+                self.note_yielded(status);
                 self.maybe_finish(&mut events);
                 self.show_background_rows(&mut events);
                 self.sync_background(&mut events);
@@ -357,17 +378,30 @@ impl LineParser for ClaudeParser {
 
     fn steer(&mut self, prompt: &str, attachments: &[Attachment]) {
         self.replies.push(steer_message(prompt, attachments));
+        self.steer_wait = SteerWait::Pending;
+        if self.yielded.is_some() {
+            self.arm_resume(RESUME_GRACE);
+        }
+    }
+
+    fn has_unanswered_steer(&self) -> bool {
+        self.steer_wait == SteerWait::Pending
+    }
+
+    fn incomplete_eof_error(&self) -> Option<String> {
+        (!self.answered && self.seen_messages.is_empty() && self.tools.is_empty())
+            .then(|| "Claude exited before answering the prompt.".into())
     }
 
     fn quiet_limit(&self) -> Option<Duration> {
-        let since = self.awaiting_resume?;
-        Some(RESUME_GRACE.saturating_sub(since.elapsed()))
+        let until = self.awaiting_resume_until?;
+        Some(until.saturating_duration_since(Instant::now()))
     }
 
-    /// A finished task never woke Claude: the turn is let go.
+    /// A finished task or steered follow-up never woke Claude: let the turn go.
     fn on_quiet(&mut self) -> Vec<AgentEvent> {
         let mut events = Vec::new();
-        if self.awaiting_resume.take().is_some() {
+        if self.awaiting_resume_until.take().is_some() {
             self.maybe_finish(&mut events);
             self.sync_background(&mut events);
         }
@@ -418,16 +452,29 @@ impl ClaudeParser {
         }
     }
 
+    fn note_new_assistant_message(&mut self) {
+        if self.steer_wait == SteerWait::Pending {
+            self.steer_wait = SteerWait::MaybeFolded;
+        }
+    }
+
     fn on_stream_event(&mut self, rec: &Value, events: &mut Vec<AgentEvent>) {
         let Some(event) = rec.get("event") else {
             return;
         };
         match str_field(event, "type") {
             Some("message_start") => {
-                self.current_stream_message = event
+                let id = event
                     .pointer("/message/id")
                     .and_then(Value::as_str)
                     .map(String::from);
+                if id
+                    .as_ref()
+                    .is_none_or(|id| self.seen_messages.insert(id.clone()))
+                {
+                    self.note_new_assistant_message();
+                }
+                self.current_stream_message = id;
             }
             Some("content_block_delta") => {
                 let Some(delta) = event.get("delta") else {
@@ -458,6 +505,9 @@ impl ClaudeParser {
         let Some(message) = rec.get("message") else {
             return;
         };
+        if str_field(message, "id").is_none_or(|id| self.seen_messages.insert(id.to_string())) {
+            self.note_new_assistant_message();
+        }
         let already_streamed =
             str_field(message, "id").is_some_and(|id| self.streamed_messages.contains(id));
         let Some(content) = message.get("content").and_then(Value::as_array) else {
@@ -1307,6 +1357,102 @@ mod tests {
                 AgentEvent::Done(DoneStatus::Failed)
             ]
         );
+    }
+
+    #[test]
+    fn steer_near_turn_end_holds_turn_open_for_follow_up_turn() {
+        let mut parser = ClaudeParser::default();
+        // Turn 1 streams its final message.
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}"#,
+        );
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Commit and push?"}}}"#,
+        );
+        // User steers before turn 1 emits `result`.
+        parser.steer("commit push", &[]);
+        assert_eq!(parser.take_replies().len(), 1);
+        assert!(parser.has_unanswered_steer());
+
+        // Trailing snapshot for the same message `m1` does not answer the steer.
+        let _ = parser.parse_line(
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Commit and push?"}]}}"#,
+        );
+        assert!(parser.has_unanswered_steer());
+
+        // Turn 1 finishes: parser holds the turn open waiting for turn 2.
+        let events = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#);
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Done(_))));
+        assert!(parser.quiet_limit().is_some_and(|d| d <= RESUME_GRACE));
+        assert!(parser.has_unanswered_steer());
+
+        // Turn 2 starts and answers the steered message.
+        let _ = parser.parse_line(r#"{"type":"system","subtype":"init","session_id":"s1"}"#);
+        assert!(!parser.has_unanswered_steer());
+        assert_eq!(parser.quiet_limit(), None);
+        let events: Vec<AgentEvent> = [
+            r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Pushed."}]}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false}"#,
+        ]
+        .iter()
+        .flat_map(|line| parser.parse_line(line))
+        .collect();
+        assert_eq!(
+            events,
+            vec![
+                AgentEvent::TextDelta("Pushed.".into()),
+                AgentEvent::Done(DoneStatus::Completed),
+            ]
+        );
+    }
+
+    #[test]
+    fn unanswered_steer_that_never_wakes_claude_stays_flagged_on_quiet() {
+        let mut parser = ClaudeParser::default();
+        let _ = parser.parse_line(
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Done?"}]}}"#,
+        );
+        parser.steer("commit push", &[]);
+        let _ = parser.take_replies();
+        let events = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#);
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Done(_))));
+        assert!(parser.has_unanswered_steer());
+
+        let quiet = parser.on_quiet();
+        assert_eq!(quiet, vec![AgentEvent::Done(DoneStatus::Completed)]);
+        // Still flagged so `pump` leaves the steer ack unconfirmed for app recovery.
+        assert!(parser.has_unanswered_steer());
+    }
+
+    #[test]
+    fn mid_turn_steer_folded_into_new_message_settles_briefly_then_completes() {
+        let mut parser = ClaudeParser::default();
+        let _ = parser.parse_line(
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git status"}}]}}"#,
+        );
+        parser.steer("also push", &[]);
+        let _ = parser.take_replies();
+        assert!(parser.has_unanswered_steer());
+
+        // A brand-new assistant message starts after the steer.
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2"}}}"#,
+        );
+        assert!(!parser.has_unanswered_steer());
+
+        // Turn 1's result pauses briefly in case `m2` was already in flight.
+        let events = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#);
+        assert!(!events.iter().any(|e| matches!(e, AgentEvent::Done(_))));
+        assert!(
+            parser
+                .quiet_limit()
+                .is_some_and(|d| d <= STEER_SETTLE_GRACE)
+        );
+        assert_eq!(
+            parser.on_quiet(),
+            vec![AgentEvent::Done(DoneStatus::Completed)]
+        );
+        assert!(!parser.has_unanswered_steer());
     }
 
     /// Drives the real `claude` CLI through a permission round-trip.

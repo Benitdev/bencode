@@ -152,28 +152,48 @@ async fn relay(
         tokio::select! {
             msg = relay_rx.recv() => {
                 let Some(msg) = msg else { return };
-                let request = match msg {
-                    RelayMsg::Line(line) => Request::RunStdin { run: run.clone(), line },
-                    RelayMsg::Permission(request, allow) => Request::RunPermission {
-                        run: run.clone(),
-                        request,
-                        allow,
-                    },
+                let (request, steer_ack) = match msg {
+                    RelayMsg::Line(line) => (Request::RunStdin { run: run.clone(), line }, None),
+                    RelayMsg::Permission(request, allow) => (
+                        Request::RunPermission {
+                            run: run.clone(),
+                            request,
+                            allow,
+                        },
+                        None,
+                    ),
                     RelayMsg::Steer(steer) => {
+                        let ack = steer.ack;
                         let conn = conn.clone();
-                        let files = tokio::task::spawn_blocking(move || upload_all(&conn, &steer.attachments).map(|files| (steer.prompt, files)))
-                            .await
-                            .unwrap_or_else(|err| Err(err.to_string()));
+                        let files = tokio::task::spawn_blocking(move || {
+                            upload_all(&conn, &steer.attachments)
+                                .map(|files| (steer.prompt, files))
+                        })
+                        .await
+                        .unwrap_or_else(|err| Err(err.to_string()));
                         match files {
-                            Ok((prompt, attachments)) => Request::RunSteer { run: run.clone(), prompt, attachments },
+                            Ok((prompt, attachments)) => (
+                                Request::RunSteer {
+                                    run: run.clone(),
+                                    prompt,
+                                    attachments,
+                                },
+                                ack,
+                            ),
                             Err(err) => {
                                 log::warn!("remote: a follow-up's attachments did not upload: {err}");
+                                if let Some(ack) = ack {
+                                    let _ = ack.send(false);
+                                }
                                 continue;
                             }
                         }
                     }
                 };
-                send(&conn, request).await;
+                let accepted = send(&conn, request).await;
+                if let Some(ack) = steer_ack {
+                    let _ = ack.send(accepted);
+                }
             }
             cancelled = &mut cancel_rx => {
                 if cancelled.is_ok() {
@@ -185,15 +205,19 @@ async fn relay(
     }
 }
 
-async fn send(conn: &Arc<Connection>, request: Request) {
+async fn send(conn: &Arc<Connection>, request: Request) -> bool {
     let conn = conn.clone();
     let sent = tokio::task::spawn_blocking(move || conn.call_value(request, DEFAULT_TIMEOUT)).await;
     match sent {
-        Ok(Ok(_)) => {}
+        Ok(Ok(value)) => value.as_bool().unwrap_or(true),
         Ok(Err(err)) => {
-            log::warn!("remote: the machine did not take a request for the turn: {err}")
+            log::warn!("remote: the machine did not take a request for the turn: {err}");
+            false
         }
-        Err(err) => log::error!("remote: a request for the turn panicked: {err}"),
+        Err(err) => {
+            log::error!("remote: a request for the turn panicked: {err}");
+            false
+        }
     }
 }
 

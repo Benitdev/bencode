@@ -645,8 +645,21 @@ impl AcpParser {
             return;
         }
         self.start_tool(&id, &fields, events);
-        let status = str_field(update, "status").or_else(|| str_field(tool, "status"));
-        if let Some(status @ ("completed" | "failed")) = status
+        let status = str_field(update, "status")
+            .or_else(|| str_field(tool, "status"))
+            .map(str::to_ascii_lowercase);
+        if let Some(status) = status.as_deref()
+            && matches!(
+                status,
+                "completed"
+                    | "done"
+                    | "failed"
+                    | "error"
+                    | "cancelled"
+                    | "canceled"
+                    | "aborted"
+                    | "rejected"
+            )
             && self.finished_tools.insert(id.clone())
         {
             if let Some(request_id) = self.pending_tool_permissions.remove(&id) {
@@ -656,7 +669,7 @@ impl AcpParser {
             events.push(AgentEvent::ToolCallFinish {
                 id,
                 output: tool_detail(update, tool),
-                success: status == "completed",
+                success: matches!(status, "completed" | "done"),
                 patch: None,
             });
         }
@@ -969,6 +982,16 @@ impl LineParser for AcpParser {
                 .to_string(),
         );
         self.interjections.insert(self.next_id, blocks);
+    }
+
+    fn has_unanswered_steer(&self) -> bool {
+        !self.interjections.is_empty() || !self.followups.is_empty()
+    }
+
+    fn incomplete_eof_error(&self) -> Option<String> {
+        self.waiting
+            .is_some()
+            .then(|| format!("{} exited before finishing the turn.", self.dialect.label))
     }
 
     /// Counted from the agent's last line, while the turn waits on tools.

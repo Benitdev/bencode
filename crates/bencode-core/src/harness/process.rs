@@ -45,6 +45,19 @@ pub trait LineParser: Send + 'static {
     /// it must write comes back from `take_replies`.
     fn steer(&mut self, _prompt: &str, _attachments: &[Attachment]) {}
 
+    /// Whether a steered follow-up has not yet been picked up by a new turn or
+    /// assistant message; held so `pump` only confirms delivery once the
+    /// harness starts answering it.
+    fn has_unanswered_steer(&self) -> bool {
+        false
+    }
+
+    /// If the child exited with status 0 without emitting `Done`, return a
+    /// message when the protocol knows the turn never finished.
+    fn incomplete_eof_error(&self) -> Option<String> {
+        None
+    }
+
     /// How long the parser waits for its next line before `on_quiet`
     /// gets a say; `None` waits for good. Asked after every line.
     fn quiet_limit(&self) -> Option<std::time::Duration> {
@@ -173,6 +186,7 @@ impl Launch {
             stdin_tx: self.stdin_tx,
             cancel_rx: self.cancel_rx,
             steer_rx: self.steer_rx,
+            unanswered_steer_acks: Vec::new(),
             stderr_task,
             stderr_tail,
             _ended: self.ended,
@@ -225,6 +239,8 @@ struct PumpCtx<P> {
     stdin_tx: mpsc::UnboundedSender<StdinMsg>,
     cancel_rx: oneshot::Receiver<()>,
     steer_rx: Option<mpsc::UnboundedReceiver<Steer>>,
+    /// Confirmations held until the parser confirms the follow-up was picked up.
+    unanswered_steer_acks: Vec<oneshot::Sender<bool>>,
     stderr_task: tokio::task::JoinHandle<()>,
     stderr_tail: StderrTail,
     /// Marks the child gone however the pump returns.
@@ -248,10 +264,12 @@ async fn next_steer(rx: &mut Option<mpsc::UnboundedReceiver<Steer>>) -> Option<S
 }
 
 /// Sends a parse's events on; the first `Done` closes the turn: stdin
-/// closes and the child has `EXIT_GRACE` to exit.
+/// closes, steer reception stops immediately, and the child has `EXIT_GRACE`
+/// to exit.
 fn forward(
     stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
     event_tx: &mpsc::UnboundedSender<AgentEvent>,
+    steer_rx: &mut Option<mpsc::UnboundedReceiver<Steer>>,
     events: Vec<AgentEvent>,
     done: &mut bool,
     mut exit_deadline: std::pin::Pin<&mut tokio::time::Sleep>,
@@ -263,12 +281,90 @@ fn forward(
         }
         if matches!(event, AgentEvent::Done(_)) {
             *done = true;
+            // Reject future steers immediately and drop any unread ones so
+            // their ack receivers resolve as undelivered.
+            *steer_rx = None;
             let _ = stdin_tx.send(StdinMsg::Close);
             exit_deadline
                 .as_mut()
                 .reset(tokio::time::Instant::now() + EXIT_GRACE);
         }
         let _ = event_tx.send(event);
+    }
+}
+
+/// Applies one follow-up to the parser and writes its stdin replies.
+fn apply_steer<P: LineParser>(
+    parser: &mut P,
+    stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
+    unanswered_steer_acks: &mut Vec<oneshot::Sender<bool>>,
+    steer: Steer,
+    quiet_armed: &mut bool,
+    quiet_deadline: std::pin::Pin<&mut tokio::time::Sleep>,
+) {
+    parser.steer(&steer.prompt, &steer.attachments);
+    let replies = parser.take_replies();
+    let delivered = !stdin_tx.is_closed()
+        && replies
+            .into_iter()
+            .all(|reply| stdin_tx.send(StdinMsg::Line(format!("{reply}\n"))).is_ok());
+    *quiet_armed = rearm_quiet(parser, quiet_deadline);
+    if let Some(ack) = steer.ack {
+        if !delivered {
+            let _ = ack.send(false);
+        } else if parser.has_unanswered_steer() {
+            unanswered_steer_acks.push(ack);
+        } else {
+            let _ = ack.send(true);
+        }
+    }
+}
+
+/// Drains follow-ups already queued in `steer_rx` before parsing a stdout line
+/// or firing `on_quiet`, so a steer waiting in the channel is not lost to a
+/// simultaneous `result`. Returns whether any follow-up was applied.
+fn drain_steers<P: LineParser>(
+    parser: &mut P,
+    stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
+    steer_rx: &mut Option<mpsc::UnboundedReceiver<Steer>>,
+    unanswered_steer_acks: &mut Vec<oneshot::Sender<bool>>,
+    quiet_armed: &mut bool,
+    mut quiet_deadline: std::pin::Pin<&mut tokio::time::Sleep>,
+) -> bool {
+    let mut any = false;
+    while let Some(rx) = steer_rx.as_mut() {
+        match rx.try_recv() {
+            Ok(steer) => {
+                any = true;
+                apply_steer(
+                    parser,
+                    stdin_tx,
+                    unanswered_steer_acks,
+                    steer,
+                    quiet_armed,
+                    quiet_deadline.as_mut(),
+                );
+            }
+            Err(mpsc::error::TryRecvError::Empty) => break,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                *steer_rx = None;
+                break;
+            }
+        }
+    }
+    any
+}
+
+/// Confirms held steer acks once the parser has observed the follow-up being
+/// picked up.
+fn settle_steer_acks<P: LineParser>(
+    parser: &P,
+    unanswered_steer_acks: &mut Vec<oneshot::Sender<bool>>,
+) {
+    if !unanswered_steer_acks.is_empty() && !parser.has_unanswered_steer() {
+        for ack in unanswered_steer_acks.drain(..) {
+            let _ = ack.send(true);
+        }
     }
 }
 
@@ -343,6 +439,7 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
             }
             res = &mut ctx.cancel_rx, if cancel_open => match res {
                 Ok(()) => {
+                    ctx.steer_rx = None;
                     if !done {
                         let _ = ctx.event_tx.send(AgentEvent::Done(DoneStatus::Cancelled));
                     }
@@ -356,21 +453,44 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
             },
             steer = next_steer(&mut ctx.steer_rx), if !done => match steer {
                 Some(steer) => {
-                    ctx.parser.steer(&steer.prompt, &steer.attachments);
-                    for reply in ctx.parser.take_replies() {
-                        let _ = ctx.stdin_tx.send(StdinMsg::Line(format!("{reply}\n")));
-                    }
+                    apply_steer(
+                        &mut ctx.parser,
+                        &ctx.stdin_tx,
+                        &mut ctx.unanswered_steer_acks,
+                        steer,
+                        &mut quiet_armed,
+                        quiet_deadline.as_mut(),
+                    );
                 }
                 // Every handle is gone; nothing more can be sent.
                 None => ctx.steer_rx = None,
             },
             () = &mut quiet_deadline, if quiet_armed && !done => {
+                if drain_steers(
+                    &mut ctx.parser,
+                    &ctx.stdin_tx,
+                    &mut ctx.steer_rx,
+                    &mut ctx.unanswered_steer_acks,
+                    &mut quiet_armed,
+                    quiet_deadline.as_mut(),
+                ) {
+                    continue;
+                }
                 let events = ctx.parser.on_quiet();
-                forward(&ctx.stdin_tx, &ctx.event_tx, events, &mut done, exit_deadline.as_mut());
+                settle_steer_acks(&ctx.parser, &mut ctx.unanswered_steer_acks);
+                forward(
+                    &ctx.stdin_tx,
+                    &ctx.event_tx,
+                    &mut ctx.steer_rx,
+                    events,
+                    &mut done,
+                    exit_deadline.as_mut(),
+                );
                 quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
             }
             read = reader.read_until(b'\n', &mut raw_line) => match read {
                 Ok(0) => {
+                    ctx.steer_rx = None;
                     // If an earlier cancelled `read_until` buffered an unterminated
                     // final line before EOF, parse it before closing stdin.
                     if !raw_line.is_empty() {
@@ -379,12 +499,20 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                         }
                         let line = String::from_utf8_lossy(&raw_line);
                         let events = ctx.parser.parse_line(&line);
+                        settle_steer_acks(&ctx.parser, &mut ctx.unanswered_steer_acks);
                         for reply in ctx.parser.take_replies() {
                             if !done {
                                 let _ = ctx.stdin_tx.send(StdinMsg::Line(format!("{reply}\n")));
                             }
                         }
-                        forward(&ctx.stdin_tx, &ctx.event_tx, events, &mut done, exit_deadline.as_mut());
+                        forward(
+                            &ctx.stdin_tx,
+                            &ctx.event_tx,
+                            &mut ctx.steer_rx,
+                            events,
+                            &mut done,
+                            exit_deadline.as_mut(),
+                        );
                         raw_line.clear();
                     }
                     // Close stdin so protocol children waiting on EOF do not hang.
@@ -392,6 +520,16 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                     break;
                 }
                 Ok(_) => {
+                    if !done {
+                        drain_steers(
+                            &mut ctx.parser,
+                            &ctx.stdin_tx,
+                            &mut ctx.steer_rx,
+                            &mut ctx.unanswered_steer_acks,
+                            &mut quiet_armed,
+                            quiet_deadline.as_mut(),
+                        );
+                    }
                     if raw_line.last() == Some(&b'\n') {
                         raw_line.pop();
                         if raw_line.last() == Some(&b'\r') {
@@ -400,16 +538,25 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                     }
                     let line = String::from_utf8_lossy(&raw_line);
                     let events = ctx.parser.parse_line(&line);
+                    settle_steer_acks(&ctx.parser, &mut ctx.unanswered_steer_acks);
                     for reply in ctx.parser.take_replies() {
                         if !done {
                             let _ = ctx.stdin_tx.send(StdinMsg::Line(format!("{reply}\n")));
                         }
                     }
-                    forward(&ctx.stdin_tx, &ctx.event_tx, events, &mut done, exit_deadline.as_mut());
+                    forward(
+                        &ctx.stdin_tx,
+                        &ctx.event_tx,
+                        &mut ctx.steer_rx,
+                        events,
+                        &mut done,
+                        exit_deadline.as_mut(),
+                    );
                     quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
                     raw_line.clear();
                 }
                 Err(err) => {
+                    ctx.steer_rx = None;
                     raw_line.clear();
                     let _ = ctx.event_tx.send(AgentEvent::Error(format!("reading harness output: {err}")));
                     let _ = ctx.stdin_tx.send(StdinMsg::Close);
@@ -458,15 +605,19 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
     }
 
     let succeeded = exit.as_ref().is_ok_and(|status| status.success());
-    if succeeded {
+    let incomplete = succeeded
+        .then(|| ctx.parser.incomplete_eof_error())
+        .flatten();
+    if succeeded && incomplete.is_none() {
         let _ = ctx.event_tx.send(AgentEvent::Done(DoneStatus::Completed));
         return;
     }
 
     let tail = ctx.stderr_tail.lock().unwrap_or_else(|p| p.into_inner());
-    let reason = match &exit {
-        Ok(status) => format!("harness exited with {status}"),
-        Err(err) => format!("waiting for harness: {err}"),
+    let reason = match (incomplete, &exit) {
+        (Some(msg), _) => msg,
+        (None, Ok(status)) => format!("harness exited with {status}"),
+        (None, Err(err)) => format!("waiting for harness: {err}"),
     };
     let message = if tail.is_empty() {
         reason
@@ -868,6 +1019,117 @@ mod tests {
             vec![
                 AgentEvent::TextDelta("prefix-suffix-ok".into()),
                 AgentEvent::Done(DoneStatus::Completed),
+            ]
+        );
+    }
+
+    #[test]
+    fn steer_is_rejected_immediately_after_done_while_child_still_exits() {
+        struct DoneOnFirstLine;
+        impl LineParser for DoneOnFirstLine {
+            fn parse_line(&mut self, line: &str) -> Vec<AgentEvent> {
+                vec![
+                    AgentEvent::TextDelta(line.into()),
+                    AgentEvent::Done(DoneStatus::Completed),
+                ]
+            }
+        }
+        // Emits one line (triggering Done), then stays alive briefly before exiting.
+        let mut spec = sh("echo finished; sleep 0.3");
+        spec.stdin = StdinMode::Protocol {
+            initial: "hi\n".into(),
+        };
+        let (launch, handle, mut rx) = Launch::new(None, true);
+        launch.spawn(spec, DoneOnFirstLine).unwrap();
+        assert_eq!(
+            rx.blocking_recv(),
+            Some(AgentEvent::TextDelta("finished".into()))
+        );
+        assert_eq!(
+            rx.blocking_recv(),
+            Some(AgentEvent::Done(DoneStatus::Completed))
+        );
+        // Child is still sleeping during exit, but Done already closed steer_rx.
+        assert!(!handle.steer("commit push", &[]));
+        assert!(handle.steer_with_ack("commit push", &[]).is_none());
+        assert!(collect(rx).is_empty());
+    }
+
+    #[test]
+    fn steer_ack_stays_unconfirmed_if_child_exits_without_answering() {
+        #[derive(Default)]
+        struct PendingSteerParser {
+            replies: Vec<String>,
+            unanswered: bool,
+        }
+        impl LineParser for PendingSteerParser {
+            fn parse_line(&mut self, line: &str) -> Vec<AgentEvent> {
+                if line == "answered" {
+                    self.unanswered = false;
+                }
+                vec![AgentEvent::TextDelta(line.into())]
+            }
+            fn steer(&mut self, prompt: &str, _: &[crate::harness::Attachment]) {
+                self.replies.push(prompt.to_string());
+                self.unanswered = true;
+            }
+            fn take_replies(&mut self) -> Vec<String> {
+                std::mem::take(&mut self.replies)
+            }
+            fn has_unanswered_steer(&self) -> bool {
+                self.unanswered
+            }
+        }
+
+        // Case 1: child exits without ever picking up the steer -> ack dropped (Err).
+        let mut spec = sh("read first; echo ready; sleep 0.15");
+        spec.stdin = StdinMode::Protocol {
+            initial: "hi\n".into(),
+        };
+        let (launch, handle, mut rx) = Launch::new(None, true);
+        launch.spawn(spec, PendingSteerParser::default()).unwrap();
+        assert_eq!(
+            rx.blocking_recv(),
+            Some(AgentEvent::TextDelta("ready".into()))
+        );
+        let mut ack = handle.steer_with_ack("commit push", &[]).unwrap();
+        let _ = collect(rx);
+        assert!(!matches!(ack.try_recv(), Ok(true)));
+
+        // Case 2: child answers the steer -> ack resolves to Ok(true).
+        let mut spec = sh("read first; echo ready; read second; echo answered");
+        spec.stdin = StdinMode::Protocol {
+            initial: "hi\n".into(),
+        };
+        let (launch, handle, mut rx) = Launch::new(None, true);
+        launch.spawn(spec, PendingSteerParser::default()).unwrap();
+        assert_eq!(
+            rx.blocking_recv(),
+            Some(AgentEvent::TextDelta("ready".into()))
+        );
+        let mut ack = handle.steer_with_ack("commit push", &[]).unwrap();
+        let _ = collect(rx);
+        assert_eq!(ack.try_recv(), Ok(true));
+    }
+
+    #[test]
+    fn clean_exit_before_protocol_completion_reports_error_instead_of_silent_done() {
+        struct IncompleteParser;
+        impl LineParser for IncompleteParser {
+            fn parse_line(&mut self, _line: &str) -> Vec<AgentEvent> {
+                Vec::new()
+            }
+            fn incomplete_eof_error(&self) -> Option<String> {
+                Some("agent exited before finishing the turn.".into())
+            }
+        }
+        let (_handle, rx) = spawn(sh("exit 0"), IncompleteParser).unwrap();
+        let events = collect(rx);
+        assert_eq!(
+            events,
+            vec![
+                AgentEvent::Error("agent exited before finishing the turn.".into()),
+                AgentEvent::Done(DoneStatus::Failed),
             ]
         );
     }

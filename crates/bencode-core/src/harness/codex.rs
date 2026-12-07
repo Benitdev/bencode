@@ -192,6 +192,9 @@ const ROLLOUT_MAX_CARRY_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 pub struct CodexParser {
     wrote_text: bool,
+    /// Any item, error, or terminal turn event arrived from Codex.
+    saw_activity: bool,
+    finished: bool,
     /// `CODEX_HOME` for the running turn; `None` in pure unit tests.
     codex_home: Option<PathBuf>,
     thread_id: Option<String>,
@@ -287,17 +290,21 @@ impl LineParser for CodexParser {
                 }
             }
             Some("item.started") => {
+                self.saw_activity = true;
                 if let Some(start) = rec.get("item").and_then(tool_start) {
                     events.push(start);
                 }
             }
             Some("item.completed") => {
+                self.saw_activity = true;
                 if let Some(item) = rec.get("item") {
                     self.on_item_completed(item, &mut events);
                 }
                 self.poll_rollout_usage(&mut events);
             }
             Some("turn.completed") => {
+                self.saw_activity = true;
+                self.finished = true;
                 self.poll_rollout_usage(&mut events);
                 if let Some(usage) = rec.get("usage") {
                     let field = |name: &str| usage.get(name).and_then(Value::as_u64).unwrap_or(0);
@@ -322,6 +329,8 @@ impl LineParser for CodexParser {
                 events.push(AgentEvent::Done(DoneStatus::Completed));
             }
             Some("turn.failed") => {
+                self.saw_activity = true;
+                self.finished = true;
                 let message = rec
                     .pointer("/error/message")
                     .and_then(Value::as_str)
@@ -330,12 +339,18 @@ impl LineParser for CodexParser {
                 events.push(AgentEvent::Done(DoneStatus::Failed));
             }
             Some("error") => {
+                self.saw_activity = true;
                 let message = str_field(&rec, "message").unwrap_or("Codex error");
                 self.on_error(message, &mut events);
             }
             _ => {}
         }
         events
+    }
+
+    fn incomplete_eof_error(&self) -> Option<String> {
+        (!self.finished && !self.saw_activity)
+            .then(|| "Codex exited before answering the prompt.".into())
     }
 }
 
@@ -1039,5 +1054,17 @@ mod tests {
             codex_command_text(&item8),
             Some("find . -name Cargo.toml".into())
         );
+    }
+
+    #[test]
+    fn codex_flags_early_eof_only_when_no_activity_arrived() {
+        let mut parser = CodexParser::default();
+        let _ = parser.parse_line(r#"{"type":"thread.started","thread_id":"t1"}"#);
+        assert!(parser.incomplete_eof_error().is_some());
+
+        let _ = parser.parse_line(
+            r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"done"}}"#,
+        );
+        assert!(parser.incomplete_eof_error().is_none());
     }
 }

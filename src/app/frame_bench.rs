@@ -230,6 +230,7 @@ pub(crate) fn staged_run(id: u64, pending: Option<PermissionRequest>) -> AgentRu
         automation: None,
         auto_approve: false,
         can_steer: false,
+        pending_steers: Vec::new(),
         purpose: Default::default(),
         compacted: None,
         edit_paths: Default::default(),

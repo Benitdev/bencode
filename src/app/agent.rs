@@ -103,6 +103,15 @@ pub struct TurnInput {
 /// Claude's clarifying-question tool, answered in the composer.
 pub const QUESTION_TOOL: &str = "AskUserQuestion";
 
+/// A follow-up written optimistically into a running turn while we wait for
+/// the harness to confirm delivery; if the turn ends before taking it,
+/// `finish_run` moves it onto the queue so the next turn answers it.
+pub struct PendingSteer {
+    pub block_id: String,
+    pub input: TurnInput,
+    pub ack: tokio::sync::oneshot::Receiver<bool>,
+}
+
 pub struct AgentRun {
     pub id: u64,
     pub handle: HarnessProcessHandle,
@@ -122,6 +131,8 @@ pub struct AgentRun {
     pub auto_approve: bool,
     /// Whether the harness takes a follow-up in the middle of this turn.
     pub can_steer: bool,
+    /// Steered follow-ups sent during this turn, checked on exit for recovery.
+    pub pending_steers: Vec<PendingSteer>,
     pub purpose: RunPurpose,
     /// A compaction the harness confirmed, with the context left after it.
     pub compacted: Option<Option<u64>>,
@@ -358,6 +369,54 @@ fn pop_queue_head(
         *ix = ix.saturating_sub(1);
     }
     Some(next)
+}
+
+/// Moves any steered follow-ups the finished run never took out of the
+/// transcript and onto the front of the thread's queue so `send_next_queued`
+/// runs them as their own turn.
+fn recover_unaccepted_steers(
+    pending_steers: Vec<PendingSteer>,
+    mut session: Option<&mut SessionRow>,
+    queue: &mut Vec<TurnInput>,
+    editing: &mut Option<(String, usize)>,
+    session_id: &str,
+) -> usize {
+    let mut recovered = Vec::new();
+    for mut pending in pending_steers {
+        if matches!(pending.ack.try_recv(), Ok(true)) {
+            continue;
+        }
+        if let Some(session) = session.as_deref_mut()
+            && let Some(ix) = session
+                .blocks
+                .iter()
+                .rposition(|b| b.id == pending.block_id)
+        {
+            let removed = session.blocks.remove(ix);
+            if let Some(metrics) = removed.extra.get("turnMetrics").cloned()
+                && let Some(prev_user) = session.blocks[..ix]
+                    .iter_mut()
+                    .rev()
+                    .find(|b| b.role == "user")
+                && !prev_user.extra.contains_key("turnMetrics")
+            {
+                Arc::make_mut(prev_user)
+                    .extra
+                    .insert("turnMetrics".into(), metrics);
+            }
+        }
+        recovered.push(pending.input);
+    }
+    let count = recovered.len();
+    if count > 0 {
+        queue.splice(0..0, recovered);
+        if let Some((sid, ix)) = editing
+            && sid == session_id
+        {
+            *ix += count;
+        }
+    }
+    count
 }
 
 /// Takes the item at `ix`; an emptied queue is unpaused.
@@ -812,19 +871,36 @@ impl BenCodeApp {
         input: TurnInput,
         cx: &mut Context<Self>,
     ) -> Result<(), Box<TurnInput>> {
-        let Some(run) = self.runs.get(session_id).filter(|run| run.can_steer) else {
+        if !self.can_steer(session_id) {
             return Err(Box::new(input));
-        };
+        }
         // Plan and card turns wait for their own turn.
         if input.plan || input.card.is_some() {
             return Err(Box::new(input));
         }
         let prompt = self.apply_skills(&input.text);
-        if !run.handle.steer(&prompt, &input.attachments) {
+        let Some(ack) = self
+            .runs
+            .get(session_id)
+            .and_then(|run| run.handle.steer_with_ack(&prompt, &input.attachments))
+        else {
             return Err(Box::new(input));
-        }
-        if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) {
+        };
+        let block_id = if let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id)
+        {
             start_turn(session, &input.text, now_ms(), &input.attachments);
+            session.blocks.last().map(|b| b.id.clone())
+        } else {
+            None
+        };
+        if let Some(block_id) = block_id
+            && let Some(run) = self.runs.get_mut(session_id)
+        {
+            run.pending_steers.push(PendingSteer {
+                block_id,
+                input,
+                ack,
+            });
         }
         self.persist_session(session_id);
         cx.notify();
@@ -856,8 +932,12 @@ impl BenCodeApp {
     }
 
     /// Whether this thread's running agent takes follow-ups mid-turn.
+    /// Once the harness has reported `Done`, new follow-ups must queue for
+    /// the next turn while the child finishes exiting.
     pub fn can_steer(&self, session_id: &str) -> bool {
-        self.runs.get(session_id).is_some_and(|run| run.can_steer)
+        self.runs
+            .get(session_id)
+            .is_some_and(|run| run.can_steer && run.outcome.is_none())
     }
 
     /// MonoCode Draft: keeps the message in the thread without starting the
@@ -1008,6 +1088,9 @@ impl BenCodeApp {
         }
         if let Some(thread) = self.threads.get_mut(session_id) {
             thread.usage_limit = None;
+            if !input.unattended && input.room_override.is_none() {
+                thread.queue_paused = false;
+            }
         }
         // MonoCode `dismissNoticesForContinuedSession`.
         self.dismiss_due_reminder(session_id, cx);
@@ -1299,6 +1382,7 @@ impl BenCodeApp {
                 automation: None,
                 auto_approve,
                 can_steer: false,
+                pending_steers: Vec::new(),
                 purpose: RunPurpose::Turn,
                 compacted: None,
                 edit_paths: HashMap::new(),
@@ -1546,7 +1630,7 @@ impl BenCodeApp {
         if self.current_run(session_id, run_id).is_none() {
             return;
         }
-        let Some(run) = self.runs.remove(session_id) else {
+        let Some(mut run) = self.runs.remove(session_id) else {
             return;
         };
         self.prune_transcripts();
@@ -1583,6 +1667,24 @@ impl BenCodeApp {
                     push_notice(session, &notice, now_ms());
                 }
                 CompactEnd::Cancelled => {}
+            }
+        }
+        if !run.pending_steers.is_empty() {
+            let pending = std::mem::take(&mut run.pending_steers);
+            let session = self.sessions.iter_mut().find(|s| s.id == session_id);
+            let thread = self.threads.entry(session_id.to_string()).or_default();
+            let recovered = recover_unaccepted_steers(
+                pending,
+                session,
+                &mut thread.queue,
+                &mut self.queue_editing,
+                session_id,
+            );
+            if recovered > 0 {
+                thread.queue_paused = false;
+                log::info!(
+                    "thread {session_id}: recovered {recovered} follow-up(s) sent as the turn ended"
+                );
             }
         }
         self.persist_session(session_id);
@@ -1633,6 +1735,9 @@ impl BenCodeApp {
     /// Starts the oldest queued prompt of a thread whose turn just ended
     /// (MonoCode `canDispatchQueuedHead`).
     fn send_next_queued(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if self.is_agent_running_in(session_id) {
+            return;
+        }
         let editing_head = self
             .queue_editing
             .as_ref()
@@ -1970,7 +2075,13 @@ fn turn_model(session: &SessionRow) -> TurnModel {
 
 /// Appends the user's prompt and names the thread after it if still untitled.
 pub fn start_turn(session: &mut SessionRow, prompt: &str, now: i64, files: &[Attachment]) {
-    let mut block = Block::new(format!("usr-{now}"), "user", prompt);
+    let base_id = format!("usr-{now}");
+    let id = if session.blocks.iter().any(|b| b.id == base_id) {
+        format!("{base_id}-{}", session.blocks.len())
+    } else {
+        base_id
+    };
+    let mut block = Block::new(id, "user", prompt);
     block.started_at = Some(now);
     block.turn_model = Some(turn_model(session));
     if !files.is_empty() {
@@ -2941,5 +3052,91 @@ mod tests {
         apply_event(&mut s, tool_finish("t1", true), 12);
         mark_turn_interrupted(&mut s, 20);
         assert_eq!(tool_status(&s, "t1"), "completed");
+    }
+
+    #[test]
+    fn recover_unaccepted_steers_requeues_orphaned_messages_and_preserves_metrics() {
+        let mut s = session();
+        start_turn(&mut s, "initial", 10, &[]);
+        apply_event(&mut s, AgentEvent::TextDelta("Commit and push?".into()), 11);
+
+        // Accepted steer stays in the transcript.
+        start_turn(&mut s, "accepted steer", 20, &[]);
+        let accepted_id = s.blocks.last().unwrap().id.clone();
+        let (ack_ok_tx, ack_ok_rx) = tokio::sync::oneshot::channel();
+        ack_ok_tx.send(true).unwrap();
+
+        // Two unaccepted steers (one dropped, one explicit false), with turn 1
+        // metrics stamped onto the first orphaned block.
+        start_turn(&mut s, "commit push", 20, &[]);
+        let orphan_1 = s.blocks.last().unwrap().id.clone();
+        assert_ne!(accepted_id, orphan_1);
+        apply_event(
+            &mut s,
+            AgentEvent::TurnMetrics(TurnMetrics {
+                input_tokens: Some(12),
+                output_tokens: Some(34),
+                ..Default::default()
+            }),
+            21,
+        );
+        let (ack_drop_tx, ack_drop_rx) = tokio::sync::oneshot::channel::<bool>();
+        drop(ack_drop_tx);
+
+        start_turn(&mut s, "also tag", 22, &[]);
+        let orphan_2 = s.blocks.last().unwrap().id.clone();
+        let (ack_false_tx, ack_false_rx) = tokio::sync::oneshot::channel();
+        ack_false_tx.send(false).unwrap();
+
+        let mut queue = vec![TurnInput {
+            text: "already queued".into(),
+            ..Default::default()
+        }];
+        let mut editing = Some(("s1".to_string(), 0));
+        let pending = vec![
+            PendingSteer {
+                block_id: accepted_id.clone(),
+                input: TurnInput {
+                    text: "accepted steer".into(),
+                    ..Default::default()
+                },
+                ack: ack_ok_rx,
+            },
+            PendingSteer {
+                block_id: orphan_1.clone(),
+                input: TurnInput {
+                    text: "commit push".into(),
+                    ..Default::default()
+                },
+                ack: ack_drop_rx,
+            },
+            PendingSteer {
+                block_id: orphan_2.clone(),
+                input: TurnInput {
+                    text: "also tag".into(),
+                    ..Default::default()
+                },
+                ack: ack_false_rx,
+            },
+        ];
+
+        let recovered =
+            recover_unaccepted_steers(pending, Some(&mut s), &mut queue, &mut editing, "s1");
+        assert_eq!(recovered, 2);
+        let texts: Vec<&str> = queue.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts, ["commit push", "also tag", "already queued"]);
+        // Active queue edit shifted past the two prepended follow-ups.
+        assert_eq!(editing, Some(("s1".to_string(), 2)));
+        // Orphaned user blocks were removed while the accepted steer remains.
+        assert!(s.blocks.iter().any(|b| b.id == accepted_id));
+        assert!(!s.blocks.iter().any(|b| b.id == orphan_1));
+        assert!(!s.blocks.iter().any(|b| b.id == orphan_2));
+        // Metrics moved back onto the preceding user block.
+        let prev_user = s
+            .blocks
+            .iter()
+            .find(|b| b.id == accepted_id)
+            .expect("accepted steer");
+        assert_eq!(prev_user.extra["turnMetrics"]["outputTokens"], 34);
     }
 }

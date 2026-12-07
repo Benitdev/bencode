@@ -1461,4 +1461,44 @@ mod tests {
                     && input.get("description").is_none()
         )));
     }
+
+    #[test]
+    fn cancelled_and_uppercase_tool_statuses_do_not_stall_turn_end() {
+        let (mut parser, requests) = opened(&acp_request(PermissionPolicy::AutoApprove));
+        let prompt_id = requests.last().unwrap()["id"].clone();
+        parser.parse_line(&update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c1",
+            "name": "Bash",
+            "status": "in_progress",
+        })));
+        let finished = parser.parse_line(&update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "cancelled",
+        })));
+        assert!(finished.iter().any(|e| matches!(
+            e,
+            AgentEvent::ToolCallFinish {
+                id,
+                success: false,
+                ..
+            } if id == "c1"
+        )));
+        // Prompt ending must finish immediately rather than waiting 60s on `c1`.
+        let done = parser.parse_line(&reply(&prompt_id, json!({ "stopReason": "end_turn" })));
+        assert_eq!(done.last(), Some(&AgentEvent::Done(DoneStatus::Completed)));
+        assert_eq!(parser.quiet_limit(), None);
+        assert!(parser.incomplete_eof_error().is_none());
+    }
+
+    #[test]
+    fn acp_flags_early_eof_while_waiting_for_prompt_response() {
+        let (parser, _requests) = opened(&acp_request(PermissionPolicy::AutoApprove));
+        assert!(
+            parser
+                .incomplete_eof_error()
+                .is_some_and(|msg| msg.contains("Antigravity"))
+        );
+    }
 }

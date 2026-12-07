@@ -19,6 +19,9 @@ pub enum StdinMsg {
 pub struct Steer {
     pub prompt: String,
     pub attachments: Vec<Attachment>,
+    /// Optional delivery confirmation: resolved `true` once the harness has
+    /// taken the follow-up, or `false` / dropped if the turn ended first.
+    pub ack: Option<oneshot::Sender<bool>>,
 }
 
 /// Builds the harness-specific stdin reply to a permission prompt.
@@ -143,10 +146,31 @@ impl HarnessProcessHandle {
     /// Hands a follow-up to the running turn. False when the harness cannot
     /// take one, or its process is gone.
     pub fn steer(&self, prompt: &str, attachments: &[Attachment]) -> bool {
-        let steer = Steer {
+        self.send_steer(Steer {
             prompt: prompt.to_string(),
             attachments: attachments.to_vec(),
-        };
+            ack: None,
+        })
+    }
+
+    /// Like [`steer`](Self::steer), returning a receiver that resolves to
+    /// `true` once the harness takes the follow-up (or `false` / closed when
+    /// the turn ended before it could be delivered).
+    pub fn steer_with_ack(
+        &self,
+        prompt: &str,
+        attachments: &[Attachment],
+    ) -> Option<oneshot::Receiver<bool>> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        let sent = self.send_steer(Steer {
+            prompt: prompt.to_string(),
+            attachments: attachments.to_vec(),
+            ack: Some(ack_tx),
+        });
+        sent.then_some(ack_rx)
+    }
+
+    fn send_steer(&self, steer: Steer) -> bool {
         match &self.control {
             Control::Local { steer_tx, .. } => {
                 steer_tx.as_ref().is_some_and(|tx| tx.send(steer).is_ok())

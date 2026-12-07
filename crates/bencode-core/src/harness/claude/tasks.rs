@@ -9,12 +9,15 @@
 //! turn stays open through all of that: `Done` waits until Claude has
 //! yielded with nothing left running.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{AgentTask, BackgroundTask, ClaudeParser, tool_results};
-use crate::harness::events::{AgentEvent, AgentStep, StepKind};
+use super::{
+    AgentTask, BackgroundTask, ClaudeParser, RESUME_GRACE, STEER_SETTLE_GRACE, SteerWait,
+    tool_results,
+};
+use crate::harness::events::{AgentEvent, AgentStep, DoneStatus, StepKind};
 use crate::harness::{str_field, summarize_tool_input};
 
 /// A record a subagent wrote: its messages carry the Agent call's id.
@@ -360,6 +363,14 @@ impl ClaudeParser {
         self.sync_background(events);
     }
 
+    pub(super) fn arm_resume(&mut self, grace: Duration) {
+        let deadline = Instant::now() + grace;
+        self.awaiting_resume_until = Some(match self.awaiting_resume_until {
+            Some(existing) if existing > deadline => existing,
+            _ => deadline,
+        });
+    }
+
     /// MonoCode `finishBackgroundTask`: once Claude has yielded, the
     /// notification about a finished task starts a follow-up turn, so the
     /// BenCode turn is held open for that too.
@@ -371,20 +382,29 @@ impl ClaudeParser {
         }
         if self.yielded.is_none() {
             self.wake_queued = true;
-        } else if self.awaiting_resume.is_none() {
-            self.awaiting_resume = Some(Instant::now());
+        } else {
+            self.arm_resume(RESUME_GRACE);
         }
         self.maybe_finish(events);
         self.sync_background(events);
     }
 
-    /// Claude yielded. A task that finished during the turn has its
-    /// notification queued behind this result, and it starts the next
-    /// turn: wait for that as for one finishing now. (Claude may have taken
-    /// it in mid-turn instead; then the grace lets the turn go.)
-    pub(super) fn note_yielded(&mut self) {
-        if std::mem::take(&mut self.wake_queued) && self.awaiting_resume.is_none() {
-            self.awaiting_resume = Some(Instant::now());
+    /// Claude yielded. A task that finished during the turn, or a steered
+    /// follow-up sent on stdin, may wake Claude for another turn right after
+    /// this result: hold the turn open until it starts (or the grace expires).
+    pub(super) fn note_yielded(&mut self, status: DoneStatus) {
+        if std::mem::take(&mut self.wake_queued) {
+            self.arm_resume(RESUME_GRACE);
+        }
+        if status == DoneStatus::Completed {
+            match self.steer_wait {
+                SteerWait::Pending => self.arm_resume(RESUME_GRACE),
+                SteerWait::MaybeFolded => {
+                    self.steer_wait = SteerWait::None;
+                    self.arm_resume(STEER_SETTLE_GRACE);
+                }
+                SteerWait::None => {}
+            }
         }
     }
 
@@ -395,7 +415,8 @@ impl ClaudeParser {
         if self.yielded.take().is_none() {
             return;
         }
-        self.awaiting_resume = None;
+        self.awaiting_resume_until = None;
+        self.steer_wait = SteerWait::None;
         // The notes also close the message Claude left off with, so the
         // reply starts a block of its own.
         for note in self.task_notes.drain(..) {
@@ -477,7 +498,7 @@ impl ClaudeParser {
         if self.finished
             || !self.agents.is_empty()
             || !self.background.is_empty()
-            || self.awaiting_resume.is_some()
+            || self.awaiting_resume_until.is_some()
         {
             return;
         }
