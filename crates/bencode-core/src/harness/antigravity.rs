@@ -1165,7 +1165,7 @@ mod tests {
     #[test]
     fn a_follow_up_while_tools_run_is_prompted_at_once() {
         let (mut parser, _) = returned_with_open_tool("end_turn");
-        parser.steer("and then?", &[]);
+        parser.steer(1, "and then?", &[]);
         let asked = sent(&mut parser);
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0]["method"], "session/prompt");

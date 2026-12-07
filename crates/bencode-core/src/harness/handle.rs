@@ -6,10 +6,43 @@ use tokio::sync::{mpsc, oneshot};
 use crate::harness::attachments::Attachment;
 use crate::harness::events::PermissionRequest;
 
+/// Reports whether a steered stdin line actually flushed to the child's pipe.
+/// Dropping without calling [`report`](Self::report) reports `false`, so a
+/// broken or closed stdin writer can never silently leave a steer unconfirmed.
+#[derive(Debug)]
+pub struct FlushReport {
+    steer_id: u64,
+    tx: Option<mpsc::UnboundedSender<(u64, bool)>>,
+}
+
+impl FlushReport {
+    pub fn new(steer_id: u64, tx: mpsc::UnboundedSender<(u64, bool)>) -> Self {
+        Self {
+            steer_id,
+            tx: Some(tx),
+        }
+    }
+
+    pub fn report(mut self, ok: bool) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send((self.steer_id, ok));
+        }
+    }
+}
+
+impl Drop for FlushReport {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send((self.steer_id, false));
+        }
+    }
+}
+
 /// Messages for the child's stdin writer task.
 #[derive(Debug)]
 pub enum StdinMsg {
     Line(String),
+    TrackedLine { line: String, report: FlushReport },
     Close,
 }
 

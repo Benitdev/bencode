@@ -172,9 +172,14 @@ pub struct AcpParser {
     finished_tools: HashSet<String>,
     /// Follow-ups handed to the running turn, by request id, until Grok
     /// acknowledges them; one it refuses becomes a prompt of its own.
-    interjections: HashMap<u64, Vec<Value>>,
+    interjections: HashMap<u64, (u64, Vec<Value>)>,
     /// Follow-ups to prompt with once the running prompt returns.
-    followups: Vec<Value>,
+    followups: Vec<(u64, Vec<Value>)>,
+    /// Steer ids sent in the currently running fallback `session/prompt`,
+    /// held until the CLI emits output or a response for that prompt.
+    active_followup_steers: Vec<u64>,
+    /// Decided per-steer outcomes waiting for `pump` to drain.
+    steer_outcomes: Vec<(u64, bool)>,
     /// The prompt returned while follow-ups were unacknowledged; the turn
     /// ends with their answers.
     /// With whether the model ended it (`finish_prompt`).
@@ -220,6 +225,8 @@ impl AcpParser {
             finished_tools: HashSet::new(),
             interjections: HashMap::new(),
             followups: Vec::new(),
+            active_followup_steers: Vec::new(),
+            steer_outcomes: Vec::new(),
             finishing: None,
             awaiting_tools: false,
             reply_tail: String::new(),
@@ -326,6 +333,9 @@ impl AcpParser {
             (Step::Prompt, Ok(result)) => {
                 events.extend(self.usage_events(result));
                 let stop = str_field(result, "stopReason");
+                if stop != Some("cancelled") {
+                    self.confirm_active_followups();
+                }
                 let limited = (stop != Some("cancelled"))
                     .then(|| (self.dialect.usage_limit)(&self.reply_tail))
                     .flatten();
@@ -475,6 +485,22 @@ impl AcpParser {
         self.request("session/prompt", params, Step::Prompt);
     }
 
+    fn send_followup_prompt(&mut self, events: &mut Vec<AgentEvent>) {
+        let queued = std::mem::take(&mut self.followups);
+        self.prompt.clear();
+        for (steer_id, blocks) in queued {
+            self.active_followup_steers.push(steer_id);
+            self.prompt.extend(blocks);
+        }
+        self.send_prompt(events);
+    }
+
+    fn confirm_active_followups(&mut self) {
+        for steer_id in self.active_followup_steers.drain(..) {
+            self.steer_outcomes.push((steer_id, true));
+        }
+    }
+
     /// The prompt returned. Follow-ups Grok could not take mid-turn are
     /// prompted now, as one more turn of this run; ones it has not answered
     /// for yet are waited on first. A prompt the model ended (`ended`) with
@@ -485,8 +511,7 @@ impl AcpParser {
         } else if !self.interjections.is_empty() {
             self.finishing = Some((status, ended));
         } else if !self.followups.is_empty() {
-            self.prompt = std::mem::take(&mut self.followups);
-            self.send_prompt(events);
+            self.send_followup_prompt(events);
         } else if self.dialect.wait_open_tools && ended && self.has_unfinished_tools() {
             self.awaiting_tools = true;
         } else {
@@ -497,14 +522,18 @@ impl AcpParser {
     /// Grok answered a follow-up handed to the running turn.
     fn on_interjection(
         &mut self,
+        steer_id: u64,
         blocks: Vec<Value>,
         outcome: Result<&Value, String>,
         events: &mut Vec<AgentEvent>,
     ) {
-        if let Err(err) = outcome {
-            // An agent without `x.ai/interject`, or a turn that just ended.
-            log::debug!("grok interject: {err}; sending it as the next prompt");
-            self.followups.extend(blocks);
+        match outcome {
+            Ok(_) => self.steer_outcomes.push((steer_id, true)),
+            Err(err) => {
+                // An agent without `x.ai/interject`, or a turn that just ended.
+                log::debug!("grok interject: {err}; sending it as the next prompt");
+                self.followups.push((steer_id, blocks));
+            }
         }
         if self.interjections.is_empty()
             && let Some((status, ended)) = self.finishing.take()
@@ -539,6 +568,9 @@ impl AcpParser {
         };
         if self.muted {
             return;
+        }
+        if matches!(self.waiting, Some((_, Step::Prompt))) {
+            self.confirm_active_followups();
         }
         self.on_update(update, events);
         self.settle_open_tools(events);
@@ -700,9 +732,22 @@ impl AcpParser {
         events: &mut Vec<AgentEvent>,
     ) {
         match method {
-            "session/request_permission" => self.on_permission(id, params, events),
-            "elicitation/create" => self.on_elicitation(id, params, events),
+            "session/request_permission" => {
+                if matches!(self.waiting, Some((_, Step::Prompt))) {
+                    self.confirm_active_followups();
+                }
+                self.on_permission(id, params, events)
+            }
+            "elicitation/create" => {
+                if matches!(self.waiting, Some((_, Step::Prompt))) {
+                    self.confirm_active_followups();
+                }
+                self.on_elicitation(id, params, events)
+            }
             "_x.ai/ask_user_question" | "x.ai/ask_user_question" => {
+                if matches!(self.waiting, Some((_, Step::Prompt))) {
+                    self.confirm_active_followups();
+                }
                 let questions = questions_from(params);
                 let description = questions
                     .first()
@@ -923,8 +968,8 @@ impl LineParser for AcpParser {
                     None => Ok(rec.get("result").unwrap_or(&Value::Null)),
                 };
                 let id = id.as_u64();
-                if let Some(blocks) = id.and_then(|id| self.interjections.remove(&id)) {
-                    self.on_interjection(blocks, outcome, &mut events);
+                if let Some((steer_id, blocks)) = id.and_then(|id| self.interjections.remove(&id)) {
+                    self.on_interjection(steer_id, blocks, outcome, &mut events);
                 } else if let Some((_, step)) = self.waiting.filter(|(want, _)| id == Some(*want)) {
                     self.waiting = None;
                     self.on_response(step, outcome, &mut events);
@@ -943,20 +988,20 @@ impl LineParser for AcpParser {
     /// the model at its next safe point, without stopping the turn. Before
     /// the prompt is with the model, or on a CLI without it, it waits to be
     /// the next prompt.
-    fn steer(&mut self, prompt: &str, attachments: &[Attachment]) {
+    fn steer(&mut self, id: u64, prompt: &str, attachments: &[Attachment]) {
         let blocks = crate::harness::attachments::acp_prompt_blocks(prompt, attachments);
         if blocks.is_empty() {
+            self.steer_outcomes.push((id, true));
             return;
         }
         let running = self.dialect.interject && self.prompt_running();
         let Some(session) = self.session_id.clone().filter(|_| running) else {
-            self.followups.extend(blocks);
+            self.followups.push((id, blocks));
             // The turn only waits on its tools: the user's message goes now.
             if self.awaiting_tools {
                 self.awaiting_tools = false;
-                self.prompt = std::mem::take(&mut self.followups);
                 let mut events = Vec::new();
-                self.send_prompt(&mut events);
+                self.send_followup_prompt(&mut events);
             }
             return;
         };
@@ -981,11 +1026,30 @@ impl LineParser for AcpParser {
             json!({ "jsonrpc": "2.0", "id": self.next_id, "method": "_x.ai/interject", "params": params })
                 .to_string(),
         );
-        self.interjections.insert(self.next_id, blocks);
+        self.interjections.insert(self.next_id, (id, blocks));
     }
 
-    fn has_unanswered_steer(&self) -> bool {
-        !self.interjections.is_empty() || !self.followups.is_empty()
+    fn tracks_steer_outcomes(&self) -> bool {
+        true
+    }
+
+    fn take_steer_outcomes(&mut self) -> Vec<(u64, bool)> {
+        std::mem::take(&mut self.steer_outcomes)
+    }
+
+    fn on_steer_write_failed(&mut self, id: u64) -> Vec<AgentEvent> {
+        self.interjections
+            .retain(|_, (steer_id, _)| *steer_id != id);
+        self.followups.retain(|(steer_id, _)| *steer_id != id);
+        self.active_followup_steers
+            .retain(|steer_id| *steer_id != id);
+        let mut events = Vec::new();
+        if self.interjections.is_empty()
+            && let Some((status, ended)) = self.finishing.take()
+        {
+            self.finish_prompt(status, ended, &mut events);
+        }
+        events
     }
 
     fn incomplete_eof_error(&self) -> Option<String> {

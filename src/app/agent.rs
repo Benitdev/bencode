@@ -1773,7 +1773,7 @@ impl BenCodeApp {
     /// Stops a thread's agent. Its queue is kept, but nothing is sent until
     /// the user sends again (MonoCode pauses the queue on interrupt).
     pub fn stop_agent(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        let Some(run) = self.runs.remove(session_id) else {
+        let Some(mut run) = self.runs.remove(session_id) else {
             return;
         };
         self.prune_transcripts();
@@ -1795,6 +1795,18 @@ impl BenCodeApp {
             self.close_automation_run(&run, RunStatus::Cancelled, cx);
         }
         self.session_turn_stopped(session_id, cx);
+        if !run.pending_steers.is_empty() {
+            let pending = std::mem::take(&mut run.pending_steers);
+            let session = self.sessions.iter_mut().find(|s| s.id == session_id);
+            let thread = self.threads.entry(session_id.to_string()).or_default();
+            recover_unaccepted_steers(
+                pending,
+                session,
+                &mut thread.queue,
+                &mut self.queue_editing,
+                session_id,
+            );
+        }
         if let Some(thread) = self.threads.get_mut(session_id)
             && !thread.queue.is_empty()
         {

@@ -383,6 +383,7 @@ impl ClaudeParser {
         if self.yielded.is_none() {
             self.wake_queued = true;
         } else {
+            self.woken_by_task = true;
             self.arm_resume(RESUME_GRACE);
         }
         self.maybe_finish(events);
@@ -393,7 +394,9 @@ impl ClaudeParser {
     /// follow-up sent on stdin, may wake Claude for another turn right after
     /// this result: hold the turn open until it starts (or the grace expires).
     pub(super) fn note_yielded(&mut self, status: DoneStatus) {
+        self.in_followup_turn = false;
         if std::mem::take(&mut self.wake_queued) {
+            self.woken_by_task = true;
             self.arm_resume(RESUME_GRACE);
         }
         if status == DoneStatus::Completed {
@@ -416,7 +419,20 @@ impl ClaudeParser {
             return;
         }
         self.awaiting_resume_until = None;
-        self.steer_wait = SteerWait::None;
+        let task_wake = std::mem::take(&mut self.woken_by_task);
+        let legacy_confirm = !self.saw_user_replay && !task_wake;
+        self.in_followup_turn = !task_wake && !self.tracked_steers.is_empty();
+        self.tracked_steers.retain(|steer| {
+            if steer.replayed || legacy_confirm {
+                self.steer_outcomes.push((steer.id, true));
+                false
+            } else {
+                true
+            }
+        });
+        if self.tracked_steers.is_empty() {
+            self.steer_wait = SteerWait::None;
+        }
         // The notes also close the message Claude left off with, so the
         // reply starts a block of its own.
         for note in self.task_notes.drain(..) {

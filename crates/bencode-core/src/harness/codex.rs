@@ -192,8 +192,6 @@ const ROLLOUT_MAX_CARRY_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 pub struct CodexParser {
     wrote_text: bool,
-    /// Any item, error, or terminal turn event arrived from Codex.
-    saw_activity: bool,
     finished: bool,
     /// `CODEX_HOME` for the running turn; `None` in pure unit tests.
     codex_home: Option<PathBuf>,
@@ -290,20 +288,17 @@ impl LineParser for CodexParser {
                 }
             }
             Some("item.started") => {
-                self.saw_activity = true;
                 if let Some(start) = rec.get("item").and_then(tool_start) {
                     events.push(start);
                 }
             }
             Some("item.completed") => {
-                self.saw_activity = true;
                 if let Some(item) = rec.get("item") {
                     self.on_item_completed(item, &mut events);
                 }
                 self.poll_rollout_usage(&mut events);
             }
             Some("turn.completed") => {
-                self.saw_activity = true;
                 self.finished = true;
                 self.poll_rollout_usage(&mut events);
                 if let Some(usage) = rec.get("usage") {
@@ -329,7 +324,6 @@ impl LineParser for CodexParser {
                 events.push(AgentEvent::Done(DoneStatus::Completed));
             }
             Some("turn.failed") => {
-                self.saw_activity = true;
                 self.finished = true;
                 let message = rec
                     .pointer("/error/message")
@@ -339,7 +333,6 @@ impl LineParser for CodexParser {
                 events.push(AgentEvent::Done(DoneStatus::Failed));
             }
             Some("error") => {
-                self.saw_activity = true;
                 let message = str_field(&rec, "message").unwrap_or("Codex error");
                 self.on_error(message, &mut events);
             }
@@ -349,8 +342,7 @@ impl LineParser for CodexParser {
     }
 
     fn incomplete_eof_error(&self) -> Option<String> {
-        (!self.finished && !self.saw_activity)
-            .then(|| "Codex exited before answering the prompt.".into())
+        (!self.finished).then(|| "Codex exited before finishing the turn.".into())
     }
 }
 
@@ -1057,13 +1049,25 @@ mod tests {
     }
 
     #[test]
-    fn codex_flags_early_eof_only_when_no_activity_arrived() {
+    fn codex_flags_early_eof_until_turn_completes() {
         let mut parser = CodexParser::default();
         let _ = parser.parse_line(r#"{"type":"thread.started","thread_id":"t1"}"#);
         assert!(parser.incomplete_eof_error().is_some());
 
+        // Exiting after `item.started` or `item.completed` without a terminal
+        // turn event is still an incomplete turn.
         let _ = parser.parse_line(
-            r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"done"}}"#,
+            r#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"cargo test"}}"#,
+        );
+        assert!(parser.incomplete_eof_error().is_some());
+
+        let _ = parser.parse_line(
+            r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"partial"}}"#,
+        );
+        assert!(parser.incomplete_eof_error().is_some());
+
+        let _ = parser.parse_line(
+            r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
         );
         assert!(parser.incomplete_eof_error().is_none());
     }

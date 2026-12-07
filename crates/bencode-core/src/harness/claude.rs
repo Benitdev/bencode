@@ -64,6 +64,7 @@ fn build_args(req: &SpawnRequest, shared_mcp: Option<&std::path::Path>) -> Vec<S
         "stream-json",
         "--verbose",
         "--include-partial-messages",
+        "--replay-user-messages",
     ]
     .map(String::from)
     .to_vec();
@@ -192,10 +193,35 @@ fn prompt_with_effort(req: &SpawnRequest) -> String {
     }
 }
 
+/// Generates an RFC 4122 v4-shaped UUID so `--replay-user-messages` echoes
+/// each steered follow-up back with its own identifier.
+fn steer_uuid(id: u64) -> String {
+    static NONCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let hi: u64 = (u64::from(std::process::id()) << 32) ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let lo: u64 = id.wrapping_mul(0xbf58_476d_1ce4_e5b9) ^ now;
+    let a = (hi >> 32) as u32;
+    let b = ((hi >> 16) & 0xffff) as u16;
+    let c = ((hi & 0x0fff) as u16) | 0x4000;
+    let d = (((lo >> 48) & 0x3fff) as u16) | 0x8000;
+    let e = lo & 0x0000_ffff_ffff_ffff;
+    format!("{a:08x}-{b:04x}-{c:04x}-{d:04x}-{e:012x}")
+}
+
 /// A follow-up written into a running turn (MonoCode `steerClaudeTurn`):
-/// Claude folds it into the turn it is working on.
-fn steer_message(prompt: &str, files: &[Attachment]) -> String {
-    user_message(prompt, files)
+/// Claude folds it into the turn it is working on or runs it as the next turn.
+fn steer_message(prompt: &str, files: &[Attachment], uuid: &str) -> String {
+    json!({
+        "type": "user",
+        "uuid": uuid,
+        "session_id": "",
+        "parent_tool_use_id": null,
+        "message": { "role": "user", "content": attachments::claude_content(prompt, files) },
+    })
+    .to_string()
 }
 
 fn user_message(prompt: &str, files: &[Attachment]) -> String {
@@ -236,16 +262,24 @@ struct AgentTask {
     backgrounded: bool,
 }
 
+/// One steered follow-up sent on stdin, correlated with Claude's
+/// `--replay-user-messages` echo via its `uuid`.
+struct TrackedSteer {
+    id: u64,
+    uuid: String,
+    replayed: bool,
+}
+
 /// Whether a steered follow-up sent on stdin has been picked up by Claude.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SteerWait {
     #[default]
     None,
-    /// Written to stdin, and no new assistant message or follow-up turn has
-    /// started since: turn 1's `result` cannot have answered it.
+    /// Written to stdin, and no correlated reply/follow-up turn has started
+    /// since: turn 1's `result` cannot have answered it.
     Pending,
-    /// A new assistant message started after the steer (likely folding it in,
-    /// though that API call may already have been in flight).
+    /// The steer was replayed and a new assistant message started after it
+    /// (likely folding it in, though a follow-up turn may still start).
     MaybeFolded,
 }
 
@@ -266,6 +300,16 @@ pub struct ClaudeParser {
     rate_limited: Option<Option<i64>>,
     /// Follow-ups waiting to be written into the running turn.
     replies: Vec<String>,
+    /// Steered follow-ups awaiting CLI replay + answer confirmation.
+    tracked_steers: Vec<TrackedSteer>,
+    /// Decided per-steer outcomes waiting for `pump` to drain.
+    steer_outcomes: Vec<(u64, bool)>,
+    /// Whether this CLI process has emitted any non-tool-result `user` replay.
+    saw_user_replay: bool,
+    /// Whether a background task notification is expected to wake the next turn.
+    woken_by_task: bool,
+    /// Whether the active turn was woken after `result` specifically for a steer.
+    in_followup_turn: bool,
     /// Every task Claude still runs, in the order they started. Each ends
     /// in a notification that wakes Claude for another turn, so the
     /// BenCode turn stays open until they are done.
@@ -376,16 +420,44 @@ impl LineParser for ClaudeParser {
         std::mem::take(&mut self.replies)
     }
 
-    fn steer(&mut self, prompt: &str, attachments: &[Attachment]) {
-        self.replies.push(steer_message(prompt, attachments));
+    fn steer(&mut self, id: u64, prompt: &str, attachments: &[Attachment]) {
+        let uuid = steer_uuid(id);
+        self.replies.push(steer_message(prompt, attachments, &uuid));
+        self.tracked_steers.push(TrackedSteer {
+            id,
+            uuid,
+            replayed: false,
+        });
         self.steer_wait = SteerWait::Pending;
         if self.yielded.is_some() {
             self.arm_resume(RESUME_GRACE);
         }
     }
 
-    fn has_unanswered_steer(&self) -> bool {
-        self.steer_wait == SteerWait::Pending
+    fn tracks_steer_outcomes(&self) -> bool {
+        true
+    }
+
+    fn take_steer_outcomes(&mut self) -> Vec<(u64, bool)> {
+        std::mem::take(&mut self.steer_outcomes)
+    }
+
+    fn on_steer_write_failed(&mut self, id: u64) -> Vec<AgentEvent> {
+        self.tracked_steers.retain(|steer| steer.id != id);
+        let mut events = Vec::new();
+        if self.tracked_steers.is_empty() && self.steer_wait == SteerWait::Pending {
+            self.steer_wait = SteerWait::None;
+            if self.yielded.is_some()
+                && !self.woken_by_task
+                && self.background.is_empty()
+                && self.agents.is_empty()
+            {
+                self.awaiting_resume_until = None;
+                self.maybe_finish(&mut events);
+                self.sync_background(&mut events);
+            }
+        }
+        events
     }
 
     fn incomplete_eof_error(&self) -> Option<String> {
@@ -412,6 +484,24 @@ impl LineParser for ClaudeParser {
 impl ClaudeParser {
     fn on_user(&mut self, rec: &Value, events: &mut Vec<AgentEvent>) {
         let results = tool_results(rec);
+        if results.is_empty() {
+            // `--replay-user-messages` re-emits each stdin user message once
+            // Claude has actually read it.
+            self.saw_user_replay = true;
+            let mut matched = false;
+            if let Some(uuid) = str_field(rec, "uuid") {
+                for steer in &mut self.tracked_steers {
+                    if steer.uuid == uuid {
+                        steer.replayed = true;
+                        matched = true;
+                    }
+                }
+            }
+            if matched && self.yielded.is_some() {
+                self.note_turn_started(events);
+            }
+            return;
+        }
         // `tool_use_result` describes the record's one result; a record
         // holding several cannot say whose it is.
         let mut patch = rec
@@ -453,8 +543,23 @@ impl ClaudeParser {
     }
 
     fn note_new_assistant_message(&mut self) {
-        if self.steer_wait == SteerWait::Pending {
-            self.steer_wait = SteerWait::MaybeFolded;
+        let mut confirmed_any = false;
+        self.tracked_steers.retain(|steer| {
+            if steer.replayed {
+                self.steer_outcomes.push((steer.id, true));
+                confirmed_any = true;
+                false
+            } else {
+                true
+            }
+        });
+        if confirmed_any && self.tracked_steers.is_empty() && self.steer_wait == SteerWait::Pending
+        {
+            self.steer_wait = if self.in_followup_turn {
+                SteerWait::None
+            } else {
+                SteerWait::MaybeFolded
+            };
         }
     }
 
@@ -1362,7 +1467,10 @@ mod tests {
     #[test]
     fn steer_near_turn_end_holds_turn_open_for_follow_up_turn() {
         let mut parser = ClaudeParser::default();
-        // Turn 1 streams its final message.
+        // Turn 1 replays initial user message and streams its final response.
+        let _ = parser.parse_line(
+            r#"{"type":"user","uuid":"init-1","message":{"role":"user","content":"status?"}}"#,
+        );
         let _ = parser.parse_line(
             r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}"#,
         );
@@ -1370,26 +1478,34 @@ mod tests {
             r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Commit and push?"}}}"#,
         );
         // User steers before turn 1 emits `result`.
-        parser.steer("commit push", &[]);
-        assert_eq!(parser.take_replies().len(), 1);
-        assert!(parser.has_unanswered_steer());
+        parser.steer(1, "commit push", &[]);
+        let sent = parser.take_replies();
+        assert_eq!(sent.len(), 1);
+        let sent_json: Value = serde_json::from_str(&sent[0]).unwrap();
+        let steer_uuid = sent_json["uuid"].as_str().unwrap().to_string();
+        assert!(parser.take_steer_outcomes().is_empty());
 
-        // Trailing snapshot for the same message `m1` does not answer the steer.
+        // An un-replayed `message_start` (e.g. from the old prompt) must NEVER confirm the steer.
         let _ = parser.parse_line(
-            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Commit and push?"}]}}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1b"}}}"#,
         );
-        assert!(parser.has_unanswered_steer());
+        assert!(parser.take_steer_outcomes().is_empty());
 
         // Turn 1 finishes: parser holds the turn open waiting for turn 2.
         let events = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#);
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Done(_))));
         assert!(parser.quiet_limit().is_some_and(|d| d <= RESUME_GRACE));
-        assert!(parser.has_unanswered_steer());
+        assert!(parser.take_steer_outcomes().is_empty());
 
-        // Turn 2 starts and answers the steered message.
+        // Turn 2 starts, replays the exact steer UUID, and answers it.
         let _ = parser.parse_line(r#"{"type":"system","subtype":"init","session_id":"s1"}"#);
-        assert!(!parser.has_unanswered_steer());
-        assert_eq!(parser.quiet_limit(), None);
+        let replay = json!({
+            "type": "user",
+            "uuid": steer_uuid,
+            "message": { "role": "user", "content": "commit push" }
+        })
+        .to_string();
+        let _ = parser.parse_line(&replay);
         let events: Vec<AgentEvent> = [
             r#"{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"Pushed."}]}}"#,
             r#"{"type":"result","subtype":"success","is_error":false}"#,
@@ -1397,6 +1513,7 @@ mod tests {
         .iter()
         .flat_map(|line| parser.parse_line(line))
         .collect();
+        assert_eq!(parser.take_steer_outcomes(), vec![(1, true)]);
         assert_eq!(
             events,
             vec![
@@ -1407,40 +1524,54 @@ mod tests {
     }
 
     #[test]
-    fn unanswered_steer_that_never_wakes_claude_stays_flagged_on_quiet() {
+    fn unanswered_steer_that_never_wakes_claude_emits_no_confirmation_on_quiet() {
         let mut parser = ClaudeParser::default();
         let _ = parser.parse_line(
             r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Done?"}]}}"#,
         );
-        parser.steer("commit push", &[]);
+        parser.steer(1, "commit push", &[]);
         let _ = parser.take_replies();
         let events = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#);
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Done(_))));
-        assert!(parser.has_unanswered_steer());
+        assert!(parser.take_steer_outcomes().is_empty());
 
         let quiet = parser.on_quiet();
         assert_eq!(quiet, vec![AgentEvent::Done(DoneStatus::Completed)]);
-        // Still flagged so `pump` leaves the steer ack unconfirmed for app recovery.
-        assert!(parser.has_unanswered_steer());
+        // Never confirmed so `pump` leaves the steer ack dropped for app recovery.
+        assert!(parser.take_steer_outcomes().is_empty());
     }
 
     #[test]
-    fn mid_turn_steer_folded_into_new_message_settles_briefly_then_completes() {
+    fn mid_turn_steer_confirms_only_after_matching_uuid_replay_and_new_message() {
         let mut parser = ClaudeParser::default();
         let _ = parser.parse_line(
             r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"git status"}}]}}"#,
         );
-        parser.steer("also push", &[]);
-        let _ = parser.take_replies();
-        assert!(parser.has_unanswered_steer());
+        parser.steer(1, "also push", &[]);
+        let sent = parser.take_replies();
+        let sent_json: Value = serde_json::from_str(&sent[0]).unwrap();
+        let steer_uuid = sent_json["uuid"].as_str().unwrap().to_string();
 
-        // A brand-new assistant message starts after the steer.
+        // A new message BEFORE the steer UUID is replayed does NOT confirm it.
         let _ = parser.parse_line(
             r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m2"}}}"#,
         );
-        assert!(!parser.has_unanswered_steer());
+        assert!(parser.take_steer_outcomes().is_empty());
 
-        // Turn 1's result pauses briefly in case `m2` was already in flight.
+        // Claude replays our exact UUID and starts a new assistant message.
+        let replay = json!({
+            "type": "user",
+            "uuid": steer_uuid,
+            "message": { "role": "user", "content": "also push" }
+        })
+        .to_string();
+        let _ = parser.parse_line(&replay);
+        let _ = parser.parse_line(
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m3"}}}"#,
+        );
+        assert_eq!(parser.take_steer_outcomes(), vec![(1, true)]);
+
+        // Turn 1's result pauses briefly in case `m3` didn't include the steer.
         let events = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#);
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Done(_))));
         assert!(
@@ -1452,7 +1583,6 @@ mod tests {
             parser.on_quiet(),
             vec![AgentEvent::Done(DoneStatus::Completed)]
         );
-        assert!(!parser.has_unanswered_steer());
     }
 
     /// Drives the real `claude` CLI through a permission round-trip.

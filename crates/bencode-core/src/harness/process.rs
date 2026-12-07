@@ -2,7 +2,7 @@
 //! stdout line pump, stderr capture, cancellation and exit reporting.
 //! Harness modules only describe the command line and parse stdout lines.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -15,7 +15,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::harness::accounts::AccountProfile;
 use crate::harness::attachments::Attachment;
 use crate::harness::events::{AgentEvent, DoneStatus};
-use crate::harness::handle::{Ended, HarnessProcessHandle, PermissionResponder, StdinMsg, Steer};
+use crate::harness::handle::{
+    Ended, FlushReport, HarnessProcessHandle, PermissionResponder, StdinMsg, Steer,
+};
 use crate::harness::runtime::runtime;
 
 const STDERR_TAIL_LINES: usize = 20;
@@ -41,15 +43,29 @@ pub trait LineParser: Send + 'static {
     }
 
     /// A follow-up the user sent into the running turn (MonoCode
-    /// `steerTurn`). Only called for a `ProcessSpec` with `can_steer`; what
-    /// it must write comes back from `take_replies`.
-    fn steer(&mut self, _prompt: &str, _attachments: &[Attachment]) {}
+    /// `steerTurn`), tagged with `id` so the parser can confirm or reject each
+    /// follow-up individually via [`take_steer_outcomes`](Self::take_steer_outcomes).
+    /// Only called for a `ProcessSpec` with `can_steer`; what it must write
+    /// comes back from `take_replies`.
+    fn steer(&mut self, _id: u64, _prompt: &str, _attachments: &[Attachment]) {}
 
-    /// Whether a steered follow-up has not yet been picked up by a new turn or
-    /// assistant message; held so `pump` only confirms delivery once the
-    /// harness starts answering it.
-    fn has_unanswered_steer(&self) -> bool {
+    /// Whether this parser confirms each follow-up individually via
+    /// [`take_steer_outcomes`](Self::take_steer_outcomes). Parsers returning
+    /// `false` confirm delivery as soon as the steer's stdin lines flush.
+    fn tracks_steer_outcomes(&self) -> bool {
         false
+    }
+
+    /// Delivery outcomes `(steer_id, accepted)` decided since the last call.
+    fn take_steer_outcomes(&mut self) -> Vec<(u64, bool)> {
+        Vec::new()
+    }
+
+    /// Called when writing steer `id` to the child's stdin pipe failed (e.g.
+    /// EPIPE because the child closed stdin). May emit events if the turn was
+    /// only held open for this steer.
+    fn on_steer_write_failed(&mut self, _id: u64) -> Vec<AgentEvent> {
+        Vec::new()
     }
 
     /// If the child exited with status 0 without emitting `Done`, return a
@@ -186,7 +202,6 @@ impl Launch {
             stdin_tx: self.stdin_tx,
             cancel_rx: self.cancel_rx,
             steer_rx: self.steer_rx,
-            unanswered_steer_acks: Vec::new(),
             stderr_task,
             stderr_tail,
             _ended: self.ended,
@@ -203,17 +218,23 @@ async fn write_stdin(
     initial: String,
     mut rx: mpsc::UnboundedReceiver<StdinMsg>,
 ) {
-    let mut line = Some(initial);
-    while let Some(text) = line {
-        if stdin.write_all(text.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
+    let mut next: Option<(String, Option<FlushReport>)> = Some((initial, None));
+    while let Some((text, report)) = next {
+        let ok = stdin.write_all(text.as_bytes()).await.is_ok() && stdin.flush().await.is_ok();
+        if let Some(report) = report {
+            report.report(ok);
+        }
+        if !ok {
             break;
         }
-        line = match rx.recv().await {
-            Some(StdinMsg::Line(next)) => Some(next),
+        next = match rx.recv().await {
+            Some(StdinMsg::Line(line)) => Some((line, None)),
+            Some(StdinMsg::TrackedLine { line, report }) => Some((line, Some(report))),
             Some(StdinMsg::Close) | None => None,
         };
     }
-    // Dropping stdin sends EOF so protocol-mode children exit after the turn.
+    // Dropping `rx` drops any queued `FlushReport`s, reporting `false` to `pump`.
+    // Dropping `stdin` sends EOF so protocol-mode children exit after the turn.
 }
 
 async fn capture_stderr(stderr: tokio::process::ChildStderr, tail: StderrTail) {
@@ -239,12 +260,145 @@ struct PumpCtx<P> {
     stdin_tx: mpsc::UnboundedSender<StdinMsg>,
     cancel_rx: oneshot::Receiver<()>,
     steer_rx: Option<mpsc::UnboundedReceiver<Steer>>,
-    /// Confirmations held until the parser confirms the follow-up was picked up.
-    unanswered_steer_acks: Vec<oneshot::Sender<bool>>,
     stderr_task: tokio::task::JoinHandle<()>,
     stderr_tail: StderrTail,
     /// Marks the child gone however the pump returns.
     _ended: EndOnDrop,
+}
+
+/// Per-steer delivery state tracked inside `pump`.
+struct PendingPumpSteer {
+    ack: Option<oneshot::Sender<bool>>,
+    /// Remaining stdin lines for this steer awaiting flush confirmation.
+    pending_flushes: usize,
+    /// Whether the parser has confirmed the CLI took this follow-up.
+    parser_accepted: bool,
+}
+
+struct SteerTracker {
+    next_id: u64,
+    pending: HashMap<u64, PendingPumpSteer>,
+    flush_tx: mpsc::UnboundedSender<(u64, bool)>,
+}
+
+impl SteerTracker {
+    fn new() -> (Self, mpsc::UnboundedReceiver<(u64, bool)>) {
+        let (flush_tx, flush_rx) = mpsc::unbounded_channel();
+        (
+            Self {
+                next_id: 0,
+                pending: HashMap::new(),
+                flush_tx,
+            },
+            flush_rx,
+        )
+    }
+
+    fn apply<P: LineParser>(
+        &mut self,
+        parser: &mut P,
+        stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
+        steer: Steer,
+        quiet_armed: &mut bool,
+        quiet_deadline: std::pin::Pin<&mut tokio::time::Sleep>,
+    ) {
+        self.next_id += 1;
+        let id = self.next_id;
+        parser.steer(id, &steer.prompt, &steer.attachments);
+        let replies = parser.take_replies();
+        let mut flushed_ok = !stdin_tx.is_closed();
+        let mut pending_flushes = 0usize;
+        if flushed_ok {
+            for reply in replies {
+                let msg = StdinMsg::TrackedLine {
+                    line: format!("{reply}\n"),
+                    report: FlushReport::new(id, self.flush_tx.clone()),
+                };
+                if stdin_tx.send(msg).is_ok() {
+                    pending_flushes += 1;
+                } else {
+                    flushed_ok = false;
+                    break;
+                }
+            }
+        }
+        if !flushed_ok {
+            let _ = parser.on_steer_write_failed(id);
+            *quiet_armed = rearm_quiet(parser, quiet_deadline);
+            if let Some(ack) = steer.ack {
+                let _ = ack.send(false);
+            }
+            return;
+        }
+        *quiet_armed = rearm_quiet(parser, quiet_deadline);
+        let parser_accepted = !parser.tracks_steer_outcomes();
+        if pending_flushes == 0 && parser_accepted {
+            if let Some(ack) = steer.ack {
+                let _ = ack.send(true);
+            }
+            return;
+        }
+        self.pending.insert(
+            id,
+            PendingPumpSteer {
+                ack: steer.ack,
+                pending_flushes,
+                parser_accepted,
+            },
+        );
+        self.settle_outcomes(parser);
+    }
+
+    /// Records a stdin flush result; returns `false` if the write failed so the
+    /// caller notifies `parser.on_steer_write_failed(id)`.
+    fn on_flush(&mut self, id: u64, ok: bool) -> bool {
+        if !ok {
+            if let Some(entry) = self.pending.remove(&id)
+                && let Some(ack) = entry.ack
+            {
+                let _ = ack.send(false);
+            }
+            return false;
+        }
+        let ready = if let Some(entry) = self.pending.get_mut(&id) {
+            entry.pending_flushes = entry.pending_flushes.saturating_sub(1);
+            entry.pending_flushes == 0 && entry.parser_accepted
+        } else {
+            false
+        };
+        if ready
+            && let Some(entry) = self.pending.remove(&id)
+            && let Some(ack) = entry.ack
+        {
+            let _ = ack.send(true);
+        }
+        true
+    }
+
+    fn settle_outcomes<P: LineParser>(&mut self, parser: &mut P) {
+        for (id, accepted) in parser.take_steer_outcomes() {
+            if !accepted {
+                if let Some(entry) = self.pending.remove(&id)
+                    && let Some(ack) = entry.ack
+                {
+                    let _ = ack.send(false);
+                }
+                continue;
+            }
+            let ready = if let Some(entry) = self.pending.get_mut(&id) {
+                entry.parser_accepted = true;
+                entry.pending_flushes == 0
+            } else {
+                false
+            };
+            if ready
+                && let Some(entry) = self.pending.remove(&id)
+                && let Some(ack) = entry.ack
+            {
+                let _ = ack.send(true);
+            }
+        }
+    }
 }
 
 struct EndOnDrop(Arc<Ended>);
@@ -293,41 +447,14 @@ fn forward(
     }
 }
 
-/// Applies one follow-up to the parser and writes its stdin replies.
-fn apply_steer<P: LineParser>(
-    parser: &mut P,
-    stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
-    unanswered_steer_acks: &mut Vec<oneshot::Sender<bool>>,
-    steer: Steer,
-    quiet_armed: &mut bool,
-    quiet_deadline: std::pin::Pin<&mut tokio::time::Sleep>,
-) {
-    parser.steer(&steer.prompt, &steer.attachments);
-    let replies = parser.take_replies();
-    let delivered = !stdin_tx.is_closed()
-        && replies
-            .into_iter()
-            .all(|reply| stdin_tx.send(StdinMsg::Line(format!("{reply}\n"))).is_ok());
-    *quiet_armed = rearm_quiet(parser, quiet_deadline);
-    if let Some(ack) = steer.ack {
-        if !delivered {
-            let _ = ack.send(false);
-        } else if parser.has_unanswered_steer() {
-            unanswered_steer_acks.push(ack);
-        } else {
-            let _ = ack.send(true);
-        }
-    }
-}
-
-/// Drains follow-ups already queued in `steer_rx` before parsing a stdout line
-/// or firing `on_quiet`, so a steer waiting in the channel is not lost to a
-/// simultaneous `result`. Returns whether any follow-up was applied.
+/// Drains follow-ups already queued in `steer_rx` before firing `on_quiet`,
+/// so a steer arriving right as the quiet timer expires isn't beaten by the
+/// timer. Returns whether any follow-up was applied.
 fn drain_steers<P: LineParser>(
     parser: &mut P,
     stdin_tx: &mpsc::UnboundedSender<StdinMsg>,
     steer_rx: &mut Option<mpsc::UnboundedReceiver<Steer>>,
-    unanswered_steer_acks: &mut Vec<oneshot::Sender<bool>>,
+    steers: &mut SteerTracker,
     quiet_armed: &mut bool,
     mut quiet_deadline: std::pin::Pin<&mut tokio::time::Sleep>,
 ) -> bool {
@@ -336,10 +463,9 @@ fn drain_steers<P: LineParser>(
         match rx.try_recv() {
             Ok(steer) => {
                 any = true;
-                apply_steer(
+                steers.apply(
                     parser,
                     stdin_tx,
-                    unanswered_steer_acks,
                     steer,
                     quiet_armed,
                     quiet_deadline.as_mut(),
@@ -355,15 +481,17 @@ fn drain_steers<P: LineParser>(
     any
 }
 
-/// Confirms held steer acks once the parser has observed the follow-up being
-/// picked up.
-fn settle_steer_acks<P: LineParser>(
-    parser: &P,
-    unanswered_steer_acks: &mut Vec<oneshot::Sender<bool>>,
+/// Drains already-completed stdin flush reports before settling parser outcomes
+/// so a line whose flush already succeeded confirms immediately.
+fn drain_flushes<P: LineParser>(
+    flush_rx: &mut mpsc::UnboundedReceiver<(u64, bool)>,
+    steers: &mut SteerTracker,
+    parser: &mut P,
+    events_out: &mut Vec<AgentEvent>,
 ) {
-    if !unanswered_steer_acks.is_empty() && !parser.has_unanswered_steer() {
-        for ack in unanswered_steer_acks.drain(..) {
-            let _ = ack.send(true);
+    while let Ok((id, ok)) = flush_rx.try_recv() {
+        if !steers.on_flush(id, ok) {
+            events_out.extend(parser.on_steer_write_failed(id));
         }
     }
 }
@@ -429,6 +557,7 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
     tokio::pin!(quiet_deadline);
     let mut quiet_armed = false;
     let mut cancel_open = true;
+    let (mut steers, mut flush_rx) = SteerTracker::new();
 
     loop {
         tokio::select! {
@@ -440,6 +569,7 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
             res = &mut ctx.cancel_rx, if cancel_open => match res {
                 Ok(()) => {
                     ctx.steer_rx = None;
+                    steers.pending.clear();
                     if !done {
                         let _ = ctx.event_tx.send(AgentEvent::Done(DoneStatus::Cancelled));
                     }
@@ -451,12 +581,28 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                 // completed oneshot again.
                 Err(_) => cancel_open = false,
             },
+            Some((id, ok)) = flush_rx.recv(), if !done => {
+                if !steers.on_flush(id, ok) {
+                    let events = ctx.parser.on_steer_write_failed(id);
+                    forward(
+                        &ctx.stdin_tx,
+                        &ctx.event_tx,
+                        &mut ctx.steer_rx,
+                        events,
+                        &mut done,
+                        exit_deadline.as_mut(),
+                    );
+                    if done {
+                        steers.pending.clear();
+                    }
+                    quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
+                }
+            }
             steer = next_steer(&mut ctx.steer_rx), if !done => match steer {
                 Some(steer) => {
-                    apply_steer(
+                    steers.apply(
                         &mut ctx.parser,
                         &ctx.stdin_tx,
-                        &mut ctx.unanswered_steer_acks,
                         steer,
                         &mut quiet_armed,
                         quiet_deadline.as_mut(),
@@ -470,14 +616,15 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                     &mut ctx.parser,
                     &ctx.stdin_tx,
                     &mut ctx.steer_rx,
-                    &mut ctx.unanswered_steer_acks,
+                    &mut steers,
                     &mut quiet_armed,
                     quiet_deadline.as_mut(),
                 ) {
                     continue;
                 }
-                let events = ctx.parser.on_quiet();
-                settle_steer_acks(&ctx.parser, &mut ctx.unanswered_steer_acks);
+                let mut events = ctx.parser.on_quiet();
+                drain_flushes(&mut flush_rx, &mut steers, &mut ctx.parser, &mut events);
+                steers.settle_outcomes(&mut ctx.parser);
                 forward(
                     &ctx.stdin_tx,
                     &ctx.event_tx,
@@ -498,8 +645,9 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                             raw_line.pop();
                         }
                         let line = String::from_utf8_lossy(&raw_line);
-                        let events = ctx.parser.parse_line(&line);
-                        settle_steer_acks(&ctx.parser, &mut ctx.unanswered_steer_acks);
+                        let mut events = ctx.parser.parse_line(&line);
+                        drain_flushes(&mut flush_rx, &mut steers, &mut ctx.parser, &mut events);
+                        steers.settle_outcomes(&mut ctx.parser);
                         for reply in ctx.parser.take_replies() {
                             if !done {
                                 let _ = ctx.stdin_tx.send(StdinMsg::Line(format!("{reply}\n")));
@@ -520,16 +668,6 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                     break;
                 }
                 Ok(_) => {
-                    if !done {
-                        drain_steers(
-                            &mut ctx.parser,
-                            &ctx.stdin_tx,
-                            &mut ctx.steer_rx,
-                            &mut ctx.unanswered_steer_acks,
-                            &mut quiet_armed,
-                            quiet_deadline.as_mut(),
-                        );
-                    }
                     if raw_line.last() == Some(&b'\n') {
                         raw_line.pop();
                         if raw_line.last() == Some(&b'\r') {
@@ -537,8 +675,9 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                         }
                     }
                     let line = String::from_utf8_lossy(&raw_line);
-                    let events = ctx.parser.parse_line(&line);
-                    settle_steer_acks(&ctx.parser, &mut ctx.unanswered_steer_acks);
+                    let mut events = ctx.parser.parse_line(&line);
+                    drain_flushes(&mut flush_rx, &mut steers, &mut ctx.parser, &mut events);
+                    steers.settle_outcomes(&mut ctx.parser);
                     for reply in ctx.parser.take_replies() {
                         if !done {
                             let _ = ctx.stdin_tx.send(StdinMsg::Line(format!("{reply}\n")));
@@ -552,11 +691,15 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
                         &mut done,
                         exit_deadline.as_mut(),
                     );
+                    if done {
+                        steers.pending.clear();
+                    }
                     quiet_armed = rearm_quiet(&ctx.parser, quiet_deadline.as_mut());
                     raw_line.clear();
                 }
                 Err(err) => {
                     ctx.steer_rx = None;
+                    steers.pending.clear();
                     raw_line.clear();
                     let _ = ctx.event_tx.send(AgentEvent::Error(format!("reading harness output: {err}")));
                     let _ = ctx.stdin_tx.send(StdinMsg::Close);
@@ -565,6 +708,7 @@ async fn pump<P: LineParser>(mut ctx: PumpCtx<P>) {
             }
         }
     }
+    steers.pending.clear();
 
     // Keep honoring user cancellation and EXIT_GRACE while waiting for exit so
     // a protocol child that closed stdout without exiting cannot wedge the turn.
@@ -859,7 +1003,7 @@ mod tests {
             fn take_replies(&mut self) -> Vec<String> {
                 std::mem::take(&mut self.replies)
             }
-            fn steer(&mut self, prompt: &str, _: &[Attachment]) {
+            fn steer(&mut self, _id: u64, prompt: &str, _: &[Attachment]) {
                 self.replies.push(format!("steered:{prompt}"));
             }
         }
@@ -995,7 +1139,12 @@ mod tests {
             fn parse_line(&mut self, line: &str) -> Vec<AgentEvent> {
                 vec![AgentEvent::TextDelta(line.into())]
             }
-            fn steer(&mut self, prompt: &str, _attachments: &[crate::harness::Attachment]) {
+            fn steer(
+                &mut self,
+                _id: u64,
+                prompt: &str,
+                _attachments: &[crate::harness::Attachment],
+            ) {
                 self.replies.push(prompt.to_string());
             }
             fn take_replies(&mut self) -> Vec<String> {
@@ -1060,24 +1209,30 @@ mod tests {
         #[derive(Default)]
         struct PendingSteerParser {
             replies: Vec<String>,
-            unanswered: bool,
+            pending: Vec<u64>,
+            outcomes: Vec<(u64, bool)>,
         }
         impl LineParser for PendingSteerParser {
             fn parse_line(&mut self, line: &str) -> Vec<AgentEvent> {
                 if line == "answered" {
-                    self.unanswered = false;
+                    for id in self.pending.drain(..) {
+                        self.outcomes.push((id, true));
+                    }
                 }
                 vec![AgentEvent::TextDelta(line.into())]
             }
-            fn steer(&mut self, prompt: &str, _: &[crate::harness::Attachment]) {
+            fn steer(&mut self, id: u64, prompt: &str, _: &[crate::harness::Attachment]) {
                 self.replies.push(prompt.to_string());
-                self.unanswered = true;
+                self.pending.push(id);
             }
             fn take_replies(&mut self) -> Vec<String> {
                 std::mem::take(&mut self.replies)
             }
-            fn has_unanswered_steer(&self) -> bool {
-                self.unanswered
+            fn tracks_steer_outcomes(&self) -> bool {
+                true
+            }
+            fn take_steer_outcomes(&mut self) -> Vec<(u64, bool)> {
+                std::mem::take(&mut self.outcomes)
             }
         }
 
@@ -1132,5 +1287,34 @@ mod tests {
                 AgentEvent::Done(DoneStatus::Failed),
             ]
         );
+    }
+
+    #[test]
+    fn steer_fails_ack_when_child_closed_stdin_even_if_old_prompt_emits_message_start() {
+        // Exact regression for P1 finding 1: child closes stdin before steer,
+        // then emits a new `message_start` + `result` for the old prompt.
+        let mut spec = sh(concat!(
+            "read first; exec 0<&-; echo ready; sleep 0.15; ",
+            r#"printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}\n'; "#,
+            r#"printf '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"old reply"}]}}\n'; "#,
+            r#"printf '{"type":"result","subtype":"success","is_error":false}\n'"#,
+        ));
+        spec.stdin = StdinMode::Protocol {
+            initial: "hi\n".into(),
+        };
+        let (launch, handle, rx) = Launch::new(None, true);
+        launch
+            .spawn(spec, crate::harness::claude::ClaudeParser::default())
+            .unwrap();
+        // Wait briefly so the shell closes stdin (`exec 0<&-`) before steer arrives.
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        let mut ack = handle.steer_with_ack("commit push", &[]).unwrap();
+        let events = collect(rx);
+        assert!(events.contains(&AgentEvent::TextDelta("old reply".into())));
+        assert_eq!(
+            events.last(),
+            Some(&AgentEvent::Done(DoneStatus::Completed))
+        );
+        assert!(!matches!(ack.try_recv(), Ok(true)));
     }
 }

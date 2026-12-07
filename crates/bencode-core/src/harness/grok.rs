@@ -781,7 +781,7 @@ mod tests {
             size: 3,
             data: Some("YWJj".into()),
         };
-        parser.steer("use the staging table", &[image]);
+        parser.steer(1, "use the staging table", &[image]);
         let sent = sent(&mut parser);
         assert_eq!(sent[0]["method"], "_x.ai/interject");
         assert_eq!(sent[0]["params"]["sessionId"], "ses-1");
@@ -793,6 +793,7 @@ mod tests {
         );
         // Accepted: the turn goes on and ends as usual.
         assert!(parser.parse_line(&reply(5, json!({}))).is_empty());
+        assert_eq!(parser.take_steer_outcomes(), vec![(1, true)]);
         assert_eq!(
             parser.parse_line(&reply(4, json!({ "stopReason": "end_turn" }))),
             vec![AgentEvent::Done(DoneStatus::Completed)]
@@ -800,9 +801,40 @@ mod tests {
     }
 
     #[test]
+    fn multiple_interjections_confirm_individually_and_refused_fallback_waits_for_cli() {
+        // Finding 3a: A is accepted, B is still pending -> A confirms immediately
+        // even if B never gets answered.
+        let mut parser = bound(PermissionPolicy::Ask);
+        parser.steer(1, "first", &[]);
+        parser.steer(2, "second", &[]);
+        let _ = sent(&mut parser);
+        assert!(parser.parse_line(&reply(5, json!({}))).is_empty());
+        assert_eq!(parser.take_steer_outcomes(), vec![(1, true)]);
+
+        // Finding 3b: B is rejected and turns into a fallback `session/prompt`;
+        // it must NOT confirm until the CLI starts answering that prompt.
+        let refused = json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "error": { "code": METHOD_NOT_FOUND, "message": "turn ended" }
+        });
+        let _ = parser.parse_line(&reply(4, json!({ "stopReason": "end_turn" })));
+        let _ = parser.parse_line(&refused.to_string());
+        let next = sent(&mut parser);
+        assert_eq!(next[0]["method"], "session/prompt");
+        assert!(
+            parser.take_steer_outcomes().is_empty(),
+            "fallback prompt must wait for CLI output/response before confirming"
+        );
+        // Once the CLI streams an update for the fallback prompt, B confirms.
+        let _ = parser.parse_line(&running_update("Working on second."));
+        assert_eq!(parser.take_steer_outcomes(), vec![(2, true)]);
+    }
+
+    #[test]
     fn a_refused_follow_up_becomes_the_next_prompt() {
         let mut parser = bound(PermissionPolicy::Ask);
-        parser.steer("and add a test", &[]);
+        parser.steer(1, "and add a test", &[]);
         sent(&mut parser);
         // The prompt returns before Grok answers for the follow-up.
         assert!(
@@ -832,7 +864,7 @@ mod tests {
     fn a_follow_up_before_the_prompt_waits_its_turn() {
         let mut parser = parser(&request(PermissionPolicy::Ask));
         parser.initialize();
-        parser.steer("one more thing", &[]);
+        parser.steer(1, "one more thing", &[]);
         assert!(
             parser.take_replies().is_empty(),
             "there is no turn to interject into yet"

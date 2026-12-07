@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use bencode_core::harness::handle::RelayMsg;
@@ -13,10 +14,17 @@ use bencode_core::harness::{
     self, AgentEvent, Attachment, DoneStatus, EventRx, HarnessProcessHandle, SpawnRequest,
 };
 use bencode_core::remote::protocol::{B64, MAX_UPLOAD_BYTES, Request, SpawnWire};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::Connection;
 use super::connection::DEFAULT_TIMEOUT;
+
+/// `RunSteer` waits on the host until the remote CLI confirms or rejects that
+/// specific follow-up (or the turn ends / connection drops).
+const STEER_TIMEOUT: Duration = Duration::from_secs(3600);
+/// After `RunEnded` arrives, wait briefly for any in-flight `RunSteer` RPC
+/// reply to reach this client before closing the event stream for `finish_run`.
+const STEER_SETTLE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A turn started on a machine: the app keeps `machine` and `run` so it
 /// can follow the turn again after a restart (`attach`).
@@ -42,8 +50,11 @@ pub fn spawn(req: &SpawnRequest) -> Result<RemoteTurn> {
         bail!("Folders cannot be attached in a project on a machine; attach the files instead.");
     }
     let run = super::askpass::random_hex(8).context("no random source")?;
+    let (raw_tx, raw_rx) = mpsc::unbounded_channel();
     let (event_tx, events) = mpsc::unbounded_channel();
-    route.conn.follow(&run, event_tx.clone());
+    let (in_flight_tx, in_flight_rx) = watch::channel(0usize);
+    route.conn.follow(&run, raw_tx.clone());
+    harness::runtime::runtime().spawn(forward_events(raw_rx, event_tx, in_flight_rx));
     let (relay_tx, relay_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let handle = HarnessProcessHandle::relay(
@@ -59,9 +70,10 @@ pub fn spawn(req: &SpawnRequest) -> Result<RemoteTurn> {
         run.clone(),
         spawn,
         attachments,
-        event_tx,
+        raw_tx,
         relay_rx,
         cancel_rx,
+        in_flight_tx,
     ));
     Ok(RemoteTurn {
         handle,
@@ -77,8 +89,11 @@ pub fn spawn(req: &SpawnRequest) -> Result<RemoteTurn> {
 pub fn attach(machine: &str, run: &str, harness: harness::HarnessKind) -> Result<RemoteTurn> {
     let conn = super::connection(machine)
         .with_context(|| format!("BenCode is not connected to the machine {machine}"))?;
+    let (raw_tx, raw_rx) = mpsc::unbounded_channel();
     let (event_tx, events) = mpsc::unbounded_channel();
-    conn.follow(run, event_tx);
+    let (in_flight_tx, in_flight_rx) = watch::channel(0usize);
+    conn.follow(run, raw_tx);
+    harness::runtime::runtime().spawn(forward_events(raw_rx, event_tx, in_flight_rx));
     let (relay_tx, relay_rx) = mpsc::unbounded_channel();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     let handle = HarnessProcessHandle::relay(
@@ -94,7 +109,7 @@ pub fn attach(machine: &str, run: &str, harness: harness::HarnessKind) -> Result
         if let Err(err) = attached {
             log::error!("remote: attaching a run panicked: {err}");
         }
-        relay(conn, owned, relay_rx, cancel_rx).await;
+        relay(conn, owned, relay_rx, cancel_rx, in_flight_tx).await;
     });
     Ok(RemoteTurn {
         handle,
@@ -104,6 +119,42 @@ pub fn attach(machine: &str, run: &str, harness: harness::HarnessKind) -> Result
     })
 }
 
+/// Forwards remote events to the app and, once `RunEnded` closes the raw
+/// stream, waits briefly for any in-flight `RunSteer` RPC replies to settle so
+/// `finish_run` sees the host's true confirmation before deciding recovery.
+async fn forward_events(
+    mut raw_rx: mpsc::UnboundedReceiver<AgentEvent>,
+    event_tx: mpsc::UnboundedSender<AgentEvent>,
+    mut in_flight_rx: watch::Receiver<usize>,
+) {
+    while let Some(event) = raw_rx.recv().await {
+        if event_tx.send(event).is_err() {
+            return;
+        }
+    }
+    let _ = tokio::time::timeout(
+        STEER_SETTLE_TIMEOUT,
+        in_flight_rx.wait_for(|&count| count == 0),
+    )
+    .await;
+}
+
+struct InFlightGuard(watch::Sender<usize>);
+
+impl InFlightGuard {
+    fn enter(tx: &watch::Sender<usize>) -> Self {
+        tx.send_modify(|n| *n += 1);
+        Self(tx.clone())
+    }
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn drive(
     conn: Arc<Connection>,
     run: String,
@@ -112,6 +163,7 @@ async fn drive(
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     relay_rx: mpsc::UnboundedReceiver<RelayMsg>,
     cancel_rx: oneshot::Receiver<()>,
+    in_flight_tx: watch::Sender<usize>,
 ) {
     let start_conn = conn.clone();
     let start_run = run.clone();
@@ -137,7 +189,7 @@ async fn drive(
     }
     // The follower holds the other sender; the stream ends with the run.
     drop(event_tx);
-    relay(conn, run, relay_rx, cancel_rx).await;
+    relay(conn, run, relay_rx, cancel_rx, in_flight_tx).await;
 }
 
 /// Sends what the app asks of the turn to the host, until the handle is
@@ -147,57 +199,72 @@ async fn relay(
     run: String,
     mut relay_rx: mpsc::UnboundedReceiver<RelayMsg>,
     mut cancel_rx: oneshot::Receiver<()>,
+    in_flight_tx: watch::Sender<usize>,
 ) {
     loop {
         tokio::select! {
             msg = relay_rx.recv() => {
                 let Some(msg) = msg else { return };
-                let (request, steer_ack) = match msg {
-                    RelayMsg::Line(line) => (Request::RunStdin { run: run.clone(), line }, None),
-                    RelayMsg::Permission(request, allow) => (
-                        Request::RunPermission {
-                            run: run.clone(),
-                            request,
-                            allow,
-                        },
-                        None,
-                    ),
-                    RelayMsg::Steer(steer) => {
-                        let ack = steer.ack;
-                        let conn = conn.clone();
-                        let files = tokio::task::spawn_blocking(move || {
-                            upload_all(&conn, &steer.attachments)
-                                .map(|files| (steer.prompt, files))
-                        })
-                        .await
-                        .unwrap_or_else(|err| Err(err.to_string()));
-                        match files {
-                            Ok((prompt, attachments)) => (
-                                Request::RunSteer {
-                                    run: run.clone(),
-                                    prompt,
-                                    attachments,
-                                },
-                                ack,
-                            ),
-                            Err(err) => {
-                                log::warn!("remote: a follow-up's attachments did not upload: {err}");
-                                if let Some(ack) = ack {
-                                    let _ = ack.send(false);
-                                }
-                                continue;
-                            }
-                        }
+                match msg {
+                    RelayMsg::Line(line) => {
+                        let _ = send(&conn, Request::RunStdin { run: run.clone(), line }, DEFAULT_TIMEOUT).await;
                     }
-                };
-                let accepted = send(&conn, request).await;
-                if let Some(ack) = steer_ack {
-                    let _ = ack.send(accepted);
+                    RelayMsg::Permission(request, allow) => {
+                        let _ = send(
+                            &conn,
+                            Request::RunPermission {
+                                run: run.clone(),
+                                request,
+                                allow,
+                            },
+                            DEFAULT_TIMEOUT,
+                        )
+                        .await;
+                    }
+                    RelayMsg::Steer(steer) => {
+                        // Run each steer concurrently so awaiting host-side CLI
+                        // confirmation never blocks permissions, cancels, or later steers.
+                        let guard = InFlightGuard::enter(&in_flight_tx);
+                        let conn = conn.clone();
+                        let run = run.clone();
+                        harness::runtime::runtime().spawn(async move {
+                            let _guard = guard;
+                            let ack = steer.ack;
+                            let upload_conn = conn.clone();
+                            let files = tokio::task::spawn_blocking(move || {
+                                upload_all(&upload_conn, &steer.attachments)
+                                    .map(|files| (steer.prompt, files))
+                            })
+                            .await
+                            .unwrap_or_else(|err| Err(err.to_string()));
+                            let accepted = match files {
+                                Ok((prompt, attachments)) => {
+                                    send(
+                                        &conn,
+                                        Request::RunSteer {
+                                            run,
+                                            prompt,
+                                            attachments,
+                                        },
+                                        STEER_TIMEOUT,
+                                    )
+                                    .await
+                                }
+                                Err(err) => {
+                                    log::warn!("remote: a follow-up's attachments did not upload: {err}");
+                                    false
+                                }
+                            };
+                            if let Some(ack) = ack {
+                                let _ = ack.send(accepted);
+                            }
+                        });
+                    }
                 }
             }
             cancelled = &mut cancel_rx => {
                 if cancelled.is_ok() {
-                    send(&conn, Request::RunCancel { run: run.clone() }).await;
+                    let _ = send(&conn, Request::RunCancel { run: run.clone() }, DEFAULT_TIMEOUT).await;
                 }
                 return;
             }
@@ -205,9 +272,9 @@ async fn relay(
     }
 }
 
-async fn send(conn: &Arc<Connection>, request: Request) -> bool {
+async fn send(conn: &Arc<Connection>, request: Request, timeout: Duration) -> bool {
     let conn = conn.clone();
-    let sent = tokio::task::spawn_blocking(move || conn.call_value(request, DEFAULT_TIMEOUT)).await;
+    let sent = tokio::task::spawn_blocking(move || conn.call_value(request, timeout)).await;
     match sent {
         Ok(Ok(value)) => value.as_bool().unwrap_or(true),
         Ok(Err(err)) => {
@@ -244,4 +311,42 @@ fn upload_all(conn: &Arc<Connection>, files: &[Attachment]) -> Result<Vec<Attach
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forward_events_waits_for_in_flight_steers_before_closing_stream() {
+        harness::runtime::runtime().block_on(async {
+            let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+            let (event_tx, mut events) = mpsc::unbounded_channel();
+            let (in_flight_tx, in_flight_rx) = watch::channel(0usize);
+
+            let forwarder =
+                harness::runtime::runtime().spawn(forward_events(raw_rx, event_tx, in_flight_rx));
+            let guard = InFlightGuard::enter(&in_flight_tx);
+            raw_tx
+                .send(AgentEvent::Done(DoneStatus::Completed))
+                .unwrap();
+            // Simulate `RunEnded` closing `raw_rx` while `RunSteer` reply is still in flight.
+            drop(raw_tx);
+
+            assert_eq!(
+                events.recv().await,
+                Some(AgentEvent::Done(DoneStatus::Completed))
+            );
+            // Stream must still be open until the in-flight steer settles.
+            tokio::time::sleep(Duration::from_millis(40)).await;
+            assert!(
+                matches!(events.try_recv(), Err(mpsc::error::TryRecvError::Empty)),
+                "event stream closed before in-flight steer settled"
+            );
+
+            drop(guard);
+            assert_eq!(events.recv().await, None);
+            forwarder.await.unwrap();
+        });
+    }
 }

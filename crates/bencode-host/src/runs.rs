@@ -455,7 +455,10 @@ impl Runs {
             .filter(|file| self.is_attachment_path(&file.path))
             .cloned()
             .collect();
-        Ok(self.handle(id)?.steer(prompt, &files))
+        let Some(ack) = self.handle(id)?.steer_with_ack(prompt, &files) else {
+            return Ok(false);
+        };
+        Ok(ack.blocking_recv().unwrap_or(false))
     }
 
     /// True only when `path` resolves inside `self.attachments` (never `..`
