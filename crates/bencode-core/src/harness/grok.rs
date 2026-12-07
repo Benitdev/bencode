@@ -826,7 +826,21 @@ mod tests {
             parser.take_steer_outcomes().is_empty(),
             "fallback prompt must wait for CLI output/response before confirming"
         );
-        // Once the CLI streams an update for the fallback prompt, B confirms.
+        // Session-level metadata updates must NOT confirm the fallback prompt.
+        let commands_update = json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "grok-1",
+                "update": { "sessionUpdate": "available_commands_update", "availableCommands": [] }
+            }
+        });
+        let _ = parser.parse_line(&commands_update.to_string());
+        assert!(
+            parser.take_steer_outcomes().is_empty(),
+            "session metadata update must not confirm fallback prompt"
+        );
+        // Once the CLI streams a turn-progress update for the fallback prompt, B confirms.
         let _ = parser.parse_line(&running_update("Working on second."));
         assert_eq!(parser.take_steer_outcomes(), vec![(2, true)]);
     }

@@ -515,13 +515,11 @@ impl Connection {
         }
     }
 
-    /// Sends `request` and waits for its reply, opening the link first when
-    /// it is down.
-    pub fn call_value(
-        self: &Arc<Self>,
-        request: Request,
-        timeout: Duration,
-    ) -> Result<serde_json::Value, String> {
+    /// Sends `request` onto the SSH pipe without waiting for its reply, opening
+    /// the link first when it is down. Callers that need strict send order across
+    /// concurrent RPC waits can dispatch via `start_call` and await `PendingCall::wait`
+    /// in parallel.
+    pub fn start_call(self: &Arc<Self>, request: Request) -> Result<PendingCall, String> {
         self.connect(None, None)?;
         let stdin = self
             .stdin()
@@ -531,12 +529,21 @@ impl Connection {
             lock(&self.inner).pending.remove(&id);
             return Err(format!("Could not reach the machine: {err}"));
         }
-        let result = reply.recv_timeout(timeout);
-        lock(&self.inner).pending.remove(&id);
-        match result {
-            Ok(result) => result,
-            Err(_) => Err("The machine did not answer in time.".into()),
-        }
+        Ok(PendingCall {
+            conn: self.clone(),
+            id,
+            reply,
+        })
+    }
+
+    /// Sends `request` and waits for its reply, opening the link first when
+    /// it is down.
+    pub fn call_value(
+        self: &Arc<Self>,
+        request: Request,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        self.start_call(request)?.wait(timeout)
     }
 
     pub fn call<T: DeserializeOwned>(
@@ -698,6 +705,29 @@ impl Connection {
         }
         self.changed.notify_all();
         (self.on_change)();
+    }
+}
+
+/// An RPC frame already written onto the SSH pipe, waiting for its host reply.
+pub struct PendingCall {
+    conn: Arc<Connection>,
+    id: u64,
+    reply: std::sync::mpsc::Receiver<Result<serde_json::Value, String>>,
+}
+
+impl PendingCall {
+    pub fn wait(self, timeout: Duration) -> Result<serde_json::Value, String> {
+        let result = self.reply.recv_timeout(timeout);
+        match result {
+            Ok(result) => result,
+            Err(_) => Err("The machine did not answer in time.".into()),
+        }
+    }
+}
+
+impl Drop for PendingCall {
+    fn drop(&mut self) {
+        lock(&self.conn.inner).pending.remove(&self.id);
     }
 }
 

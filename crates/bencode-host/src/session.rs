@@ -131,6 +131,31 @@ fn read_frames(stream: UnixStream, conn: u64, host: &Arc<Host>, outbox: &Arc<Out
             outbox.send(&ServerFrame::fail(frame.id, "say hello first"));
             continue;
         }
+        if let Request::RunSteer {
+            run,
+            prompt,
+            attachments,
+        } = frame.request
+        {
+            // Enqueue steers in frame arrival order before spawning the ACK waiter,
+            // so back-to-back follow-ups never overtake each other between OS threads.
+            match host.runs.queue_steer(&run, &prompt, &attachments) {
+                Ok(Some(wait)) => {
+                    let outbox = outbox.clone();
+                    let id = frame.id;
+                    std::thread::spawn(move || {
+                        outbox.send(&ServerFrame::ok(id, wait()));
+                    });
+                }
+                Ok(None) => {
+                    outbox.send(&ServerFrame::ok(frame.id, false));
+                }
+                Err(err) => {
+                    outbox.send(&ServerFrame::fail(frame.id, format!("{err:#}")));
+                }
+            }
+            continue;
+        }
         let host = host.clone();
         let outbox = outbox.clone();
         std::thread::spawn(move || {

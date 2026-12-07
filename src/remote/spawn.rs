@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use bencode_core::harness::handle::RelayMsg;
+use bencode_core::harness::handle::{RelayMsg, Steer};
 use bencode_core::harness::{
     self, AgentEvent, Attachment, DoneStatus, EventRx, HarnessProcessHandle, SpawnRequest,
 };
@@ -201,6 +201,8 @@ async fn relay(
     mut cancel_rx: oneshot::Receiver<()>,
     in_flight_tx: watch::Sender<usize>,
 ) {
+    let (steer_tx, steer_rx) = mpsc::unbounded_channel();
+    harness::runtime::runtime().spawn(dispatch_steers(conn.clone(), run.clone(), steer_rx));
     loop {
         tokio::select! {
             msg = relay_rx.recv() => {
@@ -222,43 +224,11 @@ async fn relay(
                         .await;
                     }
                     RelayMsg::Steer(steer) => {
-                        // Run each steer concurrently so awaiting host-side CLI
-                        // confirmation never blocks permissions, cancels, or later steers.
+                        // Queue onto the per-run ordered steer dispatcher so
+                        // permissions/cancels never block, sends stay FIFO even
+                        // with attachment uploads, and ACK waits run concurrently.
                         let guard = InFlightGuard::enter(&in_flight_tx);
-                        let conn = conn.clone();
-                        let run = run.clone();
-                        harness::runtime::runtime().spawn(async move {
-                            let _guard = guard;
-                            let ack = steer.ack;
-                            let upload_conn = conn.clone();
-                            let files = tokio::task::spawn_blocking(move || {
-                                upload_all(&upload_conn, &steer.attachments)
-                                    .map(|files| (steer.prompt, files))
-                            })
-                            .await
-                            .unwrap_or_else(|err| Err(err.to_string()));
-                            let accepted = match files {
-                                Ok((prompt, attachments)) => {
-                                    send(
-                                        &conn,
-                                        Request::RunSteer {
-                                            run,
-                                            prompt,
-                                            attachments,
-                                        },
-                                        STEER_TIMEOUT,
-                                    )
-                                    .await
-                                }
-                                Err(err) => {
-                                    log::warn!("remote: a follow-up's attachments did not upload: {err}");
-                                    false
-                                }
-                            };
-                            if let Some(ack) = ack {
-                                let _ = ack.send(accepted);
-                            }
-                        });
+                        let _ = steer_tx.send((steer, guard));
                     }
                 }
             }
@@ -267,6 +237,83 @@ async fn relay(
                     let _ = send(&conn, Request::RunCancel { run: run.clone() }, DEFAULT_TIMEOUT).await;
                 }
                 return;
+            }
+        }
+    }
+}
+
+/// Uploads attachments and dispatches `RunSteer` frames in strict FIFO order for
+/// one run, while waiting for each host-side CLI confirmation concurrently.
+async fn dispatch_steers(
+    conn: Arc<Connection>,
+    run: String,
+    steer_rx: mpsc::UnboundedReceiver<(Steer, InFlightGuard)>,
+) {
+    dispatch_steers_with(steer_rx, move |prompt, attachments| {
+        let conn = conn.clone();
+        let run = run.clone();
+        async move {
+            let sent = tokio::task::spawn_blocking(move || {
+                let files = upload_all(&conn, &attachments)?;
+                conn.start_call(Request::RunSteer {
+                    run,
+                    prompt,
+                    attachments: files,
+                })
+            })
+            .await
+            .unwrap_or_else(|err| Err(format!("sending a follow-up panicked: {err}")));
+            match sent {
+                Ok(pending) => Some(async move {
+                    let reply =
+                        tokio::task::spawn_blocking(move || pending.wait(STEER_TIMEOUT)).await;
+                    match reply {
+                        Ok(Ok(value)) => value.as_bool().unwrap_or(true),
+                        Ok(Err(err)) => {
+                            log::warn!("remote: the machine did not confirm a follow-up: {err}");
+                            false
+                        }
+                        Err(err) => {
+                            log::error!("remote: waiting on a follow-up panicked: {err}");
+                            false
+                        }
+                    }
+                }),
+                Err(err) => {
+                    log::warn!("remote: could not send a follow-up to the machine: {err}");
+                    None
+                }
+            }
+        }
+    })
+    .await;
+}
+
+async fn dispatch_steers_with<F, DFut, WFut>(
+    mut steer_rx: mpsc::UnboundedReceiver<(Steer, InFlightGuard)>,
+    mut start: F,
+) where
+    F: FnMut(String, Vec<Attachment>) -> DFut,
+    DFut: std::future::Future<Output = Option<WFut>>,
+    WFut: std::future::Future<Output = bool> + Send + 'static,
+{
+    while let Some((steer, guard)) = steer_rx.recv().await {
+        let ack = steer.ack;
+        match start(steer.prompt, steer.attachments).await {
+            Some(wait_ack) => {
+                harness::runtime::runtime().spawn(async move {
+                    let _guard = guard;
+                    let accepted = wait_ack.await;
+                    if let Some(ack) = ack {
+                        let _ = ack.send(accepted);
+                    }
+                });
+            }
+            None => {
+                if let Some(ack) = ack {
+                    let _ = ack.send(false);
+                }
+                drop(guard);
             }
         }
     }
@@ -347,6 +394,83 @@ mod tests {
             drop(guard);
             assert_eq!(events.recv().await, None);
             forwarder.await.unwrap();
+        });
+    }
+
+    #[test]
+    fn dispatch_steers_preserves_send_order_while_waiting_on_acks_concurrently() {
+        harness::runtime::runtime().block_on(async {
+            let (steer_tx, steer_rx) = mpsc::unbounded_channel();
+            let (in_flight_tx, in_flight_rx) = watch::channel(0usize);
+            let sent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let (release_a_tx, release_a_rx) = oneshot::channel::<bool>();
+            let release_a = Arc::new(std::sync::Mutex::new(Some(release_a_rx)));
+
+            let sent_for_cb = sent.clone();
+            let release_for_cb = release_a.clone();
+            let dispatcher = harness::runtime::runtime().spawn(dispatch_steers_with(
+                steer_rx,
+                move |prompt, _| {
+                    let sent = sent_for_cb.clone();
+                    let release = release_for_cb.clone();
+                    async move {
+                        if prompt == "A" {
+                            // Simulate a slow attachment upload for A.
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                        }
+                        sent.lock().unwrap().push(prompt.clone());
+                        let wait_rx = if prompt == "A" {
+                            release.lock().unwrap().take()
+                        } else {
+                            None
+                        };
+                        Some(async move {
+                            match wait_rx {
+                                Some(rx) => rx.await.unwrap_or(false),
+                                None => true,
+                            }
+                        })
+                    }
+                },
+            ));
+
+            let (ack_a_tx, ack_a_rx) = oneshot::channel();
+            let (ack_b_tx, ack_b_rx) = oneshot::channel();
+            steer_tx
+                .send((
+                    Steer {
+                        prompt: "A".into(),
+                        attachments: Vec::new(),
+                        ack: Some(ack_a_tx),
+                    },
+                    InFlightGuard::enter(&in_flight_tx),
+                ))
+                .unwrap();
+            steer_tx
+                .send((
+                    Steer {
+                        prompt: "B".into(),
+                        attachments: Vec::new(),
+                        ack: Some(ack_b_tx),
+                    },
+                    InFlightGuard::enter(&in_flight_tx),
+                ))
+                .unwrap();
+            drop(steer_tx);
+
+            // B must resolve concurrently even while A's ACK is still held.
+            assert_eq!(ack_b_rx.await, Ok(true));
+            // Yet A must have been dispatched BEFORE B despite its slow upload.
+            assert_eq!(
+                *sent.lock().unwrap(),
+                vec!["A".to_string(), "B".to_string()]
+            );
+            assert_eq!(*in_flight_rx.borrow(), 1);
+
+            release_a_tx.send(true).unwrap();
+            assert_eq!(ack_a_rx.await, Ok(true));
+            dispatcher.await.unwrap();
+            assert_eq!(*in_flight_rx.borrow(), 0);
         });
     }
 }

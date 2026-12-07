@@ -498,7 +498,10 @@ impl ClaudeParser {
                 }
             }
             if matched && self.yielded.is_some() {
-                self.note_turn_started(events);
+                // Keep the resume deadline armed until Claude emits a follow-up
+                // model record (`stream_event`/`assistant`) so echoing the UUID
+                // alone cannot confirm a steer or hang the turn indefinitely.
+                self.arm_resume(RESUME_GRACE);
             }
             return;
         }
@@ -1583,6 +1586,38 @@ mod tests {
             parser.on_quiet(),
             vec![AgentEvent::Done(DoneStatus::Completed)]
         );
+    }
+
+    #[test]
+    fn uuid_replay_after_result_keeps_deadline_until_followup_starts() {
+        let mut parser = ClaudeParser::default();
+        let _ = parser.parse_line(
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"Done?"}]}}"#,
+        );
+        parser.steer(1, "commit push", &[]);
+        let sent = parser.take_replies();
+        let sent_json: Value = serde_json::from_str(&sent[0]).unwrap();
+        let steer_uuid = sent_json["uuid"].as_str().unwrap().to_string();
+
+        let _ = parser.parse_line(r#"{"type":"result","subtype":"success","is_error":false}"#);
+        let replay = json!({
+            "type": "user",
+            "uuid": steer_uuid,
+            "message": { "role": "user", "content": "commit push" }
+        })
+        .to_string();
+        let _ = parser.parse_line(&replay);
+
+        // Echoing the UUID refreshes the deadline but does NOT confirm the steer yet.
+        assert!(parser.quiet_limit().is_some());
+        assert!(parser.take_steer_outcomes().is_empty());
+
+        // If Claude never follows up, quiet timeout closes the turn without ACKing.
+        assert_eq!(
+            parser.on_quiet(),
+            vec![AgentEvent::Done(DoneStatus::Completed)]
+        );
+        assert!(parser.take_steer_outcomes().is_empty());
     }
 
     /// Drives the real `claude` CLI through a permission round-trip.

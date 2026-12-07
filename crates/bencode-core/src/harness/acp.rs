@@ -569,9 +569,6 @@ impl AcpParser {
         if self.muted {
             return;
         }
-        if matches!(self.waiting, Some((_, Step::Prompt))) {
-            self.confirm_active_followups();
-        }
         self.on_update(update, events);
         self.settle_open_tools(events);
         // Grok stamps its updates with the context the last model call
@@ -598,6 +595,23 @@ impl AcpParser {
             .iter()
             .find_map(|key| str_field(update, key))
             .unwrap_or_default();
+        if matches!(self.waiting, Some((_, Step::Prompt)))
+            && matches!(
+                kind,
+                "agent_message_chunk"
+                    | "agent_message"
+                    | "agent_thought_chunk"
+                    | "agent_thought"
+                    | "tool_call"
+                    | "tool_call_update"
+                    | "tool_call_content_chunk"
+                    | "tool_call_delta_chunk"
+                    | "plan"
+                    | "current_plan"
+            )
+        {
+            self.confirm_active_followups();
+        }
         let content = || update.get("content").or_else(|| update.get("text"));
         match kind {
             "agent_message_chunk" | "agent_message" => {

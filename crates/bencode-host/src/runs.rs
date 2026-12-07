@@ -449,16 +449,31 @@ impl Runs {
         Ok(self.handle(id)?.respond_permission(request, allow))
     }
 
-    pub fn steer(&self, id: &str, prompt: &str, attachments: &[Attachment]) -> Result<bool> {
+    /// Enqueues a steer synchronously onto the run's harness channel, preserving
+    /// arrival order, and returns a waiter that resolves once the CLI confirms
+    /// or rejects it.
+    pub fn queue_steer(
+        &self,
+        id: &str,
+        prompt: &str,
+        attachments: &[Attachment],
+    ) -> Result<Option<impl FnOnce() -> bool + Send + 'static>> {
         let files: Vec<Attachment> = attachments
             .iter()
             .filter(|file| self.is_attachment_path(&file.path))
             .cloned()
             .collect();
-        let Some(ack) = self.handle(id)?.steer_with_ack(prompt, &files) else {
+        Ok(self
+            .handle(id)?
+            .steer_with_ack(prompt, &files)
+            .map(|ack| move || ack.blocking_recv().unwrap_or(false)))
+    }
+
+    pub fn steer(&self, id: &str, prompt: &str, attachments: &[Attachment]) -> Result<bool> {
+        let Some(wait) = self.queue_steer(id, prompt, attachments)? else {
             return Ok(false);
         };
-        Ok(ack.blocking_recv().unwrap_or(false))
+        Ok(wait())
     }
 
     /// True only when `path` resolves inside `self.attachments` (never `..`
