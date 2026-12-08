@@ -637,4 +637,45 @@ mod tests {
         assert!(!sel.has_selection());
         assert_eq!(sel.doc(), None);
     }
+
+    #[test]
+    fn select_all_keeps_offscreen_report_segments_when_reasoning_shares_block() {
+        // Drawn expanded reasoning inside subagent block 4 (seq 0, 1) while
+        // the subagent's report in the same block sits off-screen at seq base 1<<30.
+        let report_base = 1usize << 30;
+        let (mut sel, s) = with(&[
+            (4, 0, "Reasoning paragraph 1.", Joint::Block, false),
+            (4, 1, "Reasoning paragraph 2.", Joint::Block, false),
+        ]);
+        sel.select_all(&s, false);
+        let fallback_segments = vec![
+            (
+                key(4, 0),
+                Joint::Block,
+                "Reasoning paragraph 1.".to_string(),
+            ),
+            (
+                key(4, 1),
+                Joint::Block,
+                "Reasoning paragraph 2.".to_string(),
+            ),
+            (
+                key(4, report_base),
+                Joint::Block,
+                "Report paragraph 1.".to_string(),
+            ),
+            (
+                key(4, report_base + 1),
+                Joint::Block,
+                "Report paragraph 2.".to_string(),
+            ),
+        ];
+        assert_eq!(
+            sel.selected_text_with_segments(&[], &fallback_segments)
+                .as_deref(),
+            Some(
+                "Reasoning paragraph 1.\n\nReasoning paragraph 2.\n\nReport paragraph 1.\n\nReport paragraph 2."
+            )
+        );
+    }
 }

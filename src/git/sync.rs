@@ -259,7 +259,7 @@ impl RepoBase {
                 Some(h) => h
                     .upstream
                     .as_ref()
-                    .filter(|u| upstream_exists(u, &parsed_refs))
+                    .filter(|u| h.ab.is_some() || upstream_exists(u, &parsed_refs))
                     .cloned(),
                 None => upstream_handle.and_then(joined),
             };
@@ -289,6 +289,7 @@ impl RepoBase {
 
 struct ParsedForEachRef {
     refs_bytes: Vec<u8>,
+    all_refs: Vec<String>,
     local_branches: Vec<String>,
     remote_branches: Vec<String>,
     remote_oids: Vec<String>,
@@ -297,6 +298,7 @@ struct ParsedForEachRef {
 
 fn parse_for_each_ref(raw_refs: &[u8]) -> ParsedForEachRef {
     let mut refs_bytes = Vec::with_capacity(raw_refs.len());
+    let mut all_refs = Vec::new();
     let mut local_branches = Vec::new();
     let mut remote_branches = Vec::new();
     let mut remote_oids = Vec::new();
@@ -314,6 +316,7 @@ fn parse_for_each_ref(raw_refs: &[u8]) -> ParsedForEachRef {
         }
         let head_str = String::from_utf8_lossy(head_bytes);
         if let Some((oid, refname)) = head_str.split_once(' ') {
+            all_refs.push(refname.to_string());
             if let Some(name) = refname.strip_prefix("refs/heads/") {
                 local_branches.push(name.to_string());
             } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
@@ -329,6 +332,7 @@ fn parse_for_each_ref(raw_refs: &[u8]) -> ParsedForEachRef {
     }
     ParsedForEachRef {
         refs_bytes,
+        all_refs,
         local_branches,
         remote_branches,
         remote_oids,
@@ -337,10 +341,12 @@ fn parse_for_each_ref(raw_refs: &[u8]) -> ParsedForEachRef {
 }
 
 fn upstream_exists(name: &str, parsed: &ParsedForEachRef) -> bool {
-    let remote = name.strip_prefix("remotes/").unwrap_or(name);
-    let local = name.strip_prefix("heads/").unwrap_or(name);
-    parsed.remote_branches.iter().any(|b| b == remote)
-        || parsed.local_branches.iter().any(|b| b == local)
+    parsed.all_refs.iter().any(|r| {
+        r == name
+            || r.strip_prefix("refs/") == Some(name)
+            || r.strip_prefix("refs/remotes/") == Some(name)
+            || r.strip_prefix("refs/heads/") == Some(name)
+    })
 }
 
 fn default_branch_from_refs(
@@ -1064,5 +1070,75 @@ mod tests {
                 "refs/remotes/origin/main".to_string()
             )]
         );
+    }
+
+    #[test]
+    fn custom_refspec_upstream_kept_and_pruned_upstream_dropped() {
+        let base_dir =
+            std::env::temp_dir().join(format!("bencode-custom-upstream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base_dir);
+        let remote_dir = base_dir.join("remote.git");
+        let work_dir = base_dir.join("work");
+        std::fs::create_dir_all(&remote_dir).unwrap();
+        std::fs::create_dir_all(&work_dir).unwrap();
+        let git_in = |dir: &std::path::Path, args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git_in(&remote_dir, &["init", "--bare", "-q", "-b", "main"]);
+        git_in(&work_dir, &["init", "-q", "-b", "main"]);
+        git_in(&work_dir, &["config", "user.email", "t@example.com"]);
+        git_in(&work_dir, &["config", "user.name", "T"]);
+        git_in(&work_dir, &["config", "commit.gpgsign", "false"]);
+        git_in(
+            &work_dir,
+            &["remote", "add", "origin", remote_dir.to_str().unwrap()],
+        );
+        // Custom fetch refspec outside refs/remotes/*
+        git_in(
+            &work_dir,
+            &[
+                "config",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/tracking/origin/*",
+            ],
+        );
+        std::fs::write(work_dir.join("a.txt"), "one\n").unwrap();
+        git_in(&work_dir, &["add", "."]);
+        git_in(&work_dir, &["commit", "-q", "-m", "first"]);
+        git_in(&work_dir, &["push", "-q", "-u", "origin", "main"]);
+        // Advance local main by 1 commit so Git reports `# branch.ab +1 -0`.
+        std::fs::write(work_dir.join("a.txt"), "two\n").unwrap();
+        git_in(&work_dir, &["add", "."]);
+        git_in(&work_dir, &["commit", "-q", "-m", "second"]);
+
+        let cwd = work_dir.to_str().unwrap();
+        let pass = super::super::StatusPass::read(cwd).unwrap();
+        let base = RepoBase::read_with_header(cwd, Some(pass.branch()));
+        let info = sync_info_from_header(cwd, &base, Some(pass.branch()));
+        assert!(
+            info.upstream.is_some(),
+            "custom refspec upstream should be preserved"
+        );
+        assert_eq!((info.ahead, info.behind), (1, 0));
+
+        // Now prune the tracking ref: upstream must drop so Publish Branch shows.
+        git_in(
+            &work_dir,
+            &["update-ref", "-d", "refs/tracking/origin/main"],
+        );
+        let pass = super::super::StatusPass::read(cwd).unwrap();
+        let base = RepoBase::read_with_header(cwd, Some(pass.branch()));
+        assert_eq!(base.upstream, None);
+
+        std::fs::remove_dir_all(&base_dir).unwrap();
     }
 }

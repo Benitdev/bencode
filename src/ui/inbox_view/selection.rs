@@ -59,6 +59,7 @@ impl BenCodeApp {
         SegCtx {
             doc,
             block,
+            seq_base: 0,
             quotable: false,
         }
     }

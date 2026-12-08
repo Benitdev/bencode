@@ -49,13 +49,30 @@ pub fn restyle(runs: &mut Vec<TextRun>, range: &Range<usize>, style: impl Fn(&mu
     *runs = out;
 }
 
+/// Per-step sequence stride inside a subagent block so expanded reasoning
+/// steps never collide with each other or with the subagent's report.
+pub(super) const SUBAGENT_STEP_STRIDE: usize = 1 << 16;
+
+/// Sequence base reserved for a subagent's final report so its `SegKey`s sort
+/// strictly after every step's reasoning inside the same Agent block.
+pub(super) const SUBAGENT_REPORT_SEQ_BASE: usize = 1 << 30;
+
+/// Sequence base for reasoning rendered inside subagent step `step_ix`.
+pub(super) fn subagent_step_seq_base(step_ix: usize) -> usize {
+    step_ix
+        .saturating_mul(SUBAGENT_STEP_STRIDE)
+        .min(SUBAGENT_REPORT_SEQ_BASE - SUBAGENT_STEP_STRIDE)
+}
+
 /// Where transcript text is drawn: its document (a thread, a review's
-/// lane, an Inbox item), its block, and whether that block is a settled
-/// answer or a prompt, whose selections can be quoted.
+/// lane, an Inbox item), its block, its sequence base within that block, and
+/// whether that block is a settled answer or a prompt, whose selections can
+/// be quoted.
 #[derive(Clone)]
 pub struct SegCtx {
     pub doc: Document,
     pub block: usize,
+    pub seq_base: usize,
     pub quotable: bool,
 }
 
@@ -71,6 +88,11 @@ impl SegCtx {
         self.doc.selection()
     }
 
+    pub fn with_seq_base(mut self, seq_base: usize) -> Self {
+        self.seq_base = seq_base;
+        self
+    }
+
     /// `text` with `runs`, selectable as segment `seq` of the block.
     pub fn text(
         &self,
@@ -79,6 +101,7 @@ impl SegCtx {
         text: impl Into<SharedString>,
         runs: Vec<TextRun>,
     ) -> Selectable {
+        let seq = self.seq_base.saturating_add(seq);
         let key = SegKey {
             block: self.block,
             seq,
@@ -177,5 +200,31 @@ mod tests {
             .map(|r| (r.len, r.background_color.is_some()))
             .collect();
         assert_eq!(lens, [(2, false), (2, true), (3, true), (3, false)]);
+    }
+
+    #[test]
+    fn subagent_step_and_report_seq_bases_never_collide() {
+        let step0 = super::super::markdown::ParsedMarkdown::parse("Thought one.\n\nThought two.")
+            .segments_from(7, subagent_step_seq_base(0));
+        let step1 = super::super::markdown::ParsedMarkdown::parse("Second step thought.")
+            .segments_from(7, subagent_step_seq_base(1));
+        let report = super::super::markdown::ParsedMarkdown::parse("Report p1.\n\nReport p2.")
+            .segments_from(7, SUBAGENT_REPORT_SEQ_BASE);
+        assert!(step0.last().unwrap().0 < step1.first().unwrap().0);
+        assert!(step1.last().unwrap().0 < report.first().unwrap().0);
+        assert_eq!(
+            report[0].0,
+            SegKey {
+                block: 7,
+                seq: SUBAGENT_REPORT_SEQ_BASE
+            }
+        );
+        assert_eq!(
+            report[1].0,
+            SegKey {
+                block: 7,
+                seq: SUBAGENT_REPORT_SEQ_BASE + 1
+            }
+        );
     }
 }

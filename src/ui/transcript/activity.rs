@@ -903,12 +903,16 @@ impl BenCodeApp {
             .min_w_0()
             .child(header)
             .when(open, |el| {
+                let mut select = self.seg_ctx(trail.session_id, trail.select(ix), false, cx);
+                if trail.select_as.is_some() {
+                    select = select.with_seq_base(super::selection::subagent_step_seq_base(ix));
+                }
                 el.child(div().pb_2().child(markdown(
                     SharedString::from(format!("{group}-body")),
                     &body,
                     None,
                     Tone::Reasoning,
-                    self.seg_ctx(trail.session_id, trail.select(ix), false, cx),
+                    select,
                     cx,
                 )))
             })

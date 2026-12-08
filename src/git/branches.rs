@@ -56,13 +56,31 @@ fn ref_names(cwd: &str, args: &[&str]) -> Vec<String> {
 }
 
 /// Local branches, then remote ones that have no local branch of the same
-/// name (MonoCode lists both).
+/// name (MonoCode lists both). Reads full `%(refname)` values via
+/// `for-each-ref` so a tag sharing a branch's name never turns a local branch
+/// into `heads/<name>`.
 pub fn list_branches(cwd: &str) -> Vec<Branch> {
-    let current = run_git_string(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .map(|s| s.trim().to_string())
+    let current = run_git_string(cwd, &["symbolic-ref", "--quiet", "HEAD"])
+        .ok()
+        .and_then(|s| s.trim().strip_prefix("refs/heads/").map(str::to_string))
         .unwrap_or_default();
-    let local = ref_names(cwd, &["branch", "--format=%(refname:short)"]);
-    let remote = ref_names(cwd, &["branch", "-r", "--format=%(refname:short)"]);
+    let mut local = Vec::new();
+    let mut remote = Vec::new();
+    for refname in ref_names(
+        cwd,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    ) {
+        if let Some(name) = refname.strip_prefix("refs/heads/") {
+            local.push(name.to_string());
+        } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
+            remote.push(name.to_string());
+        }
+    }
     list_branches_from_refs(
         (!current.is_empty()).then_some(current.as_str()),
         &local,

@@ -155,6 +155,7 @@ impl BenCodeApp {
         SegCtx {
             doc,
             block,
+            seq_base: 0,
             quotable,
         }
     }
@@ -204,13 +205,35 @@ impl BenCodeApp {
                         segments.extend(parsed.segments(*block));
                     }
                 }
+                Row::SubagentStep {
+                    block, phase, step, ..
+                } => {
+                    if let Some(b) = session.blocks.get(*block)
+                        && let Some(cached) = view.subagent_cache.get(&b.id)
+                        && let Some(&step_ix) =
+                            cached.phases.get(*phase).and_then(|p| p.steps.get(*step))
+                        && let Some(step_block) = cached.steps.get(step_ix)
+                        && (turns::is_thinking(step_block) || turns::is_prose(step_block))
+                        && self.expanded_reasoning.contains(&step_block.id)
+                    {
+                        let parsed =
+                            super::markdown::ParsedMarkdown::parse(turns::text(step_block));
+                        segments.extend(parsed.segments_from(
+                            *block,
+                            super::selection::subagent_step_seq_base(step_ix),
+                        ));
+                    }
+                }
                 Row::SubagentReport { block, .. } => {
                     if let Some(b) = session.blocks.get(*block)
                         && turns::tool_state(b) != turns::ToolState::Failed
                         && let Some(report) = super::subagents::subagent_report(b)
                     {
                         let parsed = super::markdown::ParsedMarkdown::parse(&report);
-                        segments.extend(parsed.segments(*block));
+                        segments.extend(
+                            parsed
+                                .segments_from(*block, super::selection::SUBAGENT_REPORT_SEQ_BASE),
+                        );
                     }
                 }
                 _ => {}

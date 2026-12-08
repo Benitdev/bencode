@@ -535,6 +535,32 @@ mod tests {
     }
 
     #[test]
+    fn create_worktree_from_listed_branch_ignores_same_named_tag() {
+        let repo = repo();
+        let cwd = repo.main.to_str().unwrap();
+        // Tag `release` at the initial commit, then advance branch `release` by one commit.
+        run(&repo.main, &["tag", "release"]);
+        run(&repo.main, &["checkout", "-q", "-b", "release"]);
+        std::fs::write(repo.main.join("README.md"), "branch tip\n").unwrap();
+        run(&repo.main, &["add", "."]);
+        run(&repo.main, &["commit", "-q", "-m", "branch tip"]);
+        let branch_sha = git_cmd(&repo.main, &["rev-parse", "refs/heads/release"]).unwrap();
+        let tag_sha = git_cmd(&repo.main, &["rev-parse", "refs/tags/release"]).unwrap();
+        assert_ne!(branch_sha, tag_sha);
+
+        let listed = super::super::list_branches(cwd);
+        let release = listed
+            .iter()
+            .find(|b| !b.remote && b.name == "release")
+            .expect("list_branches must keep short display name even with same-named tag");
+        assert_eq!(release.full_ref(), "refs/heads/release");
+
+        let created = create_worktree(cwd, "from-release", &release.full_ref(), false).unwrap();
+        let wt_head = git_cmd(Path::new(&created.path), &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(wt_head, branch_sha);
+    }
+
+    #[test]
     fn remove_rejects_main_and_unregistered_paths() {
         let repo = repo();
         let cwd = repo.main.to_str().unwrap();

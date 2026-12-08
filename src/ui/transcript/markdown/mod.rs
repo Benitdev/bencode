@@ -221,9 +221,15 @@ impl ParsedMarkdown {
     /// exact `SegKey`s and `Joint`s that `AgentMarkdown::parsed_part` registers
     /// when drawn. Used as a copy fallback for undrawn parts of a split reply.
     pub fn segments(&self, block_ix: usize) -> Vec<(SegKey, Joint, String)> {
+        self.segments_from(block_ix, 0)
+    }
+
+    /// Like [`segments`], offsetting every segment's `seq` by `seq_base` to
+    /// match a `SegCtx::with_seq_base(seq_base)` draw.
+    pub fn segments_from(&self, block_ix: usize, seq_base: usize) -> Vec<(SegKey, Joint, String)> {
         let mut out = Vec::new();
         for (part, block) in self.blocks.iter().enumerate() {
-            let mut seq = self.seq_offsets[part];
+            let mut seq = seq_base.saturating_add(self.seq_offsets[part]);
             collect_block_segments(block, Joint::Block, block_ix, &mut seq, &mut out);
         }
         out

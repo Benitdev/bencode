@@ -309,7 +309,8 @@ impl BenCodeApp {
                 report,
                 None,
                 Tone::Fold,
-                self.seg_ctx(trail.session_id, trail.select_as.unwrap_or(ix), false, cx),
+                self.seg_ctx(trail.session_id, trail.select_as.unwrap_or(ix), false, cx)
+                    .with_seq_base(super::selection::SUBAGENT_REPORT_SEQ_BASE),
                 cx,
             )
         };
