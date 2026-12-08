@@ -1,9 +1,10 @@
+use std::cell::OnceCell;
 use std::ops::Range;
 
 use gpui::{
     AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Stateful, Styled, StyledText, Window, canvas,
-    div, prelude::*,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Stateful, Styled, StyledText, Window, div,
+    prelude::*,
 };
 
 use super::{
@@ -33,49 +34,57 @@ impl CodeEditor {
         let touches = |span: &Range<usize>| {
             span.start < range.end.max(range.start + 1) && range.start < span.end
         };
-        let mut spans = self.line_colors(self.row_text(line), cx);
+        let mut spans = self.line_colors_cached(line, cx);
         // Offsets found in an older text are left out.
         let fresh = self.frame.stamp == self.buffer.stamp();
-        let brackets = self
-            .frame
-            .brackets
-            .iter()
-            .filter(|bracket| fresh && range.contains(&bracket.offset));
-        for bracket in brackets {
-            let at = bracket.offset - range.start;
-            let color = if self.options.rainbow {
-                colors.chart[bracket.depth % 3 % colors.chart.len()]
-            } else {
-                colors.syntax.punctuation
-            };
-            spans.retain(|(span, _)| *span != (at..at + 1));
-            spans.push((at..at + 1, color.into()));
-        }
-        for span in self
-            .frame
-            .occurrences
-            .iter()
-            .filter(|span| fresh && touches(span))
-        {
-            spans.push((
-                local(span),
-                HighlightStyle {
-                    background_color: Some(colors.selection.opacity(0.45)),
-                    ..HighlightStyle::default()
-                },
-            ));
-        }
-        if let Some((open, close)) = self.frame.matched.filter(|_| fresh) {
-            for at in [open, close].into_iter().filter(|at| range.contains(at)) {
-                let at = at - range.start;
-                spans.push((
-                    at..at + 1,
-                    HighlightStyle {
-                        background_color: Some(colors.active),
-                        font_weight: Some(FontWeight::BOLD),
-                        ..HighlightStyle::default()
-                    },
-                ));
+        if fresh {
+            let bracket_start = self
+                .frame
+                .brackets
+                .partition_point(|bracket| bracket.offset < range.start);
+            for bracket in &self.frame.brackets[bracket_start..] {
+                if bracket.offset >= range.end {
+                    break;
+                }
+                let at = bracket.offset - range.start;
+                let color = if self.options.rainbow {
+                    colors.chart[bracket.depth % 3 % colors.chart.len()]
+                } else {
+                    colors.syntax.punctuation
+                };
+                spans.retain(|(span, _)| *span != (at..at + 1));
+                spans.push((at..at + 1, color.into()));
+            }
+            let occ_start = self
+                .frame
+                .occurrences
+                .partition_point(|span| span.end <= range.start);
+            for span in &self.frame.occurrences[occ_start..] {
+                if span.start >= range.end.max(range.start + 1) {
+                    break;
+                }
+                if touches(span) {
+                    spans.push((
+                        local(span),
+                        HighlightStyle {
+                            background_color: Some(colors.selection.opacity(0.45)),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
+            }
+            if let Some((open, close)) = self.frame.matched {
+                for at in [open, close].into_iter().filter(|at| range.contains(at)) {
+                    let at = at - range.start;
+                    spans.push((
+                        at..at + 1,
+                        HighlightStyle {
+                            background_color: Some(colors.active),
+                            font_weight: Some(FontWeight::BOLD),
+                            ..HighlightStyle::default()
+                        },
+                    ));
+                }
             }
         }
         stack(spans)
@@ -127,68 +136,96 @@ impl CodeEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let colors = theme.colors.clone();
+        let (
+            selection_bg,
+            border_color,
+            border_strong,
+            focus_color,
+            fg_subtle,
+            hover_color,
+            fg_muted,
+            variable_color,
+            unfold_radius,
+            caret_width,
+            mono_family,
+        ) = {
+            let theme = cx.theme();
+            let colors = &theme.colors;
+            (
+                colors.selection,
+                colors.border,
+                colors.border_strong,
+                colors.focus,
+                colors.fg_subtle,
+                colors.hover,
+                colors.fg_muted,
+                colors.syntax.variable,
+                theme.radius(Radius::Sm),
+                theme.caret_width().to_pixels(window.rem_size()),
+                theme.mono_family.clone(),
+            )
+        };
         let (advance, height) = (self.frame.advance, self.frame.line);
         let text = self.row_text(line);
         let range = self.row_range(line);
         let shown = Shown::new(text, self.notes(line, cx), self.styles(line, cx));
-        let measured = Measured::new(
-            &shown,
-            theme.mono_family.clone(),
-            self.metrics.size,
-            advance,
-            window,
-        );
+        let measured = OnceCell::new();
+        let measure = || {
+            measured.get_or_init(|| {
+                Measured::new(
+                    &shown,
+                    mono_family.clone(),
+                    self.metrics.size,
+                    advance,
+                    window,
+                )
+            })
+        };
         // Text where laid out; rulers and guides on grid; both panned.
         let pan = self.pan.x;
-        let x = |column: usize| advance + measured.x(column) - pan;
+        let x = |column: usize| advance + measure().x(column) - pan;
+        let left = advance - pan;
         let grid = |column: usize| advance * (column + 1) as f32 - pan;
         let focused = self.focus.is_focused(window);
         let primary = self.primary();
         let current = primary.is_empty() && self.buffer.line_of(primary.head) == line;
         let column_of =
             |offset: usize| shown.column(text, self.buffer.point(offset).1.min(text.len()));
-        let selections = self.selections.iter().filter_map(|selection| {
-            let span = selection.range();
-            if span.is_empty() || span.end < range.start || span.start > range.end {
-                return None;
-            }
-            let start = if span.start <= range.start {
-                0
-            } else {
-                column_of(span.start)
-            };
-            let past = span.end > range.end;
-            let end = if past {
-                column_of(range.end) + 1
-            } else {
-                column_of(span.end)
-            };
-            (end > start).then(|| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(x(start))
-                    .w(x(end) - x(start))
-                    .h(height)
-                    .bg(if focused {
-                        colors.selection
-                    } else {
-                        colors.selection.opacity(0.5)
-                    })
-            })
-        });
-        let active = self
-            .frame
-            .folds
+        let selections: Vec<_> = self
+            .selections
             .iter()
-            .filter(|(header, end)| {
-                let at = self.buffer.line_of(primary.head);
-                *header < at && at <= *end
+            .filter_map(|selection| {
+                let span = selection.range();
+                if span.is_empty() || span.end < range.start || span.start > range.end {
+                    return None;
+                }
+                let start = if span.start <= range.start {
+                    0
+                } else {
+                    column_of(span.start)
+                };
+                let past = span.end > range.end;
+                let end = if past {
+                    column_of(range.end) + 1
+                } else {
+                    column_of(span.end)
+                };
+                (end > start).then(|| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(x(start))
+                        .w(x(end) - x(start))
+                        .h(height)
+                        .bg(if focused {
+                            selection_bg
+                        } else {
+                            selection_bg.opacity(0.5)
+                        })
+                })
             })
-            .map(|(header, _)| self.buffer.indent(*header))
-            .next_back();
+            .collect();
+        let active = self.frame.active_fold;
         let guides = if self.options.guides {
             self.guides(line)
         } else {
@@ -202,7 +239,7 @@ impl CodeEditor {
                 .h(height)
                 .w_0()
                 .border_l_1()
-                .border_color(colors.border.opacity(0.6))
+                .border_color(border_color.opacity(0.6))
         });
         let guides = guides.into_iter().map(|column| {
             let strong = active == Some(column);
@@ -214,44 +251,42 @@ impl CodeEditor {
                 .w_0()
                 .border_l_1()
                 .border_color(if strong {
-                    colors.border_strong
+                    border_strong
                 } else {
-                    colors.border.opacity(0.6)
+                    border_color.opacity(0.6)
                 })
         });
-        let carets = self
+        let carets: Vec<_> = self
             .selections
             .iter()
             .filter(|selection| self.buffer.line_of(selection.head) == line)
             .filter(|_| focused && self.caret_on)
             .map(|selection| {
                 let column = column_of(selection.head);
-                let (left, wide) = (x(column), x(column + 1) - x(column));
-                let caret = theme.caret_width().to_pixels(window.rem_size());
-                let mark = div().absolute().left(left);
+                let (caret_left, wide) = (x(column), x(column + 1) - x(column));
+                let mark = div().absolute().left(caret_left);
                 match self.options.cursor {
-                    CursorShape::Line => mark.top_0().w(caret).h(height).bg(colors.focus),
-                    CursorShape::Block => mark
-                        .top_0()
-                        .w(wide)
-                        .h(height)
-                        .bg(colors.focus.opacity(0.35)),
+                    CursorShape::Line => mark.top_0().w(caret_width).h(height).bg(focus_color),
+                    CursorShape::Block => {
+                        mark.top_0().w(wide).h(height).bg(focus_color.opacity(0.35))
+                    }
                     CursorShape::Underline => mark
-                        .top(height - caret * 1.5)
+                        .top(height - caret_width * 1.5)
                         .w(wide)
-                        .h(caret * 1.5)
-                        .bg(colors.focus),
+                        .h(caret_width * 1.5)
+                        .bg(focus_color),
                 }
-            });
+            })
+            .collect();
         let dots = self.options.whitespace.then(|| {
             div()
                 .absolute()
                 .top_0()
-                .left(x(0))
+                .left(left)
                 .h(height)
                 .line_height(height)
                 .whitespace_nowrap()
-                .text_color(colors.fg_subtle.opacity(0.6))
+                .text_color(fg_subtle.opacity(0.6))
                 .child(self.whitespace(line, cx))
         });
         let folded = self.folded.contains(&line).then(|| {
@@ -267,9 +302,9 @@ impl CodeEditor {
                 .child(
                     div()
                         .px_1()
-                        .rounded(theme.radius(Radius::Sm))
-                        .bg(colors.hover)
-                        .text_color(colors.fg_muted)
+                        .rounded(unfold_radius)
+                        .bg(hover_color)
+                        .text_color(fg_muted)
                         .line_height(height * 0.8)
                         .child("⋯"),
                 )
@@ -279,15 +314,13 @@ impl CodeEditor {
                     entity.update(cx, |editor, cx| editor.toggle_fold(line, cx));
                 })
         });
-        let entity = cx.entity();
-        let left = x(0);
         let code = div()
             .id(("code", row))
             .relative()
             .flex_1()
             .h_full()
             .overflow_hidden()
-            .when(current && focused, |code| code.bg(colors.hover))
+            .when(current && focused, |code| code.bg(hover_color))
             .children(selections)
             .children(guides)
             .children(rulers)
@@ -299,32 +332,12 @@ impl CodeEditor {
                     .h(height)
                     .line_height(height)
                     .whitespace_nowrap()
-                    .text_color(colors.syntax.variable)
-                    .child(
-                        StyledText::new(shown.text.clone()).with_highlights(shown.styles.clone()),
-                    ),
+                    .text_color(variable_color)
+                    .child(StyledText::new(shown.text).with_highlights(shown.styles)),
             )
             .children(dots)
             .children(folded)
             .children(carets)
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        let origin = bounds.origin.x + left;
-                        entity.update(cx, |editor, _| {
-                            if editor.metrics.left != origin {
-                                editor.metrics.left = origin;
-                            }
-                            editor.pan.width = bounds.size.width;
-                        });
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |editor, event: &MouseDownEvent, window, cx| {

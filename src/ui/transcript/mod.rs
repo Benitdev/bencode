@@ -38,7 +38,7 @@ use gpui::{
 };
 
 use crate::app::BenCodeApp;
-use crate::db::SessionRow;
+use crate::db::{Block, SessionRow};
 use crate::ui::motion::cubic_bezier;
 use crate::ui::scale::px;
 use crate::ui::tokens::{Ink, Text, Tone as _};
@@ -47,7 +47,10 @@ use turns::{Row, TurnLayout};
 
 /// Rows near the end that may still change height while an agent runs.
 const LIVE_TAIL_ROWS: usize = 3;
-const LIST_OVERDRAW: f32 = 600.0;
+const LIST_OVERDRAW: f32 = 200.0;
+/// Only split long prose blocks synchronously in the most recent turns when
+/// opening a thread; older turns pre-parse on a background thread.
+const EAGER_SPLIT_TAIL_TURNS: usize = 4;
 /// The spacer under a sent prompt before the list has ever been laid out.
 const UNMEASURED_GAP: f32 = 2000.0;
 
@@ -115,6 +118,17 @@ struct CachedMarkdown {
     parsed: Arc<markdown::ParsedMarkdown>,
 }
 
+struct CachedSubagent {
+    fingerprint: u64,
+    raw_len: usize,
+    active: bool,
+    failed: bool,
+    state: turns::ToolState,
+    steps: Vec<Arc<Block>>,
+    phases: Vec<turns::Phase>,
+    report: Option<String>,
+}
+
 /// Scroll and measurement state for the transcript list.
 pub struct TranscriptView {
     pub list: ListState,
@@ -124,6 +138,10 @@ pub struct TranscriptView {
     pub rows: Vec<Row>,
     /// Pre-parsed markdown blocks for long settled prose messages, by block id.
     markdown_cache: HashMap<String, CachedMarkdown>,
+    markdown_rev: u64,
+    parsing_markdown: bool,
+    /// Pre-computed phases and step blocks for currently open subagent runs.
+    subagent_cache: HashMap<String, CachedSubagent>,
     /// The thread's shape the rows were built for.
     pub layout_key: Option<turns::LayoutKey>,
     /// The block of the current find match, worked out once per frame
@@ -188,6 +206,9 @@ impl Default for TranscriptView {
             turns: Vec::new(),
             rows: Vec::new(),
             markdown_cache: HashMap::new(),
+            markdown_rev: 0,
+            parsing_markdown: false,
+            subagent_cache: HashMap::new(),
             layout_key: None,
             find_block: None,
             find_part: None,
@@ -369,6 +390,10 @@ pub(super) fn row_turn(row: &Row) -> Option<usize> {
         | Row::ActivityPhase { turn, .. }
         | Row::ActivityStep { turn, .. }
         | Row::ProseBlock { turn, .. }
+        | Row::Subagent { turn, .. }
+        | Row::SubagentPhase { turn, .. }
+        | Row::SubagentStep { turn, .. }
+        | Row::SubagentReport { turn, .. }
         | Row::Artifacts { turn }
         | Row::Footer { turn } => Some(*turn),
         Row::Trailer | Row::Spacer => None,
@@ -592,6 +617,16 @@ impl BenCodeApp {
     /// before the first change keep their measurements; the live tail is
     /// re-measured while the agent streams.
     pub fn sync_transcript_list_for(&mut self, session_id: &str) {
+        self.sync_transcript_list_inner(session_id, None);
+    }
+
+    /// Syncs the transcript list while allowing long settled prose blocks in
+    /// older turns to parse off the main thread.
+    pub fn sync_transcript_list_with_cx(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        self.sync_transcript_list_inner(session_id, Some(cx));
+    }
+
+    fn sync_transcript_list_inner(&mut self, session_id: &str, cx: Option<&mut Context<Self>>) {
         let running = self.is_agent_running_in(session_id);
         // A habit's run asks in its Bot's chat too.
         let relays = self.habit_runs_asking(session_id);
@@ -632,10 +667,16 @@ impl BenCodeApp {
         let trailer = waiting || review || git_pill || is_room;
         // A Bot's chat keeps its shape; the setting is the threads'.
         let unfolded = self.finished_work_unfolded && !bot;
+        let md_rev = self
+            .transcripts
+            .get(session_id)
+            .map_or(0, |view| view.markdown_rev);
         let key = session.map(|s| {
             turns::LayoutKey::new(&s.blocks, running, trailer, open, bot)
                 .unfolded(unfolded)
                 .phases(phase_rev, collapse_tool_groups)
+                .markdown_rev(md_rev)
+                .subagents(&s.blocks, &self.transcript_ui.subagent_open)
         });
         let view = self.transcripts.entry(session_id.to_string()).or_default();
         let fresh = view.session_id.as_deref() != Some(session_id);
@@ -643,6 +684,8 @@ impl BenCodeApp {
         let reshaped = relayout || view.review_stamp != review_stamp || view.reflow != reflow;
         view.reflow = reflow;
         view.layout_key = key;
+        let can_defer_md = cx.is_some();
+        let mut pending_md: Vec<(String, String)> = Vec::new();
         let (sent, turns_len) = if relayout {
             // The row being read, before the rows change. Only a reader who
             // scrolled away: a following list and a held prompt place themselves.
@@ -657,14 +700,107 @@ impl BenCodeApp {
                     if unfolded {
                         turns::unfold(&mut turns);
                     }
+                    let mut open_subagent_ids = std::collections::HashSet::new();
+                    for turn in &turns {
+                        for item in &turn.items {
+                            let block_indices: &[usize] = match item {
+                                turns::Item::Activity(group) | turns::Item::Subagents(group) => {
+                                    group
+                                }
+                                turns::Item::Block(_) => &[],
+                            };
+                            for &block_ix in block_indices {
+                                let block = &s.blocks[block_ix];
+                                if !turns::is_subagent(block)
+                                    || !subagents::subagent_is_open(
+                                        block,
+                                        &self.transcript_ui.subagent_open,
+                                    )
+                                {
+                                    continue;
+                                }
+                                open_subagent_ids.insert(block.id.clone());
+                                let state = turns::tool_state(block);
+                                let failed = state == turns::ToolState::Failed;
+                                let active = turn.live && state == turns::ToolState::Pending;
+                                let fingerprint = crate::app::subagents::steps_fingerprint(block);
+                                let unchanged =
+                                    view.subagent_cache.get(&block.id).is_some_and(|cached| {
+                                        cached.fingerprint == fingerprint
+                                            && cached.active == active
+                                            && cached.failed == failed
+                                            && cached.state == state
+                                    });
+                                if unchanged {
+                                    continue;
+                                }
+                                let raw_steps = crate::app::subagents::steps_slice(block);
+                                let mut updated_cached = None;
+                                if let Some(existing) = view.subagent_cache.get_mut(&block.id)
+                                    && existing.raw_len > 0
+                                    && raw_steps.len() > existing.raw_len
+                                {
+                                    for val in &raw_steps[existing.raw_len..] {
+                                        if let Some(step) =
+                                            crate::app::subagents::parse_step_value(val)
+                                        {
+                                            existing.steps.push(Arc::new(
+                                                crate::app::subagents::step_block(&step),
+                                            ));
+                                        }
+                                    }
+                                    let all: Vec<usize> = (0..existing.steps.len()).collect();
+                                    existing.phases = turns::build_phases(&existing.steps, &all);
+                                    existing.fingerprint = fingerprint;
+                                    existing.raw_len = raw_steps.len();
+                                    existing.active = active;
+                                    existing.failed = failed;
+                                    existing.state = state;
+                                    existing.report = subagents::subagent_report(block);
+                                    updated_cached = Some(());
+                                }
+                                if updated_cached.is_none() {
+                                    let steps: Vec<Arc<Block>> =
+                                        crate::app::subagents::steps(block)
+                                            .iter()
+                                            .map(|step| {
+                                                Arc::new(crate::app::subagents::step_block(step))
+                                            })
+                                            .collect();
+                                    let all: Vec<usize> = (0..steps.len()).collect();
+                                    let phases = turns::build_phases(&steps, &all);
+                                    let report = subagents::subagent_report(block);
+                                    view.subagent_cache.insert(
+                                        block.id.clone(),
+                                        CachedSubagent {
+                                            fingerprint,
+                                            raw_len: raw_steps.len(),
+                                            active,
+                                            failed,
+                                            state,
+                                            steps,
+                                            phases,
+                                            report,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    view.subagent_cache
+                        .retain(|id, _| open_subagent_ids.contains(id));
+
                     let cache = &mut view.markdown_cache;
-                    let rows = turns::build_rows_with(
+                    let subagent_cache = &view.subagent_cache;
+                    let turns_len = turns.len();
+                    let defer_older = can_defer_md && !view.parsing_markdown;
+                    let rows = turns::build_rows_full(
                         &s.blocks,
                         &turns,
                         open,
                         phase_open,
                         collapse_tool_groups,
-                        |ix| {
+                        |turn_ix, ix| {
                             let block = &s.blocks[ix];
                             let text = turns::text(block);
                             if text.len() < SPLIT_MARKDOWN_MIN_BYTES
@@ -677,6 +813,10 @@ impl BenCodeApp {
                             {
                                 return entry.parsed.blocks.len().max(1);
                             }
+                            if defer_older && turn_ix + EAGER_SPLIT_TAIL_TURNS < turns_len {
+                                pending_md.push((block.id.clone(), text.to_string()));
+                                return 1;
+                            }
                             let parsed = Arc::new(markdown::ParsedMarkdown::parse(text));
                             let parts = parsed.blocks.len().max(1);
                             cache.insert(
@@ -687,6 +827,15 @@ impl BenCodeApp {
                                 },
                             );
                             parts
+                        },
+                        |ix| {
+                            subagent_cache.get(&s.blocks[ix].id).map(|cached| {
+                                turns::SubagentLayout {
+                                    phases: &cached.phases,
+                                    has_report: cached.report.is_some(),
+                                    active: cached.active,
+                                }
+                            })
                         },
                         trailer,
                     );
@@ -722,16 +871,26 @@ impl BenCodeApp {
                 view.session_id = Some(session_id.to_string());
             } else {
                 let old = view.rows.len();
-                let same = view
+                let prefix = view
                     .rows
                     .iter()
                     .zip(&rows)
                     .take_while(|(a, b)| a == b)
                     .count();
-                if same < old || count != old {
-                    view.list.splice(same..old, count - same);
+                let max_suffix = old.min(count).saturating_sub(prefix);
+                let suffix = view.rows[old - max_suffix..]
+                    .iter()
+                    .rev()
+                    .zip(rows[count - max_suffix..].iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let old_end = old - suffix;
+                let new_end = count - suffix;
+                if prefix < old_end || prefix < new_end {
+                    view.list.splice(prefix..old_end, new_end - prefix);
                     // A splice over the reader's row drops them at its start.
-                    if let Some(source) = reader.filter(|_| (same..old).contains(&top.item_ix))
+                    if let Some(source) =
+                        reader.filter(|_| (prefix..old_end).contains(&top.item_ix))
                         && let Some((item_ix, kept)) = turns::reader_row(&source, &rows, &turns)
                     {
                         view.list.scroll_to(ListOffset {
@@ -816,6 +975,41 @@ impl BenCodeApp {
             view.rise = None;
         }
         view.live = running;
+        if !pending_md.is_empty()
+            && let Some(cx) = cx
+        {
+            view.parsing_markdown = true;
+            let sid = session_id.to_string();
+            cx.spawn(async move |this, cx| {
+                let parsed_items = cx
+                    .background_executor()
+                    .spawn(async move {
+                        pending_md
+                            .into_iter()
+                            .map(|(id, text)| {
+                                let parsed = Arc::new(markdown::ParsedMarkdown::parse(&text));
+                                (id, text, parsed)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .await;
+                if let Err(err) = this.update(cx, |this, cx| {
+                    let Some(view) = this.transcripts.get_mut(&sid) else {
+                        return;
+                    };
+                    view.parsing_markdown = false;
+                    for (id, text, parsed) in parsed_items {
+                        view.markdown_cache
+                            .insert(id, CachedMarkdown { text, parsed });
+                    }
+                    view.markdown_rev = view.markdown_rev.wrapping_add(1);
+                    this.redraw_thread(&sid, cx);
+                }) {
+                    log::debug!("background markdown parse dropped after app drop: {err:#}");
+                }
+            })
+            .detach();
+        }
     }
 
     pub fn render_transcript_row_for(
@@ -898,6 +1092,125 @@ impl BenCodeApp {
                 *last_in_fold,
                 cx,
             ),
+            Row::Subagent {
+                turn,
+                block,
+                folded,
+                last_in_fold,
+                ..
+            } => {
+                let active = !*folded && turn_of(*turn).live;
+                let mut trail = activity::Trail::of(session);
+                trail.virtualized = true;
+                let body = self.render_subagent_header_row(trail, *block, active, cx);
+                Self::wrap_activity_row(body, *folded, false, *last_in_fold, cx)
+            }
+            Row::SubagentPhase {
+                block,
+                phase,
+                open,
+                folded,
+                in_activity_phase,
+                top_gap,
+                last_in_subagent,
+                last_in_fold,
+                ..
+            } => {
+                let block_ref = &session.blocks[*block];
+                if let Some(cached) = view.subagent_cache.get(&block_ref.id) {
+                    let row = self.render_subagent_phase_row(
+                        activity::Trail::of(session),
+                        &cached.steps,
+                        &cached.phases,
+                        *block,
+                        *phase,
+                        cached.active,
+                        *open,
+                        cx,
+                    );
+                    Self::wrap_subagent_child(
+                        row,
+                        *folded,
+                        *in_activity_phase,
+                        *top_gap,
+                        *last_in_subagent,
+                        *last_in_fold,
+                        cx,
+                    )
+                } else {
+                    div().into_any_element()
+                }
+            }
+            Row::SubagentStep {
+                block,
+                phase,
+                step,
+                lone,
+                folded,
+                in_activity_phase,
+                top_gap,
+                last_in_subagent,
+                last_in_fold,
+                ..
+            } => {
+                let block_ref = &session.blocks[*block];
+                if let Some(cached) = view.subagent_cache.get(&block_ref.id) {
+                    let row = self.render_subagent_step_row(
+                        activity::Trail::of(session),
+                        &cached.steps,
+                        &cached.phases,
+                        *block,
+                        *phase,
+                        *step,
+                        *lone,
+                        cached.active,
+                        cx,
+                    );
+                    Self::wrap_subagent_child(
+                        row,
+                        *folded,
+                        *in_activity_phase,
+                        *top_gap,
+                        *last_in_subagent,
+                        *last_in_fold,
+                        cx,
+                    )
+                } else {
+                    div().into_any_element()
+                }
+            }
+            Row::SubagentReport {
+                block,
+                folded,
+                in_activity_phase,
+                last_in_fold,
+                ..
+            } => {
+                let block_ref = &session.blocks[*block];
+                if let Some(cached) = view.subagent_cache.get(&block_ref.id)
+                    && let Some(report) = cached.report.as_deref()
+                {
+                    let row = self.render_subagent_report_body(
+                        activity::Trail::of(session),
+                        *block,
+                        &block_ref.id,
+                        report,
+                        cached.failed,
+                        cx,
+                    );
+                    Self::wrap_subagent_child(
+                        row,
+                        *folded,
+                        *in_activity_phase,
+                        false,
+                        true,
+                        *last_in_fold,
+                        cx,
+                    )
+                } else {
+                    div().into_any_element()
+                }
+            }
             Row::ProseBlock {
                 turn,
                 item,

@@ -44,12 +44,38 @@ impl<'a> Line<'a> {
     /// The baseline's distance below the line box's top, unrounded, as a
     /// laid-out line places it.
     pub fn baseline(&self, cx: &App) -> f32 {
+        use std::cell::RefCell;
+        type Entry = (SharedString, u32, u32, f32);
+        thread_local! {
+            static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+        }
+        let size_bits = f32::from(self.size).to_bits();
+        let height_bits = f32::from(self.height).to_bits();
+        if let Some(cached) = CACHE.with(|cache| {
+            cache
+                .borrow()
+                .iter()
+                .find(|(family, size, height, _)| {
+                    *size == size_bits && *height == height_bits && family == self.family
+                })
+                .map(|(_, _, _, baseline)| *baseline)
+        }) {
+            return cached;
+        }
         let system = cx.text_system();
         let font = system.resolve_font(&gpui::font(self.family.clone()));
         let ascent = system.ascent(font, self.size);
         // A font's descent is negative; a laid-out line's is not.
         let descent = system.descent(font, self.size).abs();
-        f32::from((self.height - ascent - descent) / 2.0 + ascent)
+        let baseline = f32::from((self.height - ascent - descent) / 2.0 + ascent);
+        CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            if cache.len() >= 32 {
+                cache.clear();
+            }
+            cache.push((self.family.clone(), size_bits, height_bits, baseline));
+        });
+        baseline
     }
 
     /// Where this line's box starts, below a box top, so its glyphs sit on

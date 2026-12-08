@@ -76,6 +76,24 @@ pub(crate) fn grid(
                 bounds.origin + point(cell.width * column as f32, cell.height * row as f32)
             };
             for (ix, row) in frame.rows.iter().enumerate() {
+                let blank_row = row.clusters.is_empty()
+                    && row
+                        .runs
+                        .iter()
+                        .all(|(_, style)| style.bg.is_none() && !style.underline && !style.strike)
+                    && row.text.bytes().all(|b| b == b' ');
+                if blank_row {
+                    for (_, columns, why) in frame.lit.iter().filter(|(row, ..)| *row == ix) {
+                        let wash = match why {
+                            Lit::Selected => look.selection,
+                            Lit::Found => look.found,
+                            Lit::Current => look.current,
+                        };
+                        let extent = size(cell.width * columns.len() as f32, cell.height);
+                        window.paint_quad(fill(Bounds::new(at(ix, columns.start), extent), wash));
+                    }
+                    continue;
+                }
                 let runs: Vec<TextRun> = row
                     .runs
                     .iter()

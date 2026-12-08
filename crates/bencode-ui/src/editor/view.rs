@@ -1,9 +1,15 @@
-use std::ops::Range;
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    rc::Rc,
+};
 
 use gpui::{
-    AnyElement, Bounds, Context, ElementInputHandler, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, ScrollStrategy, Styled,
-    StyledText, Window, canvas, div, fill, font, point, size, uniform_list,
+    AnyElement, Bounds, Context, ElementInputHandler, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render,
+    ScrollStrategy, SharedString, Styled, StyledText, Window, canvas, div, fill, font, point, size,
+    uniform_list,
 };
 
 use super::{
@@ -14,6 +20,11 @@ use super::{
     syntax::{self, Bracket, brackets, folds},
 };
 use crate::theme::{ActiveTheme, TextSize};
+
+pub(crate) type MinimapTokens = Rc<Vec<Vec<(usize, usize, Hsla)>>>;
+type LineColorCache = RefCell<HashMap<usize, Vec<(Range<usize>, HighlightStyle)>>>;
+
+const LINE_HIGHLIGHT_CACHE_CAP: usize = 4096;
 
 /// What one render worked out, for the rows the list builds after it.
 #[derive(Default)]
@@ -29,6 +40,13 @@ pub(crate) struct Frame {
     pub needle: Option<String>,
     /// The buffer stamp these offsets were found in.
     pub stamp: u64,
+    pub pad: usize,
+    pub folded: BTreeSet<usize>,
+    pub active_fold: Option<usize>,
+    pub palette: Option<[Hsla; 3]>,
+    pub language: SharedString,
+    pub line_highlights: LineColorCache,
+    pub minimap_tokens: Option<MinimapTokens>,
     /// The minimap's box, from its last paint.
     pub minimap: Bounds<Pixels>,
 }
@@ -68,8 +86,41 @@ impl CodeEditor {
             })
     }
 
+    pub(super) fn line_colors_cached(
+        &self,
+        line: usize,
+        cx: &gpui::App,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let s = &cx.theme().colors.syntax;
+        let palette = [s.keyword, s.string, s.comment];
+        let cacheable = self.options.highlighter.is_none()
+            && self.frame.stamp == self.buffer.stamp()
+            && self.frame.palette == Some(palette)
+            && self.frame.language == self.options.language;
+        if cacheable && let Some(hit) = self.frame.line_highlights.borrow().get(&line) {
+            return hit.clone();
+        }
+        let computed = self.line_colors(self.row_text(line), cx);
+        if cacheable {
+            let mut cache = self.frame.line_highlights.borrow_mut();
+            if cache.len() >= LINE_HIGHLIGHT_CACHE_CAP {
+                cache.clear();
+            }
+            cache.insert(line, computed.clone());
+        }
+        computed
+    }
+
     fn sticky(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let colors = cx.theme().colors.clone();
+        let (hover, variable, surface, border) = {
+            let colors = &cx.theme().colors;
+            (
+                colors.hover,
+                colors.syntax.variable,
+                colors.surface,
+                colors.border,
+            )
+        };
         let top = self.top_line()?;
         let headers = around(&self.frame.folds, top, STICKY);
         if headers.is_empty() {
@@ -85,7 +136,7 @@ impl CodeEditor {
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .hover(|style| style.bg(colors.hover))
+                .hover(move |style| style.bg(hover))
                 .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                     window.prevent_default();
                     jump.update(cx, |editor, cx| {
@@ -109,7 +160,7 @@ impl CodeEditor {
                             .ml(-self.pan.x)
                             .line_height(self.frame.line)
                             .whitespace_nowrap()
-                            .text_color(colors.syntax.variable)
+                            .text_color(variable)
                             .child(StyledText::new(text).with_highlights(styles)),
                     ),
                 )
@@ -120,40 +171,47 @@ impl CodeEditor {
                 .top_0()
                 .left_0()
                 .right_0()
-                .bg(colors.surface)
+                .bg(surface)
                 .border_b_1()
-                .border_color(colors.border)
+                .border_color(border)
                 .children(rows)
                 .into_any_element(),
         )
     }
 
     fn minimap_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = cx.theme().colors.clone();
+        let (border, shade) = {
+            let colors = &cx.theme().colors;
+            (colors.border, colors.hover)
+        };
         let (advance, line) = (self.frame.advance, self.frame.line);
-        let tokens: Vec<Vec<(usize, usize, gpui::Hsla)>> = self
-            .frame
-            .rows
-            .iter()
-            .map(|row| match row {
-                Row::Line(at) => {
-                    let text = self.buffer.line(*at);
-                    self.line_colors(text, cx)
-                        .into_iter()
-                        .filter_map(|(range, style)| {
-                            let start = text[..range.start].chars().count();
-                            let len = text[range].chars().count();
-                            style.color.map(|color| (start, len, color))
-                        })
-                        .collect()
-                }
-                _ => Vec::new(),
-            })
-            .collect();
+        let tokens: MinimapTokens = if let Some(cached) = &self.frame.minimap_tokens {
+            Rc::clone(cached)
+        } else {
+            Rc::new(
+                self.frame
+                    .rows
+                    .iter()
+                    .map(|row| match row {
+                        Row::Line(at) => {
+                            let text = self.buffer.line(*at);
+                            self.line_colors_cached(*at, cx)
+                                .into_iter()
+                                .filter_map(|(range, style)| {
+                                    let start = text[..range.start].chars().count();
+                                    let len = text[range].chars().count();
+                                    style.color.map(|color| (start, len, color))
+                                })
+                                .collect()
+                        }
+                        _ => Vec::new(),
+                    })
+                    .collect(),
+            )
+        };
         let scroll = self.scroll.clone();
         let entity = cx.entity();
         let (drag, press) = (cx.entity(), cx.entity());
-        let shade = colors.hover;
         div()
             .id("minimap")
             .relative()
@@ -161,7 +219,7 @@ impl CodeEditor {
             .w(advance * MINIMAP)
             .h_full()
             .border_l_1()
-            .border_color(colors.border)
+            .border_color(border)
             .cursor_pointer()
             .child(
                 canvas(
@@ -229,14 +287,26 @@ impl CodeEditor {
 
 impl Render for CodeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let colors = theme.colors.clone();
-        let mono_family = theme.mono_family.clone();
-        let size = theme.text_size(TextSize::Sm) * self.options.scale;
+        let (surface, fg, palette, mono_family, size) = {
+            let theme = cx.theme();
+            let colors = &theme.colors;
+            let palette = [
+                colors.syntax.keyword,
+                colors.syntax.string,
+                colors.syntax.comment,
+            ];
+            (
+                colors.surface,
+                colors.fg,
+                palette,
+                theme.mono_family.clone(),
+                theme.text_size(TextSize::Sm) * self.options.scale,
+            )
+        };
         let pixels = size.to_pixels(window.rem_size());
         let mono = window
             .text_system()
-            .resolve_font(&font(theme.mono_family.clone()));
+            .resolve_font(&font(mono_family.clone()));
         let advance = match window.text_system().advance(mono, pixels, 'm') {
             Ok(advance) => advance.width,
             Err(error) => {
@@ -258,7 +328,6 @@ impl Render for CodeEditor {
             ),
             false => (folds(&self.buffer), brackets(&self.buffer)),
         };
-        let hide = hidden(self.buffer.lines(), &found, &self.folded);
         let matched = syntax::matched(&found_brackets, self.primary().head);
         let needle = self.needle().filter(|_| self.focus.is_focused(window));
         let occurrences = match &needle {
@@ -274,9 +343,36 @@ impl Render for CodeEditor {
             true => (self.metrics.height / 2.0 / line).ceil() as usize,
             false => 0,
         };
-        let mut shown = vec![Row::Room; self.pad];
-        shown.extend(rows(&self.buffer, &hide));
-        shown.extend(std::iter::repeat_n(Row::Room, self.pad));
+        let same_rows = same_text && self.frame.pad == self.pad && self.frame.folded == self.folded;
+        let shown = if same_rows {
+            std::mem::take(&mut self.frame.rows)
+        } else {
+            let hide = hidden(self.buffer.lines(), &found, &self.folded);
+            let mut shown = vec![Row::Room; self.pad];
+            shown.extend(rows(&self.buffer, &hide));
+            shown.extend(std::iter::repeat_n(Row::Room, self.pad));
+            shown
+        };
+        let caret_line = self.buffer.line_of(self.primary().head);
+        let active_fold = found
+            .iter()
+            .filter(|(header, end)| *header < caret_line && caret_line <= *end)
+            .map(|(header, _)| self.buffer.indent(*header))
+            .next_back();
+        let style_same = same_text
+            && self.frame.palette == Some(palette)
+            && self.frame.language == self.options.language
+            && self.options.highlighter.is_none();
+        let line_highlights = if style_same {
+            std::mem::take(&mut self.frame.line_highlights)
+        } else {
+            RefCell::default()
+        };
+        let minimap_tokens = if same_rows && style_same {
+            self.frame.minimap_tokens.take()
+        } else {
+            None
+        };
         self.frame = Frame {
             rows: shown,
             folds: found,
@@ -287,8 +383,37 @@ impl Render for CodeEditor {
             occurrences,
             needle,
             stamp,
+            pad: self.pad,
+            folded: self.folded.clone(),
+            active_fold,
+            palette: Some(palette),
+            language: self.options.language.clone(),
+            line_highlights,
+            minimap_tokens,
             minimap,
         };
+        if self.options.minimap && self.frame.minimap_tokens.is_none() {
+            let built: Vec<Vec<(usize, usize, Hsla)>> = self
+                .frame
+                .rows
+                .iter()
+                .map(|row| match row {
+                    Row::Line(at) => {
+                        let text = self.buffer.line(*at);
+                        self.line_colors_cached(*at, cx)
+                            .into_iter()
+                            .filter_map(|(range, style)| {
+                                let start = text[..range.start].chars().count();
+                                let len = text[range].chars().count();
+                                style.color.map(|color| (start, len, color))
+                            })
+                            .collect()
+                    }
+                    _ => Vec::new(),
+                })
+                .collect();
+            self.frame.minimap_tokens = Some(Rc::new(built));
+        }
         self.metrics.advance = advance;
         self.metrics.line = line;
         self.metrics.size = pixels;
@@ -329,6 +454,7 @@ impl Render for CodeEditor {
                 })
             })
         });
+        let gutter_width = advance * self.gutter_columns() as f32;
         let body = div()
             .relative()
             .flex_1()
@@ -341,6 +467,9 @@ impl Render for CodeEditor {
                     move |bounds, window, cx| {
                         let resized = top.update(cx, |editor, _| {
                             editor.metrics.top = bounds.origin.y;
+                            editor.metrics.left =
+                                bounds.origin.x + gutter_width + advance - editor.pan.x;
+                            editor.pan.width = (bounds.size.width - gutter_width).max(Pixels::ZERO);
                             let resized = editor.metrics.height != bounds.size.height;
                             editor.metrics.height = bounds.size.height;
                             resized
@@ -370,10 +499,10 @@ impl Render for CodeEditor {
             .flex_col()
             .rounded(gpui::px(6.0))
             .overflow_hidden()
-            .bg(colors.surface)
+            .bg(surface)
             .font_family(mono_family)
             .text_size(size)
-            .text_color(colors.fg)
+            .text_color(fg)
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|editor, _, _, _| editor.dragging = false),

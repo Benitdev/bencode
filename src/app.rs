@@ -576,6 +576,7 @@ pub struct BenCodeApp {
     pub db_writer: Option<crate::db::DbWriter>,
     /// For the startup trace: the first render is marked.
     rendered_once: bool,
+    deferred_launch_started: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1697,6 +1698,7 @@ impl BenCodeApp {
             db,
             db_writer,
             rendered_once: false,
+            deferred_launch_started: false,
             _subscriptions: subscriptions,
         };
         trace("app state built");
@@ -1705,10 +1707,10 @@ impl BenCodeApp {
         // while the first frame draws; the folder is the one the restored
         // worktree focus (`apply_settings`) picks.
         app.refresh_workspace(cx);
-        app.refresh_integrations(cx);
         if frame_bench::enabled() || snapshots_enabled() {
             // Only what fills the window from the data folder: a bench runs
             // on a copy and starts no agent, fetch or sign-in.
+            app.refresh_integrations(cx);
             app.start_git_poll(cx);
             app.start_project_stats_poll(cx);
             app.load_launch_sessions(cx);
@@ -1731,7 +1733,6 @@ impl BenCodeApp {
         app.load_races(cx);
         app.start_git_poll(cx);
         app.start_auto_fetch(cx);
-        app.start_project_stats_poll(cx);
         app.start_session_age_tick(cx);
         app.start_reminder_poll(cx);
         app.start_thread_sweep(cx);
@@ -1742,20 +1743,38 @@ impl BenCodeApp {
         app.load_launch_sessions(cx);
         app.start_clock(cx);
         app.start_usage_clock(cx);
-        app.load_account_profiles(cx);
-        app.refresh_installed_catalogs(cx);
-        app.start_harness_update_check(cx);
         app.listen_for_notification_clicks(cx);
         app.listen_for_bot_menu_bar(window.window_handle(), cx);
         app.listen_for_summon(window.window_handle(), cx);
         app.load_backlog_account(cx);
         app.load_room_runs(cx);
         app.load_jira_account(cx);
-        app.start_inbox_poll(cx);
-        app.start_update_probe(cx);
         app.reopen_saved_bot(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(600))
+                .await;
+            if let Err(err) = this.update(cx, |app, cx| app.run_deferred_launch_jobs(cx)) {
+                log::debug!("deferred launch timer after app drop: {err:#}");
+            }
+        })
+        .detach();
         trace("launch jobs started");
         app
+    }
+
+    pub(crate) fn run_deferred_launch_jobs(&mut self, cx: &mut Context<Self>) {
+        if self.deferred_launch_started || frame_bench::enabled() || snapshots_enabled() {
+            return;
+        }
+        self.deferred_launch_started = true;
+        self.refresh_integrations(cx);
+        self.start_project_stats_poll(cx);
+        self.load_account_profiles(cx);
+        self.refresh_installed_catalogs(cx);
+        self.start_harness_update_check(cx);
+        self.start_inbox_poll(cx);
+        self.start_update_probe(cx);
     }
 
     pub fn selected_session(&self) -> Option<&SessionRow> {
@@ -2012,6 +2031,16 @@ impl Render for BenCodeApp {
             .obscured
             .set(!dialogs.is_empty() || self.context_menu_open(cx));
 
+        let app_entity = cx.entity();
+        let mark_layer = self
+            .mark_layer
+            .get_or_insert_with(|| {
+                let layer = cx.new(|cx| crate::ui::marks::MarkLayer::new(&app_entity, cx));
+                self.regions.set_mark_layer(&layer);
+                layer
+            })
+            .clone();
+
         // The regions this frame lays out (`ui/region.rs`): each is a
         // cached view, at a size given here.
         self.regions.begin_frame();
@@ -2130,11 +2159,8 @@ impl Render for BenCodeApp {
                 drawn.push(Region::Terminal);
             }
         }
-        self.settle_undrawn_regions(&drawn);
-        let mark_layer = self
-            .mark_layer
-            .get_or_insert_with(|| cx.new(|_| crate::ui::marks::MarkLayer))
-            .clone();
+        self.settle_undrawn_regions(&drawn, cx);
+        let mark_layer_el = self.regions.mark_layer_element(&mark_layer, cx);
 
         // Full size explicitly: the app is laid out inside `WindowRoot`'s
         // slot, not as the window's root.
@@ -2200,7 +2226,7 @@ impl Render for BenCodeApp {
                             .children(bot_view),
                     )
                     // Over the regions, under the menus and dialogs.
-                    .child(mark_layer)
+                    .child(mark_layer_el)
                     .children(self.render_sidebar_menu(cx))
                     .children(self.render_rail_overlays(cx))
                     .children(self.render_tree_menu(cx))

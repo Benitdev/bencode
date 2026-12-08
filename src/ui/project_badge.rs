@@ -13,8 +13,8 @@ use std::time::Duration;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
-    AnyElement, App, Bounds, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder, Pixels,
-    Point, Styled, Window, canvas, div, fill, point, relative,
+    AnyElement, App, Bounds, FontWeight, Hsla, IntoElement, ParentElement, Pixels, Point, Styled,
+    Window, canvas, div, fill, point, relative,
 };
 
 use crate::ui::scale::px;
@@ -29,8 +29,8 @@ const BADGE_PREFIX: &str = "badge:";
 const ORBIT_PERIOD: Duration = Duration::from_millis(1600);
 /// Fraction of the perimeter covered by the orbiting comet tail.
 const TAIL_FRACTION: f32 = 0.28;
-/// Segments along the orbiting tail arc.
-const TAIL_STEPS: usize = 12;
+/// Orbiting tail dots sampled along the rim.
+const TAIL_DOTS: usize = 16;
 
 /// What sits inside a project's Forge keycap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -316,24 +316,19 @@ fn rounded_rect_point(t: f32, width: f32, height: f32, radius: f32) -> (f32, f32
     (r + r * a.cos(), r + r * a.sin())
 }
 
-/// Paints the top inner bevel highlight and, when `orbit_phase` is `Some`,
-/// a luminous ember spark gliding along the rounded rim.
-fn paint_keycap_overlay(
+/// Paints the top inner bevel highlight (and steady bar when reduced motion is on).
+fn paint_keycap_bevel(
     bounds: Bounds<Pixels>,
     radius_px: f32,
     palette: KeycapPalette,
-    orbit_phase: Option<f32>,
     steady_busy: bool,
     window: &mut Window,
 ) {
-    // Logical lengths (before the UI scale), like `radius_px`; every length
-    // goes back through `scale::px`.
     let w = crate::ui::scale::logical(bounds.size.width);
     let h = crate::ui::scale::logical(bounds.size.height);
     if w <= 2.0 || h <= 2.0 {
         return;
     }
-    // One device pixel: a real length, so it stays unscaled.
     let hairline = crate::ui::scale::real_px((1.0 / window.scale_factor()).max(0.5));
     let inset = 1.0;
 
@@ -364,14 +359,23 @@ fn paint_keycap_overlay(
                 palette.spark,
             ));
         }
+    }
+}
+
+/// Paints a luminous ember tail and head gliding along the rounded rim using
+/// GPU-batched rounded quads (zero CPU path tessellation).
+fn paint_orbit_overlay(
+    bounds: Bounds<Pixels>,
+    radius_px: f32,
+    palette: KeycapPalette,
+    phase: f32,
+    window: &mut Window,
+) {
+    let w = crate::ui::scale::logical(bounds.size.width);
+    let h = crate::ui::scale::logical(bounds.size.height);
+    if w <= 2.0 || h <= 2.0 {
         return;
     }
-
-    let Some(phase) = orbit_phase else {
-        return;
-    };
-
-    // Orbiting ember tail along the rounded border.
     let inset_box = 0.5;
     let rw = (w - inset_box * 2.0).max(1.0);
     let rh = (h - inset_box * 2.0).max(1.0);
@@ -384,49 +388,50 @@ fn paint_keycap_overlay(
         )
     };
 
-    let stroke_w = (w * 0.085).clamp(1.2, 2.0);
-    for step in 0..TAIL_STEPS {
-        let f0 = step as f32 / TAIL_STEPS as f32;
-        let f1 = (step + 1) as f32 / TAIL_STEPS as f32;
-        let t0 = phase - (1.0 - f0) * TAIL_FRACTION;
-        let t1 = phase - (1.0 - f1) * TAIL_FRACTION;
-        let alpha = f1 * f1 * palette.spark.a;
-        let mut path = PathBuilder::stroke(px(stroke_w));
-        path.move_to(at(t0));
-        path.line_to(at(t1));
-        if let Ok(built) = path.build() {
-            window.paint_path(built, palette.spark.opacity(alpha));
-        }
+    let base_r = (w * 0.045).clamp(0.6, 1.0);
+    for step in 0..TAIL_DOTS {
+        let frac = (step + 1) as f32 / TAIL_DOTS as f32;
+        let t = phase - (1.0 - frac) * TAIL_FRACTION;
+        let pt = at(t);
+        let r = px(base_r * (0.55 + 0.55 * frac));
+        let alpha = frac * frac * palette.spark.a;
+        window.paint_quad(
+            fill(
+                Bounds::from_corners(point(pt.x - r, pt.y - r), point(pt.x + r, pt.y + r)),
+                palette.spark.opacity(alpha),
+            )
+            .corner_radii(r),
+        );
     }
 
     // Bright leading spark pin at the comet head.
     let head = at(phase);
-    let dot_r = (w * 0.075).clamp(1.0, 1.8);
+    let dot_r = px((w * 0.075).clamp(1.0, 1.8));
     window.paint_quad(
         fill(
             Bounds::from_corners(
-                point(head.x - px(dot_r), head.y - px(dot_r)),
-                point(head.x + px(dot_r), head.y + px(dot_r)),
+                point(head.x - dot_r, head.y - dot_r),
+                point(head.x + dot_r, head.y + dot_r),
             ),
             palette.spark_core,
         )
-        .corner_radii(px(dot_r)),
+        .corner_radii(dot_r),
     );
 }
 
-fn render_badge_inner(
+fn render_badge_base(
     badge: ProjectBadge,
     size: f32,
     color: Hsla,
-    orbit_phase: Option<f32>,
+    busy_border: bool,
     steady_busy: bool,
     cx: &App,
-) -> AnyElement {
+) -> (gpui::Div, f32, KeycapPalette) {
     let dark = cx.theme().is_dark();
     let palette = keycap_palette(color, dark);
     let radius = (size * 0.28).clamp(3.0, 8.0);
 
-    let border_color = if orbit_phase.is_some() || steady_busy {
+    let border_color = if busy_border || steady_busy {
         palette.border.opacity((palette.border.a + 0.18).min(0.85))
     } else {
         palette.border
@@ -456,16 +461,16 @@ fn render_badge_inner(
         }
     };
 
-    let overlay = canvas(
+    let bevel = canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
-            paint_keycap_overlay(bounds, radius, palette, orbit_phase, steady_busy, window);
+            paint_keycap_bevel(bounds, radius, palette, steady_busy, window);
         },
     )
     .absolute()
     .inset_0();
 
-    div()
+    let el = div()
         .relative()
         .flex()
         .flex_none()
@@ -477,17 +482,20 @@ fn render_badge_inner(
         .border_1()
         .border_color(border_color)
         .child(glyph)
-        .child(overlay)
-        .into_any_element()
+        .child(bevel);
+    (el, radius, palette)
 }
 
 /// Static Forge keycap badge at `size` px.
 pub fn project_badge_still(badge: ProjectBadge, size: f32, color: Hsla, cx: &App) -> AnyElement {
-    render_badge_inner(badge, size, color, None, false, cx)
+    render_badge_base(badge, size, color, false, false, cx)
+        .0
+        .into_any_element()
 }
 
 /// Forge keycap badge that animates an orbiting ember on `MarkLayer` while
-/// `busy` is true.
+/// `busy` is true. Only the rim orbit overlay joins `MarkLayer`; the static
+/// keycap and glyph stay cached inside their region.
 pub fn project_badge_view(
     badge: ProjectBadge,
     size: f32,
@@ -499,15 +507,27 @@ pub fn project_badge_view(
         return project_badge_still(badge, size, color, cx);
     }
     if spinner::still(cx) {
-        return render_badge_inner(badge, size, color, None, true, cx);
+        return render_badge_base(badge, size, color, true, true, cx)
+            .0
+            .into_any_element();
     }
-    crate::ui::marks::mark(
-        move |cx| {
+    let (base, radius, palette) = render_badge_base(badge, size, color, true, false, cx);
+    let orbit = crate::ui::marks::mark(
+        move |_| {
             let phase = spinner::cycle(ORBIT_PERIOD);
-            render_badge_inner(badge, size, color, Some(phase), false, cx)
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    paint_orbit_overlay(bounds, radius, palette, phase, window);
+                },
+            )
+            .size_full()
+            .into_any_element()
         },
         cx,
-    )
+    );
+    base.child(div().absolute().inset_0().child(orbit))
+        .into_any_element()
 }
 
 #[cfg(test)]

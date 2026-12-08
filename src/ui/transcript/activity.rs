@@ -68,7 +68,7 @@ fn muted(color: Hsla, opacity: f32) -> Hsla {
     color.opacity(opacity)
 }
 
-fn phase_icon(kind: WorkKind) -> Option<IconName> {
+pub(super) fn phase_icon_for(kind: WorkKind) -> Option<IconName> {
     match kind {
         WorkKind::Edit => Some(IconName::PenLine),
         WorkKind::Research => Some(IconName::Search),
@@ -213,6 +213,9 @@ pub(super) struct Trail<'a> {
     pub blocks: &'a [Arc<Block>],
     /// The thread block a run's text selects as: its Agent call.
     pub select_as: Option<usize>,
+    /// True when drawing a virtualized transcript row whose subagent children
+    /// are emitted as sibling list rows rather than nested inline.
+    pub virtualized: bool,
 }
 
 impl<'a> Trail<'a> {
@@ -223,6 +226,7 @@ impl<'a> Trail<'a> {
             harness: &session.harness,
             blocks: &session.blocks,
             select_as: None,
+            virtualized: false,
         }
     }
 
@@ -486,7 +490,7 @@ impl BenCodeApp {
 
     /// Wraps a virtualized activity row in the transcript's horizontal padding
     /// and, when `folded`, the turn's fold rail.
-    fn wrap_activity_row(
+    pub(super) fn wrap_activity_row(
         body: AnyElement,
         folded: bool,
         top_gap: bool,
@@ -515,6 +519,39 @@ impl BenCodeApp {
                 .child(body)
                 .into_any_element()
         }
+    }
+
+    /// Wraps a virtualized child row of an open subagent (`Row::SubagentPhase`,
+    /// `Row::SubagentStep`, `Row::SubagentReport`), adding the activity-phase rail
+    /// when nested under an activity phase and the outer transcript/fold padding.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn wrap_subagent_child(
+        body: AnyElement,
+        folded: bool,
+        in_activity_phase: bool,
+        top_gap: bool,
+        last_in_subagent: bool,
+        last_in_fold: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let body = if last_in_subagent {
+            div().pb_1().child(body).into_any_element()
+        } else {
+            body
+        };
+        let body = if in_activity_phase {
+            let fg = cx.theme().colors.fg;
+            div()
+                .ml(px(7.0))
+                .pl(px(12.0))
+                .border_l_1()
+                .border_color(muted(fg, 0.14))
+                .child(body)
+                .into_any_element()
+        } else {
+            body
+        };
+        Self::wrap_activity_row(body, folded, top_gap, last_in_fold, cx)
     }
 
     /// Virtualized header row for one activity phase (`Row::ActivityPhase`).
@@ -570,10 +607,11 @@ impl BenCodeApp {
         };
         let done = folded || turn.activity_done(item);
         let active = !done && phase_ix + 1 == phases.len();
-        let trail = Trail::of(session);
+        let mut trail = Trail::of(session);
+        trail.virtualized = true;
         let body = if lone {
             let icon =
-                phase_icon(phase.kind).filter(|_| !turns::is_subagent(&trail.blocks[block_ix]));
+                phase_icon_for(phase.kind).filter(|_| !turns::is_subagent(&trail.blocks[block_ix]));
             self.render_step(trail, block_ix, active, icon, cx)
         } else {
             let fg = cx.theme().colors.fg;
@@ -612,7 +650,7 @@ impl BenCodeApp {
             .into_any_element()
     }
 
-    fn render_phase_header(
+    pub(super) fn render_phase_header(
         &self,
         trail: Trail<'_>,
         phase: &Phase,
@@ -628,7 +666,7 @@ impl BenCodeApp {
         } else {
             dim_label(title, &group, cx)
         };
-        let icon = phase_icon(phase.kind).map_or_else(
+        let icon = phase_icon_for(phase.kind).map_or_else(
             || div().into_any_element(),
             |i| small_icon(i, muted(fg, 0.45)),
         );
@@ -672,7 +710,7 @@ impl BenCodeApp {
         if phase.headline.is_none() && phase.steps.len() == 1 {
             // A lone call the agent never introduced is not a group. A run
             // brings its own figure.
-            let icon = phase_icon(phase.kind)
+            let icon = phase_icon_for(phase.kind)
                 .filter(|_| !turns::is_subagent(&trail.blocks[phase.steps[0]]));
             return self.render_step(trail, phase.steps[0], active, icon, cx);
         }
@@ -707,7 +745,7 @@ impl BenCodeApp {
 
     /// One step of the work: a tool call, a thought, a line of prose. Steps
     /// that land while the phase is live fade in.
-    fn render_step(
+    pub(super) fn render_step(
         &self,
         trail: Trail<'_>,
         ix: usize,
@@ -719,7 +757,11 @@ impl BenCodeApp {
         // A settled turn's runs are work like any call, but still open onto
         // their own trail.
         let row = if turns::is_subagent(block) {
-            self.render_subagent_row(trail, ix, live, cx)
+            if trail.virtualized {
+                self.render_subagent_header_row(trail, ix, live, cx)
+            } else {
+                self.render_subagent_row(trail, ix, live, cx)
+            }
         } else if turns::is_tool(block) {
             self.render_tool_row(trail, ix, live, leading_icon, cx)
         } else if turns::is_thinking(block) || turns::is_prose(block) {

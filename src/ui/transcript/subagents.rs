@@ -20,12 +20,35 @@ use crate::app::BenCodeApp;
 use crate::app::subagents;
 use crate::bots::figure::Figure;
 use crate::db::Block;
-use crate::harness::StepKind;
 use crate::ui::rail::widgets::figure_icon;
 use crate::ui::scale::px;
 use crate::ui::spinner;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 use crate::ui::transcript::selection::OwnsPress;
+
+pub(super) fn subagent_report(block: &Block) -> Option<String> {
+    let state = turns::tool_state(block);
+    (state != ToolState::Pending)
+        .then(|| turns::tool_detail(block))
+        .flatten()
+        .filter(|report| {
+            subagents::last_message_text(block).is_none_or(|last| last.trim() != report.trim())
+        })
+        .map(str::to_string)
+}
+
+pub(super) fn subagent_expandable(block: &Block) -> bool {
+    subagents::has_steps(block) || subagent_report(block).is_some()
+}
+
+pub(super) fn subagent_is_open(
+    block: &Block,
+    subagent_open: &std::collections::HashMap<String, bool>,
+) -> bool {
+    let failed = turns::tool_state(block) == ToolState::Failed;
+    let open = subagent_open.get(&block.id).copied().unwrap_or(failed);
+    open && subagent_expandable(block)
+}
 
 impl BenCodeApp {
     /// The runs a live turn keeps in place, one row each.
@@ -46,16 +69,25 @@ impl BenCodeApp {
             .into_any_element()
     }
 
-    /// One run. A run that died opens itself, so the reason is not buried
-    /// behind a face like every other finished one; a click takes over
-    /// from there.
-    pub(super) fn render_subagent_row(
+    /// Header-only row for virtualized transcript lists (children are emitted as
+    /// `Row::SubagentPhase`, `Row::SubagentStep`, and `Row::SubagentReport`).
+    pub(super) fn render_subagent_header_row(
         &self,
         trail: Trail<'_>,
         ix: usize,
         live: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.render_subagent_header_parts(trail, ix, live, cx).0
+    }
+
+    fn render_subagent_header_parts(
+        &self,
+        trail: Trail<'_>,
+        ix: usize,
+        live: bool,
+        cx: &Context<Self>,
+    ) -> (AnyElement, bool, bool, bool, Option<String>) {
         let block = &trail.blocks[ix];
         let colors = &cx.theme().colors;
         let fg = colors.fg;
@@ -65,20 +97,9 @@ impl BenCodeApp {
         let name = subagents::name(block);
         let model = subagents::model(block)
             .map(|id| crate::harness::catalog::native_label(trail.harness, id));
-        let steps = subagents::steps(block);
-        let status = subagents::status_line(failed, &steps);
-        // What it handed back, unless that is the last thing its trail says.
-        let report = (state != ToolState::Pending)
-            .then(|| turns::tool_detail(block))
-            .flatten()
-            .filter(|report| {
-                steps
-                    .iter()
-                    .rev()
-                    .find(|s| s.kind == StepKind::Message)
-                    .is_none_or(|last| last.text.trim() != report.trim())
-            })
-            .map(str::to_string);
+        let status = subagents::status_line_for_block(block, failed);
+        let report = subagent_report(block);
+        let has_steps = subagents::has_steps(block);
         let key = block.id.clone();
         let open = self
             .transcript_ui
@@ -86,7 +107,7 @@ impl BenCodeApp {
             .get(&key)
             .copied()
             .unwrap_or(failed);
-        let expandable = !steps.is_empty() || report.is_some();
+        let expandable = has_steps || report.is_some();
         let open = open && expandable;
 
         let ink = if failed {
@@ -206,25 +227,41 @@ impl BenCodeApp {
                             cx,
                         );
                     }))
-            });
+            })
+            .into_any_element();
+        (header, open, active, failed, report)
+    }
+
+    /// One run (inline fallback for Bot activity drawer). A run that died opens
+    /// itself, so the reason is not buried behind a face like every other
+    /// finished one; a click takes over from there.
+    pub(super) fn render_subagent_row(
+        &self,
+        trail: Trail<'_>,
+        ix: usize,
+        live: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let block = &trail.blocks[ix];
+        let (header, open, active, failed, report) =
+            self.render_subagent_header_parts(trail, ix, live, cx);
         if !open {
-            return header.into_any_element();
+            return header;
         }
 
         // The run's trail as transcript blocks, grouped the way the main
         // agent's own work is.
-        let step_blocks: Vec<Arc<Block>> = steps
+        let step_blocks: Vec<Arc<Block>> = subagents::steps(block)
             .iter()
             .map(|step| Arc::new(subagents::step_block(step)))
             .collect();
         let step_trail = Trail {
             blocks: &step_blocks,
             select_as: Some(trail.select_as.unwrap_or(ix)),
+            virtualized: false,
             ..trail
         };
         let all: Vec<usize> = (0..step_blocks.len()).collect();
-        let mono_font = cx.theme().mono_family.clone();
-        let danger = colors.danger;
         div()
             .min_w_0()
             .child(header)
@@ -236,32 +273,111 @@ impl BenCodeApp {
                         el.child(self.render_phase_list(step_trail, &all, !active, cx))
                     })
                     .when_some(report, |el, report| {
-                        let body = if failed {
-                            div()
-                                .font_family(mono_font)
-                                .text_size(Text::Base.px())
-                                .line_height(px(20.0))
-                                .text_color(danger.opacity(0.8))
-                                .child(report)
-                                .into_any_element()
-                        } else {
-                            markdown(
-                                SharedString::from(format!("subagent-report-{key}")),
-                                &report,
-                                None,
-                                Tone::Fold,
-                                self.seg_ctx(
-                                    trail.session_id,
-                                    step_trail.select_as.unwrap_or(ix),
-                                    false,
-                                    cx,
-                                ),
-                                cx,
-                            )
-                        };
-                        el.child(div().py_1().child(body))
+                        el.child(
+                            self.render_subagent_report_body(
+                                trail, ix, &block.id, &report, failed, cx,
+                            ),
+                        )
                     }),
             )
             .into_any_element()
+    }
+
+    pub(super) fn render_subagent_report_body(
+        &self,
+        trail: Trail<'_>,
+        ix: usize,
+        key: &str,
+        report: &str,
+        failed: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = &cx.theme().colors;
+        let mono_font = cx.theme().mono_family.clone();
+        let danger = colors.danger;
+        let body = if failed {
+            div()
+                .font_family(mono_font)
+                .text_size(Text::Base.px())
+                .line_height(px(20.0))
+                .text_color(danger.opacity(0.8))
+                .child(report.to_string())
+                .into_any_element()
+        } else {
+            markdown(
+                SharedString::from(format!("subagent-report-{key}")),
+                report,
+                None,
+                Tone::Fold,
+                self.seg_ctx(trail.session_id, trail.select_as.unwrap_or(ix), false, cx),
+                cx,
+            )
+        };
+        div().py_1().child(body).into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_subagent_phase_row(
+        &self,
+        trail: Trail<'_>,
+        step_blocks: &[Arc<Block>],
+        phases: &[turns::Phase],
+        ix: usize,
+        phase_ix: usize,
+        active: bool,
+        open: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(phase) = phases.get(phase_ix) else {
+            return div().into_any_element();
+        };
+        let step_trail = Trail {
+            blocks: step_blocks,
+            select_as: Some(trail.select_as.unwrap_or(ix)),
+            virtualized: false,
+            ..trail
+        };
+        self.render_phase_header(step_trail, phase, active, open, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_subagent_step_row(
+        &self,
+        trail: Trail<'_>,
+        step_blocks: &[Arc<Block>],
+        phases: &[turns::Phase],
+        ix: usize,
+        phase_ix: usize,
+        step_ix: usize,
+        lone: bool,
+        active: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Some(phase) = phases.get(phase_ix) else {
+            return div().into_any_element();
+        };
+        let Some(&block_ix) = phase.steps.get(step_ix) else {
+            return div().into_any_element();
+        };
+        let step_trail = Trail {
+            blocks: step_blocks,
+            select_as: Some(trail.select_as.unwrap_or(ix)),
+            virtualized: false,
+            ..trail
+        };
+        if lone {
+            let icon = super::activity::phase_icon_for(phase.kind)
+                .filter(|_| !turns::is_subagent(&step_blocks[block_ix]));
+            self.render_step(step_trail, block_ix, active, icon, cx)
+        } else {
+            let fg = cx.theme().colors.fg;
+            div()
+                .ml(px(7.0))
+                .pl(px(12.0))
+                .border_l_1()
+                .border_color(fg.opacity(0.14))
+                .child(self.render_step(step_trail, block_ix, active, None, cx))
+                .into_any_element()
+        }
     }
 }

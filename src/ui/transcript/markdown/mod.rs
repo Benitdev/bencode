@@ -778,6 +778,20 @@ struct CodeRuns {
     base: TextRun,
     syntax: Option<Syntax>,
     runs: Vec<TextRun>,
+    first_line: u64,
+    numbers: SharedString,
+}
+
+fn build_line_numbers(first: u64, lines: usize) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(lines * 4);
+    for n in 0..lines {
+        if n > 0 {
+            out.push('\n');
+        }
+        let _ = write!(out, "{}", first + n as u64);
+    }
+    out
 }
 
 /// How a run of inline text is drawn, and where it sits in a copy.
@@ -1234,14 +1248,19 @@ impl Draw<'_> {
             underline: None,
             strikethrough: None,
         };
+        let first = fence.start_line.unwrap_or(1).max(1);
         let cache = window.use_keyed_state((key.clone(), "runs"), cx, |_, _| CodeRuns::default());
-        let fresh = {
+        let (lex_fresh, numbers_fresh) = {
             let cached = cache.read(cx);
-            cached.code.as_ref() != code
+            let lex = cached.code.as_ref() != code
                 || cached.base != base
-                || cached.syntax.as_ref() != Some(&syntax)
+                || cached.syntax.as_ref() != Some(&syntax);
+            let nums = lex || cached.first_line != first;
+            (lex, nums)
         };
-        if fresh {
+        if lex_fresh {
+            let lines = code.lines().count().max(1);
+            let numbers = SharedString::from(build_line_numbers(first, lines));
             let runs = highlighted_runs(
                 code.len(),
                 &base,
@@ -1254,12 +1273,25 @@ impl Draw<'_> {
                 base,
                 syntax: Some(syntax),
                 runs,
+                first_line: first,
+                numbers,
             };
             cache.update(cx, |cached, _| *cached = lexed);
+        } else if numbers_fresh {
+            let lines = code.lines().count().max(1);
+            let numbers = SharedString::from(build_line_numbers(first, lines));
+            cache.update(cx, |cached, _| {
+                cached.first_line = first;
+                cached.numbers = numbers;
+            });
         }
-        let (shown, runs) = {
+        let (shown, runs, numbers_text) = {
             let cached = cache.read(cx);
-            (cached.code.clone(), cached.runs.clone())
+            (
+                cached.code.clone(),
+                cached.runs.clone(),
+                cached.numbers.clone(),
+            )
         };
         let code_text: AnyElement = match self.select {
             Some(ctx) => ctx
@@ -1268,25 +1300,16 @@ impl Draw<'_> {
                 .into_any_element(),
             None => StyledText::new(shown).with_runs(runs).into_any_element(),
         };
-        let lines = code.lines().count().max(1);
-        let first = fence.start_line.unwrap_or(1).max(1);
         let numbers = fence.line_numbers.then(|| {
             div()
                 .flex_none()
-                .flex()
-                .flex_col()
-                .items_end()
                 .w(px(24.0))
                 .mr(px(8.0))
                 .text_size(Text::Xs.px())
+                .line_height(px(CODE_LEADING))
+                .text_right()
                 .text_color(look.fg.ink(Ink::Faint))
-                .children((0..lines).map(|n| {
-                    div()
-                        .h(px(CODE_LEADING))
-                        .flex()
-                        .items_center()
-                        .child((first + n as u64).to_string())
-                }))
+                .child(numbers_text)
         });
         let body = div()
             .id((key.clone(), "body"))

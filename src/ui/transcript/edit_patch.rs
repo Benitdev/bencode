@@ -5,6 +5,8 @@
 //! Drawn from `tool.patch` (`harness::patch::EditPatch`), which only
 //! harnesses that report their changes leave.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use bencode_ui::theme::ActiveTheme;
@@ -38,6 +40,63 @@ struct PatchView {
     rows: Vec<PatchRow>,
     /// Lines past what is shown, those the patch did not keep included.
     hidden: usize,
+}
+
+const PATCH_CACHE_CAP: usize = 256;
+
+#[derive(Hash, PartialEq, Eq)]
+struct PatchCacheKey {
+    id: String,
+    open: bool,
+    fingerprint: u64,
+}
+
+fn patch_fingerprint(patch: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    let count = |key: &str| patch.get(key).and_then(Value::as_u64).unwrap_or(0);
+    count("added").hash(&mut hasher);
+    count("removed").hash(&mut hasher);
+    count("omitted").hash(&mut hasher);
+    patch
+        .get("created")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        .hash(&mut hasher);
+    if let Some(hunks) = patch.get("hunks").and_then(Value::as_array) {
+        hunks.len().hash(&mut hasher);
+        if let Some(last) = hunks.last() {
+            last.get("lines")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len)
+                .hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn cached_patch_view(id: &str, open: bool, patch: &Value) -> Option<Arc<PatchView>> {
+    thread_local! {
+        static CACHE: RefCell<HashMap<PatchCacheKey, Option<Arc<PatchView>>>> =
+            RefCell::new(HashMap::new());
+    }
+    let key = PatchCacheKey {
+        id: id.to_string(),
+        open,
+        fingerprint: patch_fingerprint(patch),
+    };
+    if let Some(hit) = CACHE.with(|cache| cache.borrow().get(&key).cloned()) {
+        return hit;
+    }
+    let computed = patch_view(patch, if open { usize::MAX } else { SHOWN_LINES }).map(Arc::new);
+    CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= PATCH_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(key, computed.clone());
+    });
+    computed
 }
 
 /// "Added 2 lines, removed 1 line"; "Wrote 3 lines" for a new file.
@@ -124,7 +183,7 @@ impl BenCodeApp {
         let patch = block.tool.as_ref()?.get("patch")?;
         let key = block.id.clone();
         let open = self.transcript_ui.open_patches.contains(&key);
-        let view = patch_view(patch, if open { usize::MAX } else { SHOWN_LINES })?;
+        let view = cached_patch_view(&key, open, patch)?;
         let fg = cx.theme().colors.fg;
         let syntax = path.map_or(diff_model::Syntax::Plain, diff_model::syntax_for);
         let more = (view.hidden > 0 && !open).then(|| {
@@ -162,7 +221,7 @@ impl BenCodeApp {
                         .pb_1()
                         .text_size(Text::Sm.px())
                         .text_color(fg.ink(Ink::Muted))
-                        .child(view.summary),
+                        .child(view.summary.clone()),
                 )
                 .child(
                     div()

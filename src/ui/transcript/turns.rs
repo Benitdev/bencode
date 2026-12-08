@@ -46,6 +46,18 @@ fn tool_str<'a>(block: &'a Block, key: &str) -> Option<&'a str> {
     block.tool.as_ref()?.get(key).and_then(Value::as_str)
 }
 
+#[inline]
+pub fn is_blank(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if let Some(&first) = bytes.first()
+        && first.is_ascii()
+        && !first.is_ascii_whitespace()
+    {
+        return false;
+    }
+    text.trim().is_empty()
+}
+
 pub fn text(block: &Block) -> &str {
     block.text.as_deref().unwrap_or("")
 }
@@ -55,11 +67,11 @@ pub fn is_tool(block: &Block) -> bool {
 }
 
 pub fn is_thinking(block: &Block) -> bool {
-    block.role == "reasoning" && !text(block).trim().is_empty()
+    block.role == "reasoning" && !is_blank(text(block))
 }
 
 pub fn is_prose(block: &Block) -> bool {
-    block.role == "assistant" && !text(block).trim().is_empty()
+    block.role == "assistant" && !is_blank(text(block))
 }
 
 /// An error, interruption, or Room approval gate the reader must see.
@@ -183,7 +195,7 @@ fn is_activity(block: &Block) -> bool {
 
 /// Blocks a turn never shows: empty prose and empty reasoning.
 fn is_ignored(block: &Block) -> bool {
-    matches!(block.role.as_str(), "assistant" | "reasoning") && text(block).trim().is_empty()
+    matches!(block.role.as_str(), "assistant" | "reasoning") && is_blank(text(block))
 }
 
 /// One entry of a turn: a block on its own, a run of activity, or the
@@ -686,6 +698,50 @@ pub enum Row {
         last_part: bool,
         last_in_fold: bool,
     },
+    /// One subagent run row inside `Item::Subagents(group)`.
+    Subagent {
+        turn: usize,
+        item: usize,
+        block: usize,
+        folded: bool,
+        last_in_fold: bool,
+    },
+    /// Header row of an open subagent's activity phase.
+    SubagentPhase {
+        turn: usize,
+        item: usize,
+        block: usize,
+        phase: usize,
+        open: bool,
+        folded: bool,
+        in_activity_phase: bool,
+        top_gap: bool,
+        last_in_subagent: bool,
+        last_in_fold: bool,
+    },
+    /// One step of an open subagent's activity phase, or a lone step.
+    SubagentStep {
+        turn: usize,
+        item: usize,
+        block: usize,
+        phase: usize,
+        step: usize,
+        lone: bool,
+        folded: bool,
+        in_activity_phase: bool,
+        top_gap: bool,
+        last_in_subagent: bool,
+        last_in_fold: bool,
+    },
+    /// Final report text under an open subagent run.
+    SubagentReport {
+        turn: usize,
+        item: usize,
+        block: usize,
+        folded: bool,
+        in_activity_phase: bool,
+        last_in_fold: bool,
+    },
     /// MonoCode `data-artifact-results`: the cards of what a Bot's
     /// settled turn wrote.
     Artifacts { turn: usize },
@@ -770,6 +826,18 @@ pub fn row_source(row: &Row, turns: &[TurnLayout]) -> Option<RowSource> {
         Row::ProseBlock {
             turn, block, part, ..
         } => (turn, block, part, RowKind::Content),
+        Row::Subagent { turn, block, .. } => (turn, block, 0, RowKind::Content),
+        Row::SubagentPhase {
+            turn, block, phase, ..
+        } => (turn, block, phase + 1, RowKind::Content),
+        Row::SubagentStep {
+            turn,
+            block,
+            phase,
+            step,
+            ..
+        } => (turn, block, (phase + 1) * 1024 + step + 1, RowKind::Content),
+        Row::SubagentReport { turn, block, .. } => (turn, block, usize::MAX, RowKind::Content),
         // The line stands where its fold starts.
         Row::FoldLine { turn } => {
             let layout = turns.get(turn)?;
@@ -954,6 +1022,8 @@ pub struct LayoutKey {
     unfolded: bool,
     phase_rev: u64,
     collapse_tool_groups: bool,
+    markdown_rev: u64,
+    subagent_hash: u64,
 }
 
 impl LayoutKey {
@@ -997,7 +1067,7 @@ impl LayoutKey {
                 crate::app_cli::artifacts::has_cards(block).hash(&mut hasher);
                 crate::app_cli::cards::has_choices(block).hash(&mut hasher);
             }
-            text(block).trim().is_empty().hash(&mut hasher);
+            text_is_blank_hash(text(block), &mut hasher);
             if block.role == "system" {
                 is_notice(block).hash(&mut hasher);
             }
@@ -1034,6 +1104,8 @@ impl LayoutKey {
             unfolded: false,
             phase_rev: 0,
             collapse_tool_groups: false,
+            markdown_rev: 0,
+            subagent_hash: 0,
         }
     }
 
@@ -1050,6 +1122,43 @@ impl LayoutKey {
             ..self
         }
     }
+
+    /// Bumps when background markdown splitting adds new `Row::ProseBlock`s.
+    pub fn markdown_rev(self, markdown_rev: u64) -> Self {
+        Self {
+            markdown_rev,
+            ..self
+        }
+    }
+
+    /// Open subagent trail state and step counts for virtualized subagent rows.
+    pub fn subagents(
+        mut self,
+        blocks: &[Arc<Block>],
+        subagent_open: &HashMap<String, bool>,
+    ) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        for (ix, block) in blocks.iter().enumerate() {
+            if !is_subagent(block) {
+                continue;
+            }
+            let failed = tool_state(block) == ToolState::Failed;
+            let open = subagent_open.get(&block.id).copied().unwrap_or(failed);
+            if open {
+                ix.hash(&mut hasher);
+                crate::app::subagents::steps_fingerprint(block).hash(&mut hasher);
+            }
+        }
+        self.subagent_hash = hasher.finish();
+        self
+    }
+}
+
+#[inline]
+fn text_is_blank_hash(s: &str, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash;
+    is_blank(s).hash(hasher);
 }
 
 /// MonoCode "Fold finished work" switched off: every turn keeps its work
@@ -1151,8 +1260,118 @@ pub fn layout_turns(blocks: &[Arc<Block>], running: bool, bot: bool) -> Vec<Turn
     layouts
 }
 
+/// Virtualization layout info for an open subagent block.
+pub struct SubagentLayout<'a> {
+    pub phases: &'a [Phase],
+    pub has_report: bool,
+    pub active: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn emit_item_rows(
+fn emit_subagent_children(
+    t: usize,
+    i: usize,
+    block_ix: usize,
+    folded: bool,
+    in_activity_phase: bool,
+    last_in_fold_after: bool,
+    sub: SubagentLayout<'_>,
+    phase_open: &HashMap<String, bool>,
+    collapse_tool_groups: bool,
+    rows: &mut Vec<Row>,
+) {
+    let last_phase_ix = sub.phases.len().saturating_sub(1);
+    let start_len = rows.len();
+    for (phase_ix, phase) in sub.phases.iter().enumerate() {
+        let phase_active = sub.active && phase_ix == last_phase_ix;
+        let top_gap = phase_ix > 0;
+        if phase.headline.is_none() && phase.steps.len() == 1 {
+            rows.push(Row::SubagentStep {
+                turn: t,
+                item: i,
+                block: block_ix,
+                phase: phase_ix,
+                step: 0,
+                lone: true,
+                folded,
+                in_activity_phase,
+                top_gap,
+                last_in_subagent: false,
+                last_in_fold: false,
+            });
+            continue;
+        }
+        let open = phase_open
+            .get(&phase.id)
+            .copied()
+            .unwrap_or(phase_active && !collapse_tool_groups);
+        rows.push(Row::SubagentPhase {
+            turn: t,
+            item: i,
+            block: block_ix,
+            phase: phase_ix,
+            open,
+            folded,
+            in_activity_phase,
+            top_gap,
+            last_in_subagent: false,
+            last_in_fold: false,
+        });
+        if open {
+            for step_ix in 0..phase.steps.len() {
+                rows.push(Row::SubagentStep {
+                    turn: t,
+                    item: i,
+                    block: block_ix,
+                    phase: phase_ix,
+                    step: step_ix,
+                    lone: false,
+                    folded,
+                    in_activity_phase,
+                    top_gap: false,
+                    last_in_subagent: false,
+                    last_in_fold: false,
+                });
+            }
+        }
+    }
+    if sub.has_report {
+        rows.push(Row::SubagentReport {
+            turn: t,
+            item: i,
+            block: block_ix,
+            folded,
+            in_activity_phase,
+            last_in_fold: false,
+        });
+    }
+    if rows.len() > start_len {
+        match rows.last_mut() {
+            Some(
+                Row::SubagentPhase {
+                    last_in_subagent,
+                    last_in_fold,
+                    ..
+                }
+                | Row::SubagentStep {
+                    last_in_subagent,
+                    last_in_fold,
+                    ..
+                },
+            ) => {
+                *last_in_subagent = true;
+                *last_in_fold = last_in_fold_after;
+            }
+            Some(Row::SubagentReport { last_in_fold, .. }) => {
+                *last_in_fold = last_in_fold_after;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_item_rows<'a>(
     blocks: &[Arc<Block>],
     t: usize,
     turn: &TurnLayout,
@@ -1161,7 +1380,8 @@ fn emit_item_rows(
     last_fold: bool,
     phase_open: &HashMap<String, bool>,
     collapse_tool_groups: bool,
-    prose_parts: &mut impl FnMut(usize) -> usize,
+    prose_parts: &mut impl FnMut(usize, usize) -> usize,
+    subagent_info: &mut impl FnMut(usize) -> Option<SubagentLayout<'a>>,
     rows: &mut Vec<Row>,
 ) {
     match &turn.items[i] {
@@ -1178,6 +1398,11 @@ fn emit_item_rows(
                 let top_gap = phase_ix > 0;
                 let is_last_phase = phase_ix == last_phase_ix;
                 if phase.headline.is_none() && phase.steps.len() == 1 {
+                    let block_ix = phase.steps[0];
+                    let sub = is_subagent(&blocks[block_ix])
+                        .then(|| subagent_info(block_ix))
+                        .flatten();
+                    let has_children = sub.is_some();
                     rows.push(Row::ActivityStep {
                         turn: t,
                         item: i,
@@ -1186,8 +1411,22 @@ fn emit_item_rows(
                         folded,
                         lone: true,
                         top_gap,
-                        last_in_fold: folded && is_last_phase,
+                        last_in_fold: folded && is_last_phase && !has_children,
                     });
+                    if let Some(sub) = sub {
+                        emit_subagent_children(
+                            t,
+                            i,
+                            block_ix,
+                            folded,
+                            false,
+                            folded && is_last_phase,
+                            sub,
+                            phase_open,
+                            collapse_tool_groups,
+                            rows,
+                        );
+                    }
                     continue;
                 }
                 let open = phase_open
@@ -1206,6 +1445,12 @@ fn emit_item_rows(
                 if open {
                     let last_step_ix = phase.steps.len().saturating_sub(1);
                     for step_ix in 0..phase.steps.len() {
+                        let block_ix = phase.steps[step_ix];
+                        let sub = is_subagent(&blocks[block_ix])
+                            .then(|| subagent_info(block_ix))
+                            .flatten();
+                        let has_children = sub.is_some();
+                        let is_last_step = step_ix == last_step_ix;
                         rows.push(Row::ActivityStep {
                             turn: t,
                             item: i,
@@ -1214,8 +1459,22 @@ fn emit_item_rows(
                             folded,
                             lone: false,
                             top_gap: false,
-                            last_in_fold: folded && is_last_phase && step_ix == last_step_ix,
+                            last_in_fold: folded && is_last_phase && is_last_step && !has_children,
                         });
+                        if let Some(sub) = sub {
+                            emit_subagent_children(
+                                t,
+                                i,
+                                block_ix,
+                                folded,
+                                true,
+                                folded && is_last_phase && is_last_step,
+                                sub,
+                                phase_open,
+                                collapse_tool_groups,
+                                rows,
+                            );
+                        }
                     }
                 }
             }
@@ -1223,7 +1482,7 @@ fn emit_item_rows(
         Item::Block(ix) => {
             let live = !folded && turn.live && *ix + 1 == blocks.len();
             if !live && is_prose(&blocks[*ix]) {
-                let parts = prose_parts(*ix);
+                let parts = prose_parts(t, *ix);
                 if parts > 1 {
                     for part in 0..parts {
                         let last_part = part + 1 == parts;
@@ -1250,29 +1509,47 @@ fn emit_item_rows(
                 rows.push(Row::Item { turn: t, item: i });
             }
         }
-        Item::Subagents(_) => {
-            if folded {
-                rows.push(Row::FoldItem {
+        Item::Subagents(group) => {
+            let last_g = group.len().saturating_sub(1);
+            for (g_ix, &block_ix) in group.iter().enumerate() {
+                let sub = subagent_info(block_ix);
+                let is_last = g_ix == last_g;
+                rows.push(Row::Subagent {
                     turn: t,
                     item: i,
-                    last: last_fold,
+                    block: block_ix,
+                    folded,
+                    last_in_fold: folded && last_fold && is_last && sub.is_none(),
                 });
-            } else {
-                rows.push(Row::Item { turn: t, item: i });
+                if let Some(sub) = sub {
+                    emit_subagent_children(
+                        t,
+                        i,
+                        block_ix,
+                        folded,
+                        false,
+                        folded && last_fold && is_last,
+                        sub,
+                        phase_open,
+                        collapse_tool_groups,
+                        rows,
+                    );
+                }
             }
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn turn_rows(
+fn turn_rows<'a>(
     blocks: &[Arc<Block>],
     t: usize,
     turn: &TurnLayout,
     open: bool,
     phase_open: &HashMap<String, bool>,
     collapse_tool_groups: bool,
-    prose_parts: &mut impl FnMut(usize) -> usize,
+    prose_parts: &mut impl FnMut(usize, usize) -> usize,
+    subagent_info: &mut impl FnMut(usize) -> Option<SubagentLayout<'a>>,
     rows: &mut Vec<Row>,
 ) {
     if turn.stamp.is_some() {
@@ -1317,6 +1594,7 @@ fn turn_rows(
                         phase_open,
                         collapse_tool_groups,
                         prose_parts,
+                        subagent_info,
                         rows,
                     );
                 }
@@ -1331,6 +1609,7 @@ fn turn_rows(
                 phase_open,
                 collapse_tool_groups,
                 prose_parts,
+                subagent_info,
                 rows,
             ),
         }
@@ -1352,17 +1631,17 @@ fn turn_rows(
     }
 }
 
-/// The list rows for `turns`; `open` holds the ids of turns whose fold the
-/// user opened, `phase_open` overrides which activity phases are expanded,
-/// and `prose_parts` reports how many virtualized top-level markdown blocks
-/// a settled prose block splits into.
-pub fn build_rows_with(
+/// The list rows for `turns` with virtualized prose parts and open subagent
+/// trails.
+#[allow(clippy::too_many_arguments)]
+pub fn build_rows_full<'a>(
     blocks: &[Arc<Block>],
     turns: &[TurnLayout],
     open: &HashSet<String>,
     phase_open: &HashMap<String, bool>,
     collapse_tool_groups: bool,
-    mut prose_parts: impl FnMut(usize) -> usize,
+    mut prose_parts: impl FnMut(usize, usize) -> usize,
+    mut subagent_info: impl FnMut(usize) -> Option<SubagentLayout<'a>>,
     trailer: bool,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -1375,6 +1654,7 @@ pub fn build_rows_with(
             phase_open,
             collapse_tool_groups,
             &mut prose_parts,
+            &mut subagent_info,
             &mut rows,
         );
     }
@@ -1382,6 +1662,32 @@ pub fn build_rows_with(
         rows.push(Row::Trailer);
     }
     rows
+}
+
+/// The list rows for `turns`; `open` holds the ids of turns whose fold the
+/// user opened, `phase_open` overrides which activity phases are expanded,
+/// and `prose_parts` reports how many virtualized top-level markdown blocks
+/// a settled prose block splits into.
+#[cfg(test)]
+pub fn build_rows_with(
+    blocks: &[Arc<Block>],
+    turns: &[TurnLayout],
+    open: &HashSet<String>,
+    phase_open: &HashMap<String, bool>,
+    collapse_tool_groups: bool,
+    mut prose_parts: impl FnMut(usize) -> usize,
+    trailer: bool,
+) -> Vec<Row> {
+    build_rows_full(
+        blocks,
+        turns,
+        open,
+        phase_open,
+        collapse_tool_groups,
+        |_, ix| prose_parts(ix),
+        |_| None,
+        trailer,
+    )
 }
 
 /// The list rows for `turns` with default phase/prose settings (for tests and

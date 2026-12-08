@@ -80,9 +80,27 @@ impl BenCodeApp {
         if self.project_stats.in_flight {
             return;
         }
-        let stale = self
-            .project_stats
-            .stale(&self.recent_projects, Instant::now());
+        let now = Instant::now();
+        if !self.current_cwd.is_empty()
+            && self
+                .workspace(cx)
+                .known_checkout(&self.current_cwd)
+                .is_some()
+            && let Some(cached) = self.workspace(cx).cached_diff_stats(&self.current_cwd)
+        {
+            let key = normalize_project_path(&self.current_cwd);
+            let before = self.project_stats.entries.insert(
+                key,
+                Entry {
+                    stats: Some(cached),
+                    loaded_at: now,
+                },
+            );
+            if before.is_none_or(|entry| entry.stats != Some(cached)) {
+                self.redraw_regions(&[crate::ui::region::Region::Rail], cx);
+            }
+        }
+        let stale = self.project_stats.stale(&self.recent_projects, now);
         if stale.is_empty() {
             return;
         }

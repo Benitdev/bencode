@@ -208,7 +208,7 @@ pub fn row_shows(row: &Row, turns: &[turns::TurnLayout], block: usize) -> bool {
             .and_then(|phases| phases.get(*phase))
             .and_then(|p| p.steps.get(*step))
             .is_some_and(|&ix| ix == block),
-        Row::ProseBlock { block: b, .. } => *b == block,
+        Row::ProseBlock { block: b, .. } | Row::Subagent { block: b, .. } => *b == block,
         _ => false,
     }
 }

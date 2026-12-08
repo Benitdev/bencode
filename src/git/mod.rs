@@ -15,7 +15,8 @@ mod status_pass;
 pub mod sync;
 pub mod text;
 pub use branches::{
-    Branch, SwitchError, create_branch, list_branches, stash_changes, switch_branch,
+    Branch, SwitchError, create_branch, list_branches, list_branches_from_refs, stash_changes,
+    switch_branch,
 };
 pub use diffs::{
     Blob, DiffSource, MAX_BLOB_BYTES, commit_files, file_blobs, file_diff, split_patch,
@@ -23,7 +24,7 @@ pub use diffs::{
 pub use rows::number_rows;
 
 pub mod worktrees;
-pub use status_pass::{StateFingerprint, StatusPass, read_local_state};
+pub use status_pass::{StateFingerprint, StatusPass, read_local_state, read_local_state_with};
 pub use worktrees::Worktree;
 
 pub mod checkpoint;

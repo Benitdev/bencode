@@ -1848,9 +1848,14 @@ pub(crate) fn render_line(
     scrolled: Pixels,
     cx: &gpui::App,
 ) -> gpui::Div {
+    thread_local! {
+        static LINE_HIGHLIGHTS: RefCell<HighlightCache> = RefCell::new(HighlightCache::default());
+    }
     let text = (!line.text.is_empty()).then(|| {
+        let highlights =
+            LINE_HIGHLIGHTS.with(|cache| cache.borrow_mut().get(&line.text, syntax, line.kind, cx));
         StyledText::new(SharedString::from(line.text.clone()))
-            .with_highlights(line_highlights(&line.text, syntax, strength(line.kind), cx))
+            .with_highlights(highlights)
             .into_any_element()
     });
     line_row(line, number, text, scrolled, cx)

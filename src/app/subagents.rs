@@ -140,32 +140,86 @@ pub struct Step {
     pub detail: Option<String>,
 }
 
-/// The steps an Agent block's run left, oldest first.
-pub fn steps(block: &Block) -> Vec<Step> {
-    let field = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(String::from);
+/// Raw JSON step objects recorded on an Agent block, with zero allocations.
+pub fn steps_slice(block: &Block) -> &[Value] {
     block
         .extra
         .get(META)
         .and_then(|run| run.get("steps"))
         .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|row| {
-            let kind = match row.get("kind").and_then(Value::as_str)? {
-                "tool" => StepKind::Tool,
-                "message" => StepKind::Message,
-                "reasoning" => StepKind::Reasoning,
-                _ => return None,
-            };
-            Some(Step {
-                id: field(row, "id").filter(|id| !id.is_empty())?,
-                kind,
-                text: field(row, "text").unwrap_or_default(),
-                tool_kind: field(row, "toolKind"),
-                status: field(row, "status"),
-                detail: field(row, "detail"),
-            })
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+/// Whether the Agent block has any recorded steps.
+pub fn has_steps(block: &Block) -> bool {
+    !steps_slice(block).is_empty()
+}
+
+/// Text of the latest mirrored message step, without allocating `Vec<Step>`.
+pub fn last_message_text(block: &Block) -> Option<&str> {
+    steps_slice(block)
+        .iter()
+        .rev()
+        .find(|row| {
+            row.get("kind").and_then(Value::as_str) == Some("message")
+                && row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty())
         })
+        .and_then(|row| row.get("text").and_then(Value::as_str))
+}
+
+/// Fast hash of a subagent block's mirrored steps and report for `LayoutKey`.
+pub fn steps_fingerprint(block: &Block) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    let slice = steps_slice(block);
+    slice.len().hash(&mut hasher);
+    for row in slice {
+        row.get("id").and_then(Value::as_str).hash(&mut hasher);
+        row.get("kind").and_then(Value::as_str).hash(&mut hasher);
+        row.get("status").and_then(Value::as_str).hash(&mut hasher);
+        row.get("text")
+            .and_then(Value::as_str)
+            .map(str::len)
+            .hash(&mut hasher);
+        row.get("detail")
+            .and_then(Value::as_str)
+            .map(str::len)
+            .hash(&mut hasher);
+    }
+    crate::ui::transcript::turns::tool_detail(block)
+        .map(str::len)
+        .hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Parses one raw step JSON entry into a `Step`.
+pub fn parse_step_value(row: &Value) -> Option<Step> {
+    let field = |key: &str| row.get(key).and_then(Value::as_str).map(String::from);
+    let kind = match row.get("kind").and_then(Value::as_str)? {
+        "tool" => StepKind::Tool,
+        "message" => StepKind::Message,
+        "reasoning" => StepKind::Reasoning,
+        _ => return None,
+    };
+    Some(Step {
+        id: field("id").filter(|id| !id.is_empty())?,
+        kind,
+        text: field("text").unwrap_or_default(),
+        tool_kind: field("toolKind"),
+        status: field("status"),
+        detail: field("detail"),
+    })
+}
+
+/// The steps an Agent block's run left, oldest first.
+pub fn steps(block: &Block) -> Vec<Step> {
+    steps_slice(block)
+        .iter()
+        .filter_map(parse_step_value)
         .collect()
 }
 
@@ -262,26 +316,60 @@ pub fn model(block: &Block) -> Option<&str> {
     (!model.is_empty() && !placeholder).then_some(model)
 }
 
-/// MonoCode `subagentStatusLine`: a run is counted, never narrated.
-pub fn status_line(failed: bool, steps: &[Step]) -> String {
-    if failed {
-        return "failed".into();
-    }
-    let tools: Vec<&Step> = steps.iter().filter(|s| s.kind == StepKind::Tool).collect();
-    let count = match tools.len() {
+fn format_status_counts(total: usize, failed_tools: usize) -> String {
+    let count = match total {
         0 => return String::new(),
         1 => "1 step".to_string(),
         n => format!("{n} steps"),
     };
-    let failed = tools
-        .iter()
-        .filter(|s| matches!(s.status.as_deref(), Some("failed" | "error")))
-        .count();
-    match failed {
+    match failed_tools {
         0 => count,
         1 => format!("{count}, 1 failed"),
         n => format!("{count}, {n} failed"),
     }
+}
+
+/// MonoCode `subagentStatusLine`: a run is counted, never narrated.
+#[cfg(test)]
+pub fn status_line(failed: bool, steps: &[Step]) -> String {
+    if failed {
+        return "failed".into();
+    }
+    let tools = steps.iter().filter(|s| s.kind == StepKind::Tool);
+    let total = tools.clone().count();
+    let failed_tools = tools
+        .filter(|s| matches!(s.status.as_deref(), Some("failed" | "error")))
+        .count();
+    format_status_counts(total, failed_tools)
+}
+
+/// Zero-allocation version of [`status_line`] reading directly from `block`'s JSON.
+pub fn status_line_for_block(block: &Block, failed: bool) -> String {
+    if failed {
+        return "failed".into();
+    }
+    let mut total = 0usize;
+    let mut failed_tools = 0usize;
+    for row in steps_slice(block) {
+        if row.get("kind").and_then(Value::as_str) != Some("tool") {
+            continue;
+        }
+        if !row
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        {
+            continue;
+        }
+        total += 1;
+        if matches!(
+            row.get("status").and_then(Value::as_str),
+            Some("failed" | "error")
+        ) {
+            failed_tools += 1;
+        }
+    }
+    format_status_counts(total, failed_tools)
 }
 
 #[cfg(test)]
@@ -393,5 +481,38 @@ mod tests {
         assert_eq!(status_line(false, &steps), "2 steps, 1 failed");
         assert_eq!(status_line(true, &steps), "failed");
         assert_eq!(status_line(false, &[]), "");
+    }
+
+    #[test]
+    fn status_line_for_block_matches_steps_version() {
+        let mut s = agent_session();
+        assert_eq!(status_line_for_block(&s.blocks[0], false), "");
+        assert!(!has_steps(&s.blocks[0]));
+        record_step(
+            &mut s,
+            "a1",
+            &step("m1", StepKind::Message, "Working on it", None),
+        );
+        assert_eq!(last_message_text(&s.blocks[0]), Some("Working on it"));
+        assert_eq!(status_line_for_block(&s.blocks[0], false), "");
+        record_step(
+            &mut s,
+            "a1",
+            &step("t1", StepKind::Tool, "read a.rs", Some("completed")),
+        );
+        record_step(
+            &mut s,
+            "a1",
+            &step("t2", StepKind::Tool, "run test", Some("failed")),
+        );
+        let parsed = steps(&s.blocks[0]);
+        assert_eq!(
+            status_line_for_block(&s.blocks[0], false),
+            status_line(false, &parsed)
+        );
+        assert_eq!(
+            status_line_for_block(&s.blocks[0], true),
+            status_line(true, &parsed)
+        );
     }
 }

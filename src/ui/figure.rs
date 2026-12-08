@@ -171,6 +171,31 @@ fn paint_ops(ops: &[VisorOp], bounds: Bounds<Pixels>, color: Hsla, window: &mut 
             } if points.len() >= 2 => {
                 let c = figure::tone_color(*tone, color);
                 let stroke_w = (span * *width).max(px(1.0));
+                if points.len() == 2 {
+                    let a = pt(points[0].0, points[0].1);
+                    let b = pt(points[1].0, points[1].1);
+                    let half = stroke_w * 0.5;
+                    if (f32::from(a.y) - f32::from(b.y)).abs() < 0.01 {
+                        let min_x = a.x.min(b.x) - half;
+                        let max_x = a.x.max(b.x) + half;
+                        let bounds = Bounds::from_corners(
+                            gpui::point(min_x, a.y - half),
+                            gpui::point(max_x, a.y + half),
+                        );
+                        window.paint_quad(fill(bounds, c).corner_radii(half));
+                        continue;
+                    }
+                    if (f32::from(a.x) - f32::from(b.x)).abs() < 0.01 {
+                        let min_y = a.y.min(b.y) - half;
+                        let max_y = a.y.max(b.y) + half;
+                        let bounds = Bounds::from_corners(
+                            gpui::point(a.x - half, min_y),
+                            gpui::point(a.x + half, max_y),
+                        );
+                        window.paint_quad(fill(bounds, c).corner_radii(half));
+                        continue;
+                    }
+                }
                 let mut builder = PathBuilder::stroke(stroke_w);
                 builder.move_to(pt(points[0].0, points[0].1));
                 for &(x, y) in &points[1..] {

@@ -42,10 +42,24 @@ pub fn list_branches(cwd: &str) -> Vec<Branch> {
         .unwrap_or_default();
     let local = ref_names(cwd, &["branch", "--format=%(refname:short)"]);
     let remote = ref_names(cwd, &["branch", "-r", "--format=%(refname:short)"]);
+    list_branches_from_refs(
+        (!current.is_empty()).then_some(current.as_str()),
+        &local,
+        &remote,
+    )
+}
+
+/// Builds the branch picker list from refs already enumerated by `for-each-ref`.
+pub fn list_branches_from_refs(
+    current: Option<&str>,
+    local: &[String],
+    remote: &[String],
+) -> Vec<Branch> {
+    let current = current.unwrap_or("");
     let mut branches: Vec<Branch> = local
         .iter()
         .map(|name| Branch {
-            current: *name == current,
+            current: name == current,
             name: name.clone(),
             remote: false,
         })

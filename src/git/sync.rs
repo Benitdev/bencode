@@ -79,23 +79,42 @@ pub fn url_repo_name(url: &str) -> Option<String> {
     Some(name.to_string())
 }
 
-/// MonoCode `GitInfo.repo`: the origin's repository name, else the
-/// checkout's top-level folder name, else `cwd`'s own name.
-pub fn repo_name(cwd: &str) -> Option<String> {
+/// Returns `(repo_name, checkout_root)` from one `rev-parse` and `remote get-url origin`.
+pub fn repo_name_and_root(cwd: &str) -> (Option<String>, Option<String>) {
     let folder = |path: &str| {
         std::path::Path::new(path)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
     };
-    let Some(top) = stdout(cwd, &["rev-parse", "--show-toplevel"]) else {
-        return folder(cwd);
-    };
-    let top = top.trim().to_string();
-    // Run in `cwd` (preserving any `remote://` prefix) rather than the bare
-    // host path `top` returned by `--show-toplevel`.
-    stdout(cwd, &["remote", "get-url", "origin"])
-        .and_then(|url| url_repo_name(&url))
-        .or_else(|| folder(&top))
+    std::thread::scope(|scope| {
+        let origin = scope.spawn(|| stdout(cwd, &["remote", "get-url", "origin"]));
+        let parsed = run_git_string(cwd, &["rev-parse", "--show-toplevel", "--show-prefix"]).ok();
+        let mut lines = parsed.as_deref().map(str::lines);
+        let top = lines
+            .as_mut()
+            .and_then(|l| l.next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let prefix = lines
+            .as_mut()
+            .and_then(|l| l.next())
+            .map(str::trim)
+            .unwrap_or("");
+        let root = top.map(|_| strip_prefix_dirs(cwd, prefix));
+        let repo = match top {
+            Some(top) => origin
+                .join()
+                .ok()
+                .flatten()
+                .and_then(|url| url_repo_name(&url))
+                .or_else(|| folder(top)),
+            None => {
+                let _ = origin.join();
+                folder(cwd)
+            }
+        };
+        (repo, root)
+    })
 }
 
 /// The top-level folder of `cwd`'s checkout, written the way `cwd` is
@@ -196,21 +215,82 @@ pub struct RepoBase {
     remotes: Vec<String>,
     upstream: Option<String>,
     default_branch: Option<String>,
+    pub refs_bytes: Vec<u8>,
+    pub local_branches: Vec<String>,
+    pub remote_branches: Vec<String>,
+    remote_oids: Vec<String>,
 }
 
 impl RepoBase {
     /// The upstream is read beside the remotes; the default branch needs
     /// the remote.
     pub fn read(cwd: &str) -> Self {
+        Self::read_with_header(cwd, None)
+    }
+
+    /// Reads remotes, refs (`for-each-ref`), and default branch in two subprocesses
+    /// (zero extra subprocesses for upstream when `header` from `StatusPass` is present).
+    pub fn read_with_header(cwd: &str, header: Option<&super::status_pass::BranchHeader>) -> Self {
         std::thread::scope(|scope| {
-            let upstream =
-                scope.spawn(|| stdout(cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"]));
+            let upstream_handle = header.is_none().then(|| {
+                scope.spawn(|| stdout(cwd, &["rev-parse", "--abbrev-ref", "@{upstream}"]))
+            });
+            let refs_handle = scope.spawn(|| {
+                super::run_git(
+                    cwd,
+                    &[
+                        "for-each-ref",
+                        "--format=%(objectname) %(refname)%09%(symref)",
+                    ],
+                )
+                .unwrap_or_default()
+            });
             let remotes = remote_names(cwd);
-            let default_branch = default_branch(cwd, pick_remote(&remotes).as_deref());
+            let raw_refs = refs_handle.join().unwrap_or_default();
+            let mut refs_bytes = Vec::with_capacity(raw_refs.len());
+            let mut local_branches = Vec::new();
+            let mut remote_branches = Vec::new();
+            let mut remote_oids = Vec::new();
+            let mut remote_head_symrefs: Vec<(String, String)> = Vec::new();
+            let text = String::from_utf8_lossy(&raw_refs);
+            for line in text.lines() {
+                let (head_part, symref) = line.split_once('\t').unwrap_or((line, ""));
+                if !head_part.is_empty() {
+                    refs_bytes.extend_from_slice(head_part.as_bytes());
+                    refs_bytes.push(b'\n');
+                }
+                if let Some((oid, refname)) = head_part.split_once(' ') {
+                    if let Some(name) = refname.strip_prefix("refs/heads/") {
+                        local_branches.push(name.to_string());
+                    } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
+                        if name.ends_with("/HEAD") && !symref.is_empty() {
+                            remote_head_symrefs.push((refname.to_string(), symref.to_string()));
+                        } else if !name.ends_with("/HEAD") {
+                            remote_oids.push(oid.to_string());
+                        }
+                        remote_branches.push(name.to_string());
+                    }
+                }
+            }
+            let picked = pick_remote(&remotes);
+            let default_branch = default_branch_from_refs(
+                picked.as_deref(),
+                &local_branches,
+                &remote_branches,
+                &remote_head_symrefs,
+            );
+            let upstream = match header {
+                Some(h) => h.upstream.clone(),
+                None => upstream_handle.and_then(joined),
+            };
             Self {
                 remotes,
-                upstream: joined(upstream),
+                upstream,
                 default_branch,
+                refs_bytes,
+                local_branches,
+                remote_branches,
+                remote_oids,
             }
         })
     }
@@ -225,6 +305,31 @@ impl RepoBase {
             .zip(self.default_branch.as_ref())
             .map(|(r, b)| format!("{r}/{b}"))
     }
+}
+
+fn default_branch_from_refs(
+    remote: Option<&str>,
+    local_branches: &[String],
+    remote_branches: &[String],
+    remote_head_symrefs: &[(String, String)],
+) -> Option<String> {
+    if let Some(remote) = remote {
+        let head_ref = format!("refs/remotes/{remote}/HEAD");
+        if let Some((_, target)) = remote_head_symrefs.iter().find(|(r, _)| r == &head_ref) {
+            let prefix = format!("refs/remotes/{remote}/");
+            return Some(target.strip_prefix(&prefix).unwrap_or(target).to_string());
+        }
+        for name in ["main", "master"] {
+            let full = format!("{remote}/{name}");
+            if remote_branches.iter().any(|b| b == &full) {
+                return Some(name.into());
+            }
+        }
+    }
+    ["main", "master"]
+        .into_iter()
+        .find(|name| local_branches.iter().any(|b| b == name))
+        .map(str::to_string)
 }
 
 /// A scoped git read's result; a panic counts as nothing read.
@@ -246,7 +351,18 @@ pub fn sync_info(cwd: &str) -> SyncInfo {
 
 /// The sync info from a base already read. Each git call is a process of
 /// its own and none needs another's answer, so they run side by side.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn sync_info_from(cwd: &str, base: &RepoBase) -> SyncInfo {
+    sync_info_from_header(cwd, base, None)
+}
+
+/// Same as [`sync_info_from`], reusing `StatusPass`'s branch, HEAD SHA, and
+/// `ahead`/`behind` counts when already read.
+pub fn sync_info_from_header(
+    cwd: &str,
+    base: &RepoBase,
+    header: Option<&super::status_pass::BranchHeader>,
+) -> SyncInfo {
     let default_ref = base.default_ref();
     // Ahead and behind count against the upstream, else the default branch.
     let tracked = match (&base.upstream, &default_ref) {
@@ -255,32 +371,59 @@ pub fn sync_info_from(cwd: &str, base: &RepoBase) -> SyncInfo {
         _ => None,
     };
     std::thread::scope(|scope| {
-        let branch = scope.spawn(|| stdout(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]));
-        let head = scope.spawn(|| stdout(cwd, &["rev-parse", "HEAD"]));
-        let head_pushed = scope.spawn(|| {
-            stdout(
-                cwd,
-                &[
-                    "for-each-ref",
-                    "--count=1",
-                    "--contains",
-                    "HEAD",
-                    "refs/remotes",
-                ],
-            )
-            .is_some()
-        });
+        let branch_h = header
+            .is_none()
+            .then(|| scope.spawn(|| stdout(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"])));
+        let head_h = header
+            .is_none()
+            .then(|| scope.spawn(|| stdout(cwd, &["rev-parse", "HEAD"])));
+        let known_head = header.and_then(|h| h.oid.as_deref());
+        let tip_matches_remote = known_head
+            .is_some_and(|oid| base.remote_oids.iter().any(|remote_oid| remote_oid == oid));
+        let head_pushed_h =
+            (!tip_matches_remote && known_head.is_some() || header.is_none()).then(|| {
+                scope.spawn(|| {
+                    stdout(
+                        cwd,
+                        &[
+                            "for-each-ref",
+                            "--count=1",
+                            "--contains",
+                            "HEAD",
+                            "refs/remotes",
+                        ],
+                    )
+                    .is_some()
+                })
+            });
         // The count against the default branch, unless that is the one
         // `tracked` already counts against.
         let of_default = default_ref
             .as_deref()
             .filter(|base| tracked != Some(*base))
             .map(|base| scope.spawn(move || ahead_behind(cwd, base).0));
-        let (ahead, behind) = tracked.map_or((0, 0), |base| ahead_behind(cwd, base));
+        let (ahead, behind) = match (tracked, header.and_then(|h| h.ab)) {
+            (Some("@{upstream}"), Some(ab)) => ab,
+            (Some(base), _) => ahead_behind(cwd, base),
+            (None, _) => (0, 0),
+        };
+        let branch = match header {
+            Some(h) => h.head.clone(),
+            None => branch_h.and_then(joined),
+        };
+        let head = match header {
+            Some(h) => h.oid.clone(),
+            None => head_h.and_then(joined),
+        };
+        let head_pushed = if tip_matches_remote {
+            true
+        } else {
+            head_pushed_h.is_some_and(joined)
+        };
         SyncInfo {
-            branch: joined(branch),
-            head: joined(head),
-            head_pushed: joined(head_pushed),
+            branch,
+            head,
+            head_pushed,
             remote: base.remote(),
             upstream: base.upstream.clone(),
             default_branch: base.default_branch.clone(),
@@ -335,9 +478,18 @@ pub fn history(cwd: &str) -> Vec<HistoryCommit> {
     history_from(cwd, &RepoBase::read(cwd))
 }
 
-/// The history (newest first, topological, with parents for the graph)
-/// from a base already read; HEAD is read beside the log.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn history_from(cwd: &str, base: &RepoBase) -> Vec<HistoryCommit> {
+    let head = stdout(cwd, &["rev-parse", "HEAD"]);
+    history_from_head(cwd, base, head.as_deref())
+}
+
+/// The history (newest first, topological, with parents for the graph)
+/// from a base and optional known HEAD SHA already read.
+pub fn history_from_head(cwd: &str, base: &RepoBase, head_oid: Option<&str>) -> Vec<HistoryCommit> {
+    let Some(head) = head_oid else {
+        return Vec::new();
+    };
     let count = HISTORY_LIMIT.to_string();
     let mut args = vec![
         "log".to_string(),
@@ -351,19 +503,10 @@ pub fn history_from(cwd: &str, base: &RepoBase) -> Vec<HistoryCommit> {
     ];
     args.extend(history_tips(base));
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    std::thread::scope(|scope| {
-        let head = scope.spawn(|| stdout(cwd, &["rev-parse", "HEAD"]));
-        let text = run_git_string(cwd, &refs);
-        let head = joined(head);
-        // No commit yet: no history, whatever `log` said.
-        if head.is_none() {
-            return Vec::new();
-        }
-        let Ok(text) = text else {
-            return Vec::new();
-        };
-        parse_history(&text, head.as_deref(), &base.remotes)
-    })
+    let Ok(text) = run_git_string(cwd, &refs) else {
+        return Vec::new();
+    };
+    parse_history(&text, Some(head), &base.remotes)
 }
 
 fn parse_history(text: &str, head: Option<&str>, remotes: &[String]) -> Vec<HistoryCommit> {

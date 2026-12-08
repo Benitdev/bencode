@@ -64,6 +64,10 @@ struct Registry {
     /// Armed while `start_clock` is sleeping past `spinner::FRAME`, so a
     /// newly drawn `Pace::Busy` mark wakes it at once.
     wake_on_busy: bool,
+    /// Set whenever a mark is built while rendering a region.
+    created_in_render: bool,
+    /// Whether `MarkLayer` is already scheduled to re-render this frame.
+    layer_dirty: bool,
 }
 
 impl Registry {
@@ -92,18 +96,49 @@ pub fn register_region(view: EntityId) {
     REGISTRY.with(|registry| registry.borrow_mut().regions.insert(view));
 }
 
-/// A region's view is gone: nothing of it is kept.
-pub fn forget_region(view: EntityId) {
+/// A region's view is gone: nothing of it is kept. Returns whether it held marks.
+pub fn forget_region(view: EntityId) -> bool {
     REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
         registry.regions.remove(&view);
-        registry.slots.remove(&view);
-    });
+        registry.slots.remove(&view).is_some_and(|s| !s.is_empty())
+    })
 }
 
 /// A region is drawn again (or not at all): its marks are recorded anew.
-pub fn clear_region(view: EntityId) {
-    REGISTRY.with(|registry| registry.borrow_mut().slots.remove(&view));
+/// Returns whether it held marks before clearing.
+pub fn clear_region(view: EntityId) -> bool {
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        registry.created_in_render = false;
+        registry.slots.remove(&view).is_some_and(|s| !s.is_empty())
+    })
+}
+
+/// Whether `view` currently holds recorded marks in `MarkLayer`.
+pub fn has_slots(view: EntityId) -> bool {
+    REGISTRY.with(|registry| {
+        registry
+            .borrow()
+            .slots
+            .get(&view)
+            .is_some_and(|s| !s.is_empty())
+    })
+}
+
+/// Whether any mark was built since the last `clear_region`.
+pub fn take_created_in_render() -> bool {
+    REGISTRY.with(|registry| std::mem::take(&mut registry.borrow_mut().created_in_render))
+}
+
+/// Marks `MarkLayer` as already scheduled for re-render so region renders
+/// do not emit duplicate notifications in the same frame.
+pub fn mark_layer_dirty() {
+    REGISTRY.with(|registry| registry.borrow_mut().layer_dirty = true);
+}
+
+pub fn is_layer_dirty() -> bool {
+    REGISTRY.with(|registry| registry.borrow().layer_dirty)
 }
 
 pub fn begin_shell_frame(owner: EntityId) {
@@ -144,12 +179,29 @@ pub fn mark(build: impl Fn(&App) -> AnyElement + 'static, cx: &App) -> AnyElemen
     mark_at(Pace::Busy, build, cx)
 }
 
+/// A busy mark with an inexpensive static placeholder `inner` used for region
+/// layout while `MarkLayer` calls `build` on each clock step.
+pub fn mark_with_layout(
+    inner: AnyElement,
+    build: impl Fn(&App) -> AnyElement + 'static,
+    _cx: &App,
+) -> AnyElement {
+    REGISTRY.with(|registry| registry.borrow_mut().created_in_render = true);
+    BusyMark {
+        inner,
+        pace: Pace::Busy,
+        build: Rc::new(build),
+    }
+    .into_any_element()
+}
+
 /// A mark that moves at rest on its own sparse schedule (`Pace::Idle`).
 pub fn idle_mark(build: impl Fn(&App) -> AnyElement + 'static, cx: &App) -> AnyElement {
     mark_at(Pace::Idle, build, cx)
 }
 
 fn mark_at(pace: Pace, build: impl Fn(&App) -> AnyElement + 'static, cx: &App) -> AnyElement {
+    REGISTRY.with(|registry| registry.borrow_mut().created_in_render = true);
     let build: Build = Rc::new(build);
     BusyMark {
         inner: build(cx),
@@ -240,13 +292,26 @@ impl Element for BusyMark {
     }
 }
 
-/// The marks the regions left, drawn at the clock's step. Not cached: it
-/// draws whenever the shell does, so a region that moved its marks has
-/// them drawn where they now are in the same frame.
-pub struct MarkLayer;
+/// The marks the regions left, drawn at the clock's step. Cached via
+/// `Regions::mark_layer_element` so frames that only step the composer
+/// runner (`RunnerLayer`) reuse it as painted.
+pub struct MarkLayer {
+    _app: Option<gpui::Subscription>,
+}
+
+impl MarkLayer {
+    pub fn new(app: &gpui::Entity<crate::app::BenCodeApp>, cx: &mut Context<Self>) -> Self {
+        let follow = cx.observe(app, |_, _, cx| {
+            mark_layer_dirty();
+            cx.notify();
+        });
+        Self { _app: Some(follow) }
+    }
+}
 
 impl Render for MarkLayer {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        REGISTRY.with(|registry| registry.borrow_mut().layer_dirty = false);
         canvas(
             |_, window, cx| {
                 let slots: Vec<(

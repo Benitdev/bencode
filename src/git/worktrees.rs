@@ -81,7 +81,29 @@ const MAX_PARALLEL_STATUS: usize = 8;
 /// than failing the whole listing.
 pub fn list_worktrees(cwd: &str) -> Result<Vec<Worktree>> {
     let root = Path::new(cwd);
+    let worktrees = list_registered(root)?;
+    fill_worktree_statuses(cwd, worktrees)
+}
+
+/// Fast startup listing: parses `git worktree list --porcelain` without
+/// spawning per-worktree `status` or `rev-list` subprocesses.
+pub fn list_worktrees_fast(cwd: &str) -> Result<Vec<Worktree>> {
+    let root = Path::new(cwd);
     let mut worktrees = list_registered(root)?;
+    for tree in &mut worktrees {
+        let path = PathBuf::from(&tree.path);
+        tree.missing = if crate::remote::is_remote(&tree.path) {
+            tree.prunable
+        } else {
+            !path.is_dir()
+        };
+    }
+    Ok(worktrees)
+}
+
+/// Populates per-worktree `dirty` and `unpushed` counts in parallel.
+pub fn fill_worktree_statuses(cwd: &str, mut worktrees: Vec<Worktree>) -> Result<Vec<Worktree>> {
+    let root = Path::new(cwd);
     let has_remotes = repo_has_remotes(root)?;
 
     for chunk in worktrees.chunks_mut(MAX_PARALLEL_STATUS) {

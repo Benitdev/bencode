@@ -3,6 +3,7 @@
 //! from the same `--porcelain=v2 -b` output, which also carries the branch,
 //! its upstream counts and whether `HEAD` exists.
 
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
 use super::{
@@ -18,12 +19,18 @@ pub struct StatusPass {
     branch: BranchHeader,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct BranchHeader {
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchHeader {
     /// `# branch.head`: `None` when detached.
-    head: Option<String>,
+    pub head: Option<String>,
+    /// `# branch.oid`: commit SHA, `None` when unborn.
+    pub oid: Option<String>,
     /// `# branch.oid` was `(initial)`: no commit yet.
-    unborn: bool,
+    pub unborn: bool,
+    /// `# branch.upstream`: tracked upstream ref name.
+    pub upstream: Option<String>,
+    /// `# branch.ab +N -M`: ahead/behind counts when upstream exists.
+    pub ab: Option<(usize, usize)>,
 }
 
 impl StatusPass {
@@ -48,22 +55,45 @@ impl StatusPass {
         })
     }
 
+    pub fn branch(&self) -> &BranchHeader {
+        &self.branch
+    }
+
     /// See `super::state_fingerprint`.
     pub fn fingerprint(&self, cwd: &str) -> StateFingerprint {
-        // Only unstaged edits show in `git diff`: with none, it prints nothing.
+        // Branches, tags and remote refs moved outside BenCode show here only.
+        let refs = run_git(cwd, &["for-each-ref", "--format=%(objectname) %(refname)"])
+            .unwrap_or_default();
+        self.fingerprint_with_refs(cwd, &refs)
+    }
+
+    /// Same as [`fingerprint`], reusing `for-each-ref` bytes already read.
+    pub fn fingerprint_with_refs(&self, cwd: &str, refs: &[u8]) -> StateFingerprint {
+        // Only tracked unstaged edits show in `git diff`: with none, it prints nothing.
         let unstaged = self
             .entries
             .iter()
-            .any(|e| !e.is_ignored() && !e.is_untracked() && e.worktree != '.');
+            .any(|e| !e.is_ignored() && !e.is_untracked() && e.worktree != ' ');
         let shortstat = if unstaged {
             run_git(cwd, &["diff", "--no-ext-diff", "--shortstat"]).unwrap_or_default()
         } else {
             Vec::new()
         };
-        // Branches, tags and remote refs moved outside BenCode show here only.
-        let refs = run_git(cwd, &["for-each-ref", "--format=%(objectname) %(refname)"])
-            .unwrap_or_default();
-        fingerprint_parts(&self.raw, &self.entries, &refs, &shortstat)
+        fingerprint_parts(&self.raw, &self.entries, refs, &shortstat)
+    }
+
+    fn has_staged(&self) -> bool {
+        self.visible()
+            .any(|e| !e.is_unmerged() && index_side_status(e.index).is_some())
+    }
+
+    fn has_tracked_unstaged(&self) -> bool {
+        self.visible()
+            .any(|e| !e.is_untracked() && (e.is_unmerged() || e.worktree != ' '))
+    }
+
+    fn has_tracked_any(&self) -> bool {
+        self.visible().any(|e| !e.is_untracked())
     }
 
     /// `HEAD`, or the empty tree in a repository with no commits yet.
@@ -96,26 +126,49 @@ impl StatusPass {
 
     /// The Changes panel's combined HEAD → work tree list.
     pub fn changes(&self, cwd: &str) -> Vec<GitFileChange> {
-        let stats = with_untracked(
-            cwd,
-            diff_numstat(cwd, &[self.diff_base(cwd).as_str()]),
-            self.untracked_paths(),
-        );
+        let head_stats = if self.has_tracked_any() {
+            diff_numstat(cwd, &[self.diff_base(cwd).as_str()])
+        } else {
+            HashMap::new()
+        };
+        let stats = with_untracked(cwd, head_stats, self.untracked_paths());
+        self.build_changes(&stats)
+    }
+
+    fn build_changes(&self, stats: &super::NumstatMap) -> Vec<GitFileChange> {
         self.visible()
-            .map(|e| make_change(&e.path, combined_status(e), &stats))
+            .map(|e| make_change(&e.path, combined_status(e), stats))
             .collect()
     }
 
     /// Branch, upstream counts and the staged / unstaged split.
     pub fn detailed_status(&self, cwd: &str) -> GitDetailedStatus {
         let base = self.diff_base(cwd);
-        let staged_stats = diff_numstat(cwd, &["--cached", base.as_str()]);
-        let unstaged_stats = with_untracked(cwd, diff_numstat(cwd, &[]), self.untracked_paths());
+        let staged_stats = if self.has_staged() {
+            diff_numstat(cwd, &["--cached", base.as_str()])
+        } else {
+            HashMap::new()
+        };
+        let tracked_unstaged = if self.has_tracked_unstaged() {
+            diff_numstat(cwd, &[])
+        } else {
+            HashMap::new()
+        };
+        let unstaged_stats = with_untracked(cwd, tracked_unstaged, self.untracked_paths());
+        self.build_detailed_status(cwd, &staged_stats, &unstaged_stats)
+    }
+
+    fn build_detailed_status(
+        &self,
+        cwd: &str,
+        staged_stats: &super::NumstatMap,
+        unstaged_stats: &super::NumstatMap,
+    ) -> GitDetailedStatus {
         let staged = self
             .visible()
             .filter(|e| !e.is_unmerged())
             .filter_map(|e| {
-                index_side_status(e.index).map(|s| make_change(&e.path, s, &staged_stats))
+                index_side_status(e.index).map(|s| make_change(&e.path, s, staged_stats))
             })
             .collect();
         let unstaged = self
@@ -126,7 +179,7 @@ impl StatusPass {
                 } else {
                     worktree_side_status(e.worktree)
                 };
-                status.map(|s| make_change(&e.path, s, &unstaged_stats))
+                status.map(|s| make_change(&e.path, s, unstaged_stats))
             })
             .collect();
         GitDetailedStatus {
@@ -213,16 +266,61 @@ pub fn read_local_state(cwd: &str) -> LocalState {
             ..Default::default()
         };
     };
+    read_local_state_with(cwd, &pass, None)
+}
+
+pub fn read_local_state_with(cwd: &str, pass: &StatusPass, refs: Option<&[u8]>) -> LocalState {
+    let staged_dirty = pass.has_staged();
+    let unstaged_dirty = pass.has_tracked_unstaged();
     std::thread::scope(|scope| {
-        let fingerprint = scope.spawn(|| pass.fingerprint(cwd));
-        let status = scope.spawn(|| pass.detailed_status(cwd));
-        let changes = pass.changes(cwd);
+        let fingerprint = scope.spawn(|| match refs {
+            Some(refs) => pass.fingerprint_with_refs(cwd, refs),
+            None => pass.fingerprint(cwd),
+        });
+        let (status, changes) = match (staged_dirty, unstaged_dirty) {
+            (false, false) => {
+                let empty = HashMap::new();
+                let unstaged = with_untracked(cwd, empty.clone(), pass.untracked_paths());
+                (
+                    pass.build_detailed_status(cwd, &empty, &unstaged),
+                    pass.build_changes(&unstaged),
+                )
+            }
+            (true, false) => {
+                let base = pass.diff_base(cwd);
+                let staged = diff_numstat(cwd, &["--cached", base.as_str()]);
+                let empty = HashMap::new();
+                let untracked = with_untracked(cwd, empty, pass.untracked_paths());
+                let mut combined = staged.clone();
+                combined.extend(untracked.iter().map(|(k, v)| (k.clone(), *v)));
+                (
+                    pass.build_detailed_status(cwd, &staged, &untracked),
+                    pass.build_changes(&combined),
+                )
+            }
+            (false, true) => {
+                let unstaged = with_untracked(cwd, diff_numstat(cwd, &[]), pass.untracked_paths());
+                let empty = HashMap::new();
+                (
+                    pass.build_detailed_status(cwd, &empty, &unstaged),
+                    pass.build_changes(&unstaged),
+                )
+            }
+            (true, true) => {
+                let status = scope.spawn(|| pass.detailed_status(cwd));
+                let changes = pass.changes(cwd);
+                (
+                    status.join().unwrap_or_else(|_| {
+                        log::error!("reading git status for {cwd} panicked");
+                        GitDetailedStatus::default()
+                    }),
+                    changes,
+                )
+            }
+        };
         LocalState {
             fingerprint: fingerprint.join().ok(),
-            status: status.join().unwrap_or_else(|_| {
-                log::error!("reading git status for {cwd} panicked");
-                GitDetailedStatus::default()
-            }),
+            status,
             changes,
         }
     })
@@ -289,9 +387,30 @@ fn parse_porcelain_v2(raw: &[u8]) -> (BranchHeader, Vec<StatusEntry>) {
 fn read_header(line: &str, branch: &mut BranchHeader) {
     let line = line.trim_start();
     if let Some(oid) = line.strip_prefix("branch.oid ") {
-        branch.unborn = oid == "(initial)";
+        if oid == "(initial)" {
+            branch.unborn = true;
+            branch.oid = None;
+        } else {
+            branch.unborn = false;
+            branch.oid = Some(oid.to_string());
+        }
     } else if let Some(head) = line.strip_prefix("branch.head ") {
         branch.head = (head != "(detached)").then(|| head.to_string());
+    } else if let Some(upstream) = line.strip_prefix("branch.upstream ") {
+        branch.upstream = (!upstream.is_empty()).then(|| upstream.to_string());
+    } else if let Some(ab) = line.strip_prefix("branch.ab ") {
+        let mut parts = ab.split_whitespace();
+        let ahead = parts
+            .next()
+            .and_then(|s| s.strip_prefix('+'))
+            .and_then(|s| s.parse::<usize>().ok());
+        let behind = parts
+            .next()
+            .and_then(|s| s.strip_prefix('-'))
+            .and_then(|s| s.parse::<usize>().ok());
+        if let (Some(a), Some(b)) = (ahead, behind) {
+            branch.ab = Some((a, b));
+        }
     }
 }
 
@@ -374,7 +493,10 @@ u UU N... 100644 100644 100644 100644 aaaa bbbb cccc both.txt\0\
             branch,
             BranchHeader {
                 head: Some("main".into()),
+                oid: Some("0123abcd".into()),
                 unborn: false,
+                upstream: Some("origin/main".into()),
+                ab: Some((2, 1)),
             }
         );
         let summary: Vec<(char, char, &str, Option<&str>)> = entries

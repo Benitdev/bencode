@@ -7,27 +7,37 @@ use crate::forms::{Kind, lex};
 
 /// Each line that opens a block, and the last line the block holds, read from indentation.
 pub(crate) fn folds(buffer: &Buffer) -> Vec<(usize, usize)> {
-    let blank = |line: usize| buffer.line(line).trim().is_empty();
     let mut out = Vec::new();
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut last_non_blank: Option<usize> = None;
     for line in 0..buffer.lines() {
-        if blank(line) {
+        if buffer.line(line).trim().is_empty() {
             continue;
         }
         let indent = buffer.indent(line);
-        let mut end = None;
-        for next in line + 1..buffer.lines() {
-            if blank(next) {
-                continue;
-            }
-            if buffer.indent(next) <= indent {
+        while let Some(&(open, open_indent)) = stack.last() {
+            if indent <= open_indent {
+                stack.pop();
+                if let Some(end) = last_non_blank
+                    && end > open
+                {
+                    out.push((open, end));
+                }
+            } else {
                 break;
             }
-            end = Some(next);
         }
-        if let Some(end) = end {
-            out.push((line, end));
+        stack.push((line, indent));
+        last_non_blank = Some(line);
+    }
+    if let Some(end) = last_non_blank {
+        while let Some((open, _)) = stack.pop() {
+            if end > open {
+                out.push((open, end));
+            }
         }
     }
+    out.sort_unstable_by_key(|(start, _)| *start);
     out
 }
 
@@ -163,6 +173,14 @@ mod tests {
     fn blocks_fold_by_indentation_and_skip_blank_lines() {
         let buffer = Buffer::new("fn a() {\n    one();\n\n    two();\n}\nfn b() {}");
         assert_eq!(folds(&buffer), [(0, 3)]);
+    }
+
+    #[test]
+    fn nested_and_trailing_blank_folds_match_indentation() {
+        let nested = Buffer::new("a\n  b\n    c\n\n  d\n\ne\n");
+        assert_eq!(folds(&nested), [(0, 4), (1, 2)]);
+        let flat = Buffer::new("one\ntwo\nthree");
+        assert!(folds(&flat).is_empty());
     }
 
     #[test]

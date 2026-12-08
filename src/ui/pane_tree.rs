@@ -86,13 +86,116 @@ impl BenCodeApp {
 
     fn render_layout_node(&mut self, node: &LayoutNode, cx: &mut Context<Self>) -> AnyElement {
         match node {
-            LayoutNode::Leaf { id } => self.regions.pane_element(id, cx),
+            LayoutNode::Leaf { id } => {
+                let split_pane = !self.is_bot_session(id)
+                    && self
+                        .sessions
+                        .iter()
+                        .any(|s| s.id == *id && s.has_user_message());
+                if split_pane {
+                    self.render_split_chat_pane(id, cx)
+                } else {
+                    self.regions.pane_element(id, cx)
+                }
+            }
             LayoutNode::Split {
                 id,
                 dir,
                 children,
                 sizes,
             } => self.render_split(id, *dir, children, sizes, cx),
+        }
+    }
+
+    fn render_split_chat_pane(&mut self, session_id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let in_split = self
+            .active_layout()
+            .is_some_and(|layout| crate::ui::layout::leaf_count(layout) > 1);
+        let is_focused = self.selected_session_id.as_deref() == Some(session_id);
+        let drop_hint = self
+            .active_pane_drop
+            .as_ref()
+            .filter(|target| target.over_id == session_id)
+            .map(|target| target.edge);
+        let pane = div()
+            .id(SharedString::from(format!("pane-session-{session_id}")))
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0();
+        let pane = self.glass(cx).card(pane, cx);
+        let header = in_split.then(|| {
+            self.sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .map(|session| self.render_pane_header(session, is_focused, cx))
+        });
+        let frame = self
+            .with_pane_listeners(pane, session_id, cx)
+            .children(self.render_chat_background(session_id, false, cx))
+            .children(header.flatten().map(|el| el.into_any_element()));
+        let transcript = self.regions.transcript_element(session_id, cx);
+        let composer = self.regions.composer_element(session_id, cx);
+        frame
+            .child(transcript)
+            .child(composer)
+            .when_some(drop_hint, |el, edge| {
+                el.child(render_pane_drop_hint(edge, cx))
+            })
+            .into_any_element()
+    }
+
+    pub(crate) fn render_transcript_region(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.sessions.iter().any(|s| s.id == session_id) {
+            return div().into_any_element();
+        }
+        if !self.checkpoints.reviews.contains_key(session_id) && !self.is_bot_session(session_id) {
+            self.load_session_review(session_id, cx);
+        }
+        if self.thread(session_id).is_none_or(|t| t.git.unread()) {
+            self.refresh_git_actions(session_id, cx);
+        }
+        self.sync_transcript_list_with_cx(session_id, cx);
+        let (find_block, find_count) = self.find_hits(session_id, cx);
+        let find_part = find_block.and_then(|block| self.find_current_part(session_id, block, cx));
+        let view = self.transcript_view_for(session_id);
+        view.find_block = find_block;
+        view.find_part = find_part;
+        view.find_count = find_count;
+        let list_state = view.list.clone();
+        let outline = self.render_prompt_outline(session_id, cx);
+        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+            return div().into_any_element();
+        };
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .child(self.render_pane_body(session, list_state, outline, cx))
+            .children(self.render_find_bar(session_id, cx))
+            .into_any_element()
+    }
+
+    pub(crate) fn render_composer_region(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+            return div().into_any_element();
+        };
+        if self.selected_session_id.as_deref() == Some(session_id) {
+            self.render_composer(Some(session), cx).into_any_element()
+        } else {
+            self.render_composer_view(Some(session), false, false, cx)
+                .into_any_element()
         }
     }
 
@@ -159,7 +262,7 @@ impl BenCodeApp {
         if self.thread(session_id).is_none_or(|t| t.git.unread()) {
             self.refresh_git_actions(session_id, cx);
         }
-        self.sync_transcript_list_for(session_id);
+        self.sync_transcript_list_with_cx(session_id, cx);
         let (find_block, find_count) = self.find_hits(session_id, cx);
         let find_part = find_block.and_then(|block| self.find_current_part(session_id, block, cx));
         let view = self.transcript_view_for(session_id);

@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ElementId, Hsla, IntoElement, PathBuilder, Pixels, Point,
-    RenderOnce, Styled, Window, canvas, div, point, prelude::*,
+    Animation, AnimationExt, App, BorderStyle, Bounds, Edges, ElementId, Hsla, IntoElement, Pixels,
+    RenderOnce, Styled, Window, canvas, div, fill, point, prelude::*, quad,
 };
 
 use crate::primitives::{Icon, IconName};
@@ -13,8 +13,8 @@ use crate::theme::{ActiveTheme, IconSize};
 
 /// Where in its cycle a still spinner rests.
 const STILL: f32 = 0.3;
-/// Segments in a drawn arc.
-const ARC: usize = 32;
+/// Overlapping rounded quads forming the sweeping arc.
+const ARC_DOTS: usize = 18;
 
 /// A ring or rotating icon that holds a still frame under reduced motion.
 #[derive(IntoElement)]
@@ -85,35 +85,6 @@ impl Spinner {
     }
 }
 
-fn arc(
-    center: Point<Pixels>,
-    radius: Pixels,
-    from: f32,
-    sweep: f32,
-    width: Pixels,
-    color: Hsla,
-    window: &mut Window,
-) {
-    let steps = ((ARC as f32 * sweep / TAU).ceil() as usize).max(2);
-    let mut path = PathBuilder::stroke(width);
-    for step in 0..=steps {
-        let angle = from + sweep * step as f32 / steps as f32;
-        let at = point(
-            center.x + radius * angle.cos(),
-            center.y + radius * angle.sin(),
-        );
-        if step == 0 {
-            path.move_to(at);
-        } else {
-            path.line_to(at);
-        }
-    }
-    match path.build() {
-        Ok(path) => window.paint_path(path, color),
-        Err(error) => log::error!("spinner: an arc failed to build: {error:#}"),
-    }
-}
-
 fn ring_face(color: Hsla, t: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -122,18 +93,39 @@ fn ring_face(color: Hsla, t: f32) -> impl IntoElement {
             let center = bounds.center();
             let stroke = side / 8.0;
             let radius = side / 2.0 - stroke;
-            arc(center, radius, 0.0, TAU, stroke, color.opacity(0.2), window);
+            let outer = radius + stroke * 0.5;
+            window.paint_quad(quad(
+                Bounds::from_corners(
+                    point(center.x - outer, center.y - outer),
+                    point(center.x + outer, center.y + outer),
+                ),
+                outer,
+                Hsla::transparent_black(),
+                Edges::all(stroke),
+                color.opacity(0.2),
+                BorderStyle::Solid,
+            ));
             let bump = 0.5 - 0.5 * (TAU * t).cos();
             let sweep = TAU * (0.2 + 0.3 * bump);
-            arc(
-                center,
-                radius,
-                -FRAC_PI_2 + TAU * t,
-                sweep,
-                stroke,
-                color,
-                window,
-            );
+            let from = -FRAC_PI_2 + TAU * t;
+            let dot_r = stroke * 0.5;
+            for step in 0..=ARC_DOTS {
+                let angle = from + sweep * step as f32 / ARC_DOTS as f32;
+                let at = point(
+                    center.x + radius * angle.cos(),
+                    center.y + radius * angle.sin(),
+                );
+                window.paint_quad(
+                    fill(
+                        Bounds::from_corners(
+                            point(at.x - dot_r, at.y - dot_r),
+                            point(at.x + dot_r, at.y + dot_r),
+                        ),
+                        color,
+                    )
+                    .corner_radii(dot_r),
+                );
+            }
         },
     )
     .size_full()

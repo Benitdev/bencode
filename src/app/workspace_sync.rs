@@ -210,45 +210,55 @@ fn load_snapshot(cwd: &str, reuse: Option<(RefsState, u64)>) -> Snapshot {
         };
     }
     std::thread::scope(|scope| {
-        // One `git status` feeds the fingerprint, status and changes.
-        let local = scope.spawn(|| git::read_local_state(cwd));
-        // The remotes, upstream and default branch both of these start
-        // from, read once.
-        let base = scope.spawn(|| git::sync::RepoBase::read(cwd));
-        let branches = scope.spawn(|| git::list_branches(cwd));
         let worktrees = scope.spawn(|| {
-            crate::git::worktrees::list_worktrees(cwd).unwrap_or_else(|err| {
+            crate::git::worktrees::list_worktrees_fast(cwd).unwrap_or_else(|err| {
                 // Expected for folders that are not git repositories.
                 log::debug!("no worktrees for {cwd}: {err:#}");
                 Vec::new()
             })
         });
-        let repo = scope.spawn(|| git::sync::repo_name(cwd));
-        let root = scope.spawn(|| git::sync::checkout_root(cwd));
-        let base = std::sync::Arc::new(joined(base, "remotes"));
-        let sync = scope.spawn({
-            let base = base.clone();
-            move || {
+        let repo_and_root = scope.spawn(|| git::sync::repo_name_and_root(cwd));
+        let status_pass = git::StatusPass::read(cwd);
+        let header = status_pass.as_ref().map(git::StatusPass::branch);
+        let base = git::sync::RepoBase::read_with_header(cwd, header);
+        let refs_slice = (!base.refs_bytes.is_empty()).then_some(base.refs_bytes.as_slice());
+        // One `git status` feeds the fingerprint, status and changes; one `for-each-ref`
+        // feeds the ref fingerprint, branches and default branch.
+        let (local, sync, history) = std::thread::scope(|inner| {
+            let local = inner.spawn(|| {
+                status_pass.as_ref().map_or_else(
+                    || git::read_local_state(cwd),
+                    |pass| git::read_local_state_with(cwd, pass, refs_slice),
+                )
+            });
+            let sync = inner.spawn(|| {
                 if can_read_sync_info(cwd) {
-                    git::sync::sync_info_from(cwd, &base)
+                    git::sync::sync_info_from_header(cwd, &base, header)
                 } else {
                     Default::default()
                 }
-            }
+            });
+            let history =
+                git::sync::history_from_head(cwd, &base, header.and_then(|h| h.oid.as_deref()));
+            (joined(local, "status"), joined(sync, "sync info"), history)
         });
-        let history = scope.spawn(move || git::sync::history_from(cwd, &base));
-        let local = joined(local, "status");
+        let branches = git::list_branches_from_refs(
+            header.and_then(|h| h.head.as_deref()),
+            &base.local_branches,
+            &base.remote_branches,
+        );
+        let (repo, root) = joined(repo_and_root, "repo name");
         Snapshot {
             fingerprint: local.fingerprint,
             status: local.status,
             changes: local.changes,
             refs: RefsState {
-                sync: joined(sync, "sync info"),
-                history: joined(history, "history"),
-                branches: joined(branches, "branches"),
+                sync,
+                history,
+                branches,
                 worktrees: joined(worktrees, "worktrees"),
-                repo: joined(repo, "repo name"),
-                root: joined(root, "checkout root"),
+                repo,
+                root,
             },
         }
     })
@@ -336,6 +346,12 @@ impl BenCodeApp {
                 if app.workspace(cx).generation != generation {
                     return; // a newer refresh superseded this one
                 }
+                let worktrees_to_fill = refs_reloaded
+                    .then(|| {
+                        (!snapshot.refs.worktrees.is_empty())
+                            .then(|| snapshot.refs.worktrees.clone())
+                    })
+                    .flatten();
                 app.workspace_mut(cx, |cache| {
                     cache.loaded_generation = generation;
                     cache.record_snapshot(cwd.clone(), snapshot.clone());
@@ -355,6 +371,42 @@ impl BenCodeApp {
                     "workspace snapshot landed",
                     cx,
                 );
+                app.run_deferred_launch_jobs(cx);
+                if let Some(worktrees) = worktrees_to_fill
+                    && !crate::app::frame_bench::enabled()
+                    && !crate::app::snapshots_enabled()
+                {
+                    let wt_cwd = cwd.clone();
+                    let wt_task = cx.background_executor().spawn(async move {
+                        crate::git::worktrees::fill_worktree_statuses(&wt_cwd, worktrees)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let result = wt_task.await;
+                        let filled = match result {
+                            Ok(filled) => filled,
+                            Err(err) => {
+                                log::debug!("worktree status fill for {cwd}: {err:#}");
+                                return;
+                            }
+                        };
+                        let updated = this.update(cx, |app, cx| {
+                            if app.workspace(cx).cwd != cwd {
+                                return;
+                            }
+                            app.workspace_state.update(cx, |cache, cx| {
+                                cache.worktrees = filled.clone();
+                                if let Some(snap) = cache.snapshots.get_mut(&cwd) {
+                                    snap.refs.worktrees = filled;
+                                }
+                                cx.notify();
+                            });
+                        });
+                        if let Err(err) = updated {
+                            log::debug!("worktree status fill after app drop: {err:#}");
+                        }
+                    })
+                    .detach();
+                }
             });
             if let Err(err) = landed {
                 log::debug!("workspace snapshot after app drop: {err:#}");

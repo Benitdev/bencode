@@ -125,7 +125,8 @@ fn open_longest_run(app: &mut BenCodeApp, _: &mut Context<BenCodeApp>) {
         Row::Item { turn, item }
         | Row::FoldItem { turn, item, .. }
         | Row::ActivityPhase { turn, item, .. }
-        | Row::ActivityStep { turn, item, .. } => match &view.turns[turn].items[item] {
+        | Row::ActivityStep { turn, item, .. }
+        | Row::Subagent { turn, item, .. } => match &view.turns[turn].items[item] {
             Item::Subagents(group) | Item::Activity(group) => {
                 Some(group).filter(|group| group.contains(&ix))
             }

@@ -69,14 +69,19 @@ impl Region {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RegionKind {
     Fixed(Region),
-    /// One chat pane: its thread's transcript and composer.
+    /// One whole chat pane (empty state or Bot chat).
     Pane(String),
+    /// The virtualized transcript and find bar inside a populated chat pane.
+    Transcript(String),
+    /// The composer inside a populated chat pane (uncached so its height shrinks/grows).
+    Composer(String),
 }
 
 /// A region's view: it renders its part of the app and redraws when the
 /// app notifies or when asked alone.
 pub struct RegionView {
     app: WeakEntity<BenCodeApp>,
+    mark_layer: Option<WeakEntity<crate::ui::marks::MarkLayer>>,
     kind: RegionKind,
     _follow: Subscription,
     /// The models this region shows (`Regions::follow`).
@@ -86,21 +91,46 @@ pub struct RegionView {
 /// Subscribes a region's view to one model it follows.
 type Follow = Rc<dyn Fn(&mut Context<RegionView>) -> Subscription>;
 
+fn notify_mark_layer_if_needed(
+    mark_layer: Option<&WeakEntity<crate::ui::marks::MarkLayer>>,
+    cx: &mut App,
+) {
+    if !crate::ui::marks::is_layer_dirty()
+        && let Some(layer) = mark_layer.and_then(WeakEntity::upgrade)
+    {
+        crate::ui::marks::mark_layer_dirty();
+        layer.update(cx, |_, cx| cx.notify());
+    }
+}
+
 impl Render for RegionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Its marks and composer boxes are recorded again as it lays them out.
         let owner = cx.entity_id();
-        crate::ui::marks::clear_region(owner);
+        let had_marks = crate::ui::marks::clear_region(owner);
         let kind = self.kind.clone();
         let drawn = self.app.update(cx, |app, cx| {
-            if matches!(kind, RegionKind::Pane(_) | RegionKind::Fixed(Region::Bot)) {
+            if matches!(
+                kind,
+                RegionKind::Pane(_) | RegionKind::Composer(_) | RegionKind::Fixed(Region::Bot)
+            ) {
                 app.runner_geometry.clear_region(owner);
             }
             match &kind {
                 RegionKind::Fixed(region) => app.render_region(*region, window, cx),
                 RegionKind::Pane(session_id) => app.render_pane_region(session_id, cx),
+                RegionKind::Transcript(session_id) => app.render_transcript_region(session_id, cx),
+                RegionKind::Composer(session_id) => app.render_composer_region(session_id, cx),
             }
         });
+        let created_marks = crate::ui::marks::take_created_in_render();
+        let marks_changed = match kind {
+            RegionKind::Composer(_) => had_marks != created_marks,
+            _ => had_marks || created_marks,
+        };
+        if marks_changed {
+            notify_mark_layer_if_needed(self.mark_layer.as_ref(), cx);
+        }
         let content = match drawn {
             Ok(element) => element,
             Err(err) => {
@@ -110,14 +140,16 @@ impl Render for RegionView {
         };
         // A cached view's content is laid out as a root, which a size of
         // its own would shrink to its content: this box fills the region,
-        // as the flex column the content stood in before did.
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(content)
-            .into_any_element()
+        // as the flex column the content stood in before did. The composer
+        // region is uncached and sizes to its content width.
+        let wrapper = div().relative().flex().flex_col();
+        let wrapper = match kind {
+            RegionKind::Composer(_) => wrapper.w_full(),
+            RegionKind::Fixed(_) | RegionKind::Pane(_) | RegionKind::Transcript(_) => {
+                wrapper.size_full()
+            }
+        };
+        wrapper.child(content).into_any_element()
     }
 }
 
@@ -127,24 +159,33 @@ pub struct Regions {
     /// Models and the regions that show them.
     follows: Vec<(Vec<Region>, Follow)>,
     views: HashMap<Region, Entity<RegionView>>,
-    /// The chat panes' views, by thread.
+    /// The chat panes' views (empty or Bot), by thread.
     panes: HashMap<String, Entity<RegionView>>,
     /// The panes the shell laid out this frame.
     panes_drawn: Vec<String>,
+    /// The cached transcript views of populated chat panes, by thread.
+    transcripts: HashMap<String, Entity<RegionView>>,
+    transcripts_drawn: Vec<String>,
+    /// The composer views of populated chat panes, by thread.
+    composers: HashMap<String, Entity<RegionView>>,
+    composers_drawn: Vec<String>,
+    mark_layer: Option<WeakEntity<crate::ui::marks::MarkLayer>>,
 }
 
 fn new_view(
     kind: RegionKind,
     follows: &[(Vec<Region>, Follow)],
+    mark_layer: Option<WeakEntity<crate::ui::marks::MarkLayer>>,
     cx: &mut Context<BenCodeApp>,
 ) -> Entity<RegionView> {
     let app = cx.entity();
     let region = match &kind {
         RegionKind::Fixed(region) => *region,
-        RegionKind::Pane(_) => Region::Chat,
+        RegionKind::Pane(_) | RegionKind::Transcript(_) | RegionKind::Composer(_) => Region::Chat,
     };
     let view = cx.new(|cx| RegionView {
         app: app.downgrade(),
+        mark_layer,
         _follow: cx.observe(&app, |_, _, cx| cx.notify()),
         _models: follows
             .iter()
@@ -171,11 +212,40 @@ fn keep_tracked(view: &Entity<RegionView>, cx: &App) {
 }
 
 impl Regions {
+    pub fn set_mark_layer(&mut self, layer: &Entity<crate::ui::marks::MarkLayer>) {
+        self.mark_layer = Some(layer.downgrade());
+    }
+
+    pub fn mark_layer_element(
+        &self,
+        layer: &Entity<crate::ui::marks::MarkLayer>,
+        cx: &App,
+    ) -> AnyElement {
+        layer.read(cx);
+        layer
+            .clone()
+            .cached(
+                StyleRefinement::default()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .into_any_element()
+    }
+
     /// `regions` redraw whenever `model` notifies. Set before the regions
     /// are first drawn (`BenCodeApp::new`).
     pub fn follow<T: 'static>(&mut self, model: &Entity<T>, regions: &[Region]) {
         let model = model.clone();
-        let follow: Follow = Rc::new(move |cx| cx.observe(&model, |_, _, cx| cx.notify()));
+        let follow: Follow = Rc::new(move |cx| {
+            cx.observe(&model, |view: &mut RegionView, _, cx| {
+                if crate::ui::marks::has_slots(cx.entity_id()) {
+                    notify_mark_layer_if_needed(view.mark_layer.as_ref(), cx);
+                }
+                cx.notify();
+            })
+        });
         self.follows.push((regions.to_vec(), follow));
     }
 
@@ -193,6 +263,9 @@ impl Regions {
         let follow: Follow = Rc::new(move |cx| {
             cx.observe(&model, move |view: &mut RegionView, _, cx| {
                 if view.app.upgrade().is_some_and(|app| shows(app.read(cx))) {
+                    if crate::ui::marks::has_slots(cx.entity_id()) {
+                        notify_mark_layer_if_needed(view.mark_layer.as_ref(), cx);
+                    }
                     cx.notify();
                 }
             })
@@ -209,10 +282,11 @@ impl Regions {
         style: StyleRefinement,
         cx: &mut Context<BenCodeApp>,
     ) -> AnyElement {
+        let mark_layer = self.mark_layer.clone();
         let view = self
             .views
             .entry(region)
-            .or_insert_with(|| new_view(RegionKind::Fixed(region), &self.follows, cx));
+            .or_insert_with(|| new_view(RegionKind::Fixed(region), &self.follows, mark_layer, cx));
         keep_tracked(view, cx);
         view.clone().cached(style).into_any_element()
     }
@@ -221,8 +295,14 @@ impl Regions {
     /// give it.
     pub fn pane_element(&mut self, session_id: &str, cx: &mut Context<BenCodeApp>) -> AnyElement {
         self.panes_drawn.push(session_id.to_string());
+        let mark_layer = self.mark_layer.clone();
         let view = self.panes.entry(session_id.to_string()).or_insert_with(|| {
-            new_view(RegionKind::Pane(session_id.to_string()), &self.follows, cx)
+            new_view(
+                RegionKind::Pane(session_id.to_string()),
+                &self.follows,
+                mark_layer,
+                cx,
+            )
         });
         keep_tracked(view, cx);
         view.clone()
@@ -230,39 +310,107 @@ impl Regions {
             .into_any_element()
     }
 
+    /// The cached transcript area of `session_id`, filling remaining height in its pane.
+    pub fn transcript_element(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<BenCodeApp>,
+    ) -> AnyElement {
+        self.transcripts_drawn.push(session_id.to_string());
+        let mark_layer = self.mark_layer.clone();
+        let view = self
+            .transcripts
+            .entry(session_id.to_string())
+            .or_insert_with(|| {
+                new_view(
+                    RegionKind::Transcript(session_id.to_string()),
+                    &self.follows,
+                    mark_layer,
+                    cx,
+                )
+            });
+        keep_tracked(view, cx);
+        view.clone()
+            .cached(StyleRefinement::default().flex_1().min_h_0().w_full())
+            .into_any_element()
+    }
+
+    /// The composer area of `session_id` (uncached so its height tracks content).
+    pub fn composer_element(
+        &mut self,
+        session_id: &str,
+        cx: &mut Context<BenCodeApp>,
+    ) -> AnyElement {
+        self.composers_drawn.push(session_id.to_string());
+        let mark_layer = self.mark_layer.clone();
+        let view = self
+            .composers
+            .entry(session_id.to_string())
+            .or_insert_with(|| {
+                new_view(
+                    RegionKind::Composer(session_id.to_string()),
+                    &self.follows,
+                    mark_layer,
+                    cx,
+                )
+            });
+        keep_tracked(view, cx);
+        view.clone().into_any_element()
+    }
+
     /// The shell starts laying the window out: no pane drawn yet.
     pub fn begin_frame(&mut self) {
         self.panes_drawn.clear();
+        self.transcripts_drawn.clear();
+        self.composers_drawn.clear();
     }
 
     /// Forgets the marks of the regions not drawn this frame, and the
     /// panes no longer shown.
-    fn settle_undrawn(&mut self, drawn: &[Region], runner: &RunnerGeometry) {
+    fn settle_undrawn(&mut self, drawn: &[Region], runner: &RunnerGeometry) -> bool {
+        let mut removed_marks = false;
         for (region, view) in &self.views {
             if !drawn.contains(region) {
-                crate::ui::marks::clear_region(view.entity_id());
+                removed_marks |= crate::ui::marks::clear_region(view.entity_id());
                 if *region == Region::Bot {
                     runner.clear_region(view.entity_id());
                 }
             }
         }
-        let shown = &self.panes_drawn;
-        self.panes.retain(|session_id, view| {
-            let keep = shown.contains(session_id);
-            if !keep {
-                crate::ui::marks::forget_region(view.entity_id());
-                runner.clear_region(view.entity_id());
-            }
-            keep
-        });
+        let retain_map = |map: &mut HashMap<String, Entity<RegionView>>,
+                          shown: &[String],
+                          removed_marks: &mut bool| {
+            map.retain(|session_id, view| {
+                let keep = shown.contains(session_id);
+                if !keep {
+                    *removed_marks |= crate::ui::marks::forget_region(view.entity_id());
+                    runner.clear_region(view.entity_id());
+                }
+                keep
+            });
+        };
+        retain_map(&mut self.panes, &self.panes_drawn, &mut removed_marks);
+        retain_map(
+            &mut self.transcripts,
+            &self.transcripts_drawn,
+            &mut removed_marks,
+        );
+        retain_map(
+            &mut self.composers,
+            &self.composers_drawn,
+            &mut removed_marks,
+        );
+        removed_marks
     }
 
-    /// The views of `regions` that exist (`Chat` is every pane).
+    /// The views of `regions` that exist (`Chat` is every pane, transcript, and composer).
     pub fn views(&self, regions: &[Region]) -> Vec<Entity<RegionView>> {
         let mut views = Vec::new();
         for region in regions {
             if *region == Region::Chat {
                 views.extend(self.panes.values().cloned());
+                views.extend(self.transcripts.values().cloned());
+                views.extend(self.composers.values().cloned());
             } else if let Some(view) = self.views.get(region) {
                 views.push(view.clone());
             }
@@ -272,16 +420,46 @@ impl Regions {
 
     /// Redraws `regions` alone; the others are reused as painted.
     pub fn redraw(&self, regions: &[Region], cx: &mut App) {
+        let mut touch_marks = false;
         for view in self.views(regions) {
+            touch_marks |= crate::ui::marks::has_slots(view.entity_id());
+            view.update(cx, |_, cx| cx.notify());
+        }
+        if touch_marks {
+            notify_mark_layer_if_needed(self.mark_layer.as_ref(), cx);
+        }
+    }
+
+    fn notify_session_view(
+        &self,
+        view: Option<&Entity<RegionView>>,
+        fallback: Option<&Entity<RegionView>>,
+        cx: &mut App,
+    ) {
+        if let Some(view) = view.or(fallback) {
+            if crate::ui::marks::has_slots(view.entity_id()) {
+                notify_mark_layer_if_needed(self.mark_layer.as_ref(), cx);
+            }
             view.update(cx, |_, cx| cx.notify());
         }
     }
 
-    /// Redraws the chat pane of `session_id`, when one is shown.
-    pub fn redraw_pane(&self, session_id: &str, cx: &mut App) {
-        if let Some(view) = self.panes.get(session_id) {
-            view.update(cx, |_, cx| cx.notify());
-        }
+    /// Redraws only the transcript of `session_id` (or its fallback whole pane).
+    pub fn redraw_transcript(&self, session_id: &str, cx: &mut App) {
+        self.notify_session_view(
+            self.transcripts.get(session_id),
+            self.panes.get(session_id),
+            cx,
+        );
+    }
+
+    /// Redraws only the composer of `session_id` (or its fallback whole pane).
+    pub fn redraw_composer_pane(&self, session_id: &str, cx: &mut App) {
+        self.notify_session_view(
+            self.composers.get(session_id),
+            self.panes.get(session_id),
+            cx,
+        );
     }
 }
 
@@ -296,6 +474,7 @@ impl BenCodeApp {
     /// regions are reused as painted.
     pub fn step_marks(&self, cx: &mut App) {
         if let Some(layer) = &self.mark_layer {
+            crate::ui::marks::mark_layer_dirty();
             layer.update(cx, |_, cx| cx.notify());
         }
     }
@@ -323,18 +502,18 @@ impl BenCodeApp {
         if self.bot_covers() && in_bot {
             self.redraw_regions(&[Region::Bot], cx);
         } else {
-            self.regions.redraw_pane(session_id, cx);
+            self.regions.redraw_transcript(session_id, cx);
         }
     }
 
     /// Redraws the focused composer (a keystroke, its pickers): the
-    /// selected thread's pane, or the Bot in view.
+    /// selected thread's composer (leaving its transcript cached), or the Bot in view.
     pub(crate) fn redraw_composer(&self, cx: &mut App) {
         match self.selected_session_id.as_deref() {
             // Over a Bot the prompt is its chat's or the shown session's,
             // both in its region.
             Some(id) if !self.is_bot_session(id) && !self.bot_covers() => {
-                self.regions.redraw_pane(id, cx)
+                self.regions.redraw_composer_pane(id, cx)
             }
             _ => self.redraw_regions(&[Region::Bot], cx),
         }
@@ -400,8 +579,12 @@ impl BenCodeApp {
 
     /// Resets what the regions not drawn this frame measured or placed:
     /// the shell calls this with the regions it laid out.
-    pub(crate) fn settle_undrawn_regions(&mut self, drawn: &[Region]) {
-        self.regions.settle_undrawn(drawn, &self.runner_geometry);
+    pub(crate) fn settle_undrawn_regions(&mut self, drawn: &[Region], cx: &mut App) {
+        if self.regions.settle_undrawn(drawn, &self.runner_geometry)
+            && let Some(layer) = &self.mark_layer
+        {
+            notify_mark_layer_if_needed(Some(&layer.downgrade()), cx);
+        }
         self.file_pane_drawn = drawn.contains(&Region::FilePane);
         if !self.file_pane_drawn {
             self.browser.drawn.set(None);
