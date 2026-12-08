@@ -3,6 +3,7 @@
 //! answers (as `bencode --pty-attach` starts the terminal host). Also the
 //! `status` and `stop` commands, for whoever is at the host's shell.
 
+use std::ffi::OsString;
 use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
@@ -103,6 +104,7 @@ fn start_daemon(dirs: &Dirs) -> io::Result<()> {
         let unit = format!("bencode-host-{}", jiff::Timestamp::now().as_millisecond());
         let started = Command::new("systemd-run")
             .args(["--user", "--quiet", "--collect", "--unit", &unit])
+            .args(setenv_args(std::env::vars_os()))
             .arg(&exe)
             .arg("daemon")
             .stdin(Stdio::null())
@@ -137,6 +139,33 @@ fn start_daemon(dirs: &Dirs) -> io::Result<()> {
     // Not waited on: it outlives this process, and init reaps it.
     command.spawn()?;
     Ok(())
+}
+
+/// What of this process's environment the daemon must share: its folder,
+/// its log level, and where it finds CLIs. A unit `systemd-run` starts has
+/// the user manager's environment instead, so without these a moved host
+/// folder (`BENCODE_HOST_DIR`) leaves the daemon listening where `connect`
+/// never looks.
+const DAEMON_ENV: [&str; 5] = [
+    "BENCODE_HOST_DIR",
+    "BENCODE_HOST_KEEP_PATH",
+    "BENCODE_HOST_LOG",
+    "HOME",
+    "PATH",
+];
+
+/// `--setenv=NAME=VALUE` for each of `vars` the daemon reads.
+fn setenv_args(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<OsString> {
+    vars.into_iter()
+        .filter(|(name, _)| name.to_str().is_some_and(|name| DAEMON_ENV.contains(&name)))
+        .map(|(name, value)| {
+            let mut arg = OsString::from("--setenv=");
+            arg.push(name);
+            arg.push("=");
+            arg.push(value);
+            arg
+        })
+        .collect()
 }
 
 /// Whether systemd keeps this account's user services after it logs out.
@@ -248,5 +277,28 @@ pub fn stop() -> u8 {
             println!("not running ({err})");
             3
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_daemon_systemd_starts_gets_the_host_folder_and_path_of_connect() {
+        let vars = [
+            ("BENCODE_HOST_DIR", "/tmp/t/host"),
+            ("SSH_AUTH_SOCK", "/tmp/agent.sock"),
+            ("PATH", "/tmp/t/bin:/usr/bin"),
+        ]
+        .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        assert_eq!(
+            setenv_args(vars),
+            [
+                "--setenv=BENCODE_HOST_DIR=/tmp/t/host",
+                "--setenv=PATH=/tmp/t/bin:/usr/bin",
+            ]
+            .map(OsString::from)
+        );
     }
 }

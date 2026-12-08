@@ -6,7 +6,7 @@
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -29,6 +29,8 @@ struct Client {
     stdin: ChildStdin,
     frames: mpsc::Receiver<ServerFrame>,
     next_id: u64,
+    /// The host's log, shown when it does not answer.
+    log: PathBuf,
 }
 
 impl Client {
@@ -63,6 +65,7 @@ impl Client {
             stdin,
             frames,
             next_id: 0,
+            log: root.join("host/host.log"),
         };
         let info: HostInfo = client.call(Request::Hello {
             protocol: PROTOCOL_VERSION,
@@ -86,7 +89,10 @@ impl Client {
     fn next(&self) -> ServerFrame {
         self.frames
             .recv_timeout(Duration::from_secs(20))
-            .expect("the host answers")
+            .unwrap_or_else(|_| {
+                let log = std::fs::read_to_string(&self.log).unwrap_or_default();
+                panic!("the host did not answer; its log:\n{log}")
+            })
     }
 
     /// The reply to `request`; events that come first are dropped.
