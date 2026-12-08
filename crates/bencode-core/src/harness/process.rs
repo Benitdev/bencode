@@ -1296,12 +1296,35 @@ mod tests {
     fn steer_fails_ack_when_child_closed_stdin_even_if_old_prompt_emits_message_start() {
         // Exact regression for P1 finding 1: child closes stdin before steer,
         // then emits a new `message_start` + `result` for the old prompt.
+        // Marker files keep that order on a slow machine, where sleeps did
+        // not: the shell marks stdin closed, then holds the old prompt's
+        // output until the steer's write has failed.
+        fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !ready() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {what}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("bencode-steer-closed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (closed, go) = (dir.join("closed"), dir.join("go"));
         let mut spec = sh(concat!(
-            "read first; exec 0<&-; echo ready; sleep 0.15; ",
+            r#"read first; exec 0<&-; : > "$CLOSED"; "#,
+            // Bounded, so a failed run leaves no shell behind.
+            r#"i=0; while [ ! -e "$GO" ] && [ $i -lt 1000 ]; do sleep 0.01; i=$((i + 1)); done; "#,
             r#"printf '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}\n'; "#,
             r#"printf '{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"old reply"}]}}\n'; "#,
             r#"printf '{"type":"result","subtype":"success","is_error":false}\n'"#,
         ));
+        spec.env = vec![
+            ("CLOSED".into(), closed.to_string_lossy().into_owned()),
+            ("GO".into(), go.to_string_lossy().into_owned()),
+        ];
         spec.stdin = StdinMode::Protocol {
             initial: "hi\n".into(),
         };
@@ -1309,15 +1332,24 @@ mod tests {
         launch
             .spawn(spec, crate::harness::claude::ClaudeParser::default())
             .unwrap();
-        // Wait briefly so the shell closes stdin (`exec 0<&-`) before steer arrives.
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        wait_until("the shell to close stdin", || closed.exists());
         let mut ack = handle.steer_with_ack("commit push", &[]).unwrap();
+        let mut delivered = None;
+        wait_until("the steer's write to fail", || match ack.try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => false,
+            result => {
+                delivered = Some(result);
+                true
+            }
+        });
+        assert_eq!(delivered, Some(Ok(false)));
+        std::fs::write(&go, "").unwrap();
         let events = collect(rx);
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(events.contains(&AgentEvent::TextDelta("old reply".into())));
         assert_eq!(
             events.last(),
             Some(&AgentEvent::Done(DoneStatus::Completed))
         );
-        assert!(!matches!(ack.try_recv(), Ok(true)));
     }
 }
