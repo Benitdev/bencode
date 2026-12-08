@@ -15,8 +15,8 @@ mod status_pass;
 pub mod sync;
 pub mod text;
 pub use branches::{
-    Branch, SwitchError, create_branch, list_branches, list_branches_from_refs, stash_changes,
-    switch_branch,
+    Branch, SwitchError, create_branch, display_ref, list_branches, list_branches_from_refs,
+    stash_changes, switch_branch,
 };
 pub use diffs::{
     Blob, DiffSource, MAX_BLOB_BYTES, commit_files, file_blobs, file_diff, split_patch,

@@ -256,7 +256,11 @@ impl RepoBase {
                 &parsed_refs.remote_head_symrefs,
             );
             let upstream = match header {
-                Some(h) => h.upstream.clone(),
+                Some(h) => h
+                    .upstream
+                    .as_ref()
+                    .filter(|u| upstream_exists(u, &parsed_refs))
+                    .cloned(),
                 None => upstream_handle.and_then(joined),
             };
             Self {
@@ -330,6 +334,13 @@ fn parse_for_each_ref(raw_refs: &[u8]) -> ParsedForEachRef {
         remote_oids,
         remote_head_symrefs,
     }
+}
+
+fn upstream_exists(name: &str, parsed: &ParsedForEachRef) -> bool {
+    let remote = name.strip_prefix("remotes/").unwrap_or(name);
+    let local = name.strip_prefix("heads/").unwrap_or(name);
+    parsed.remote_branches.iter().any(|b| b == remote)
+        || parsed.local_branches.iter().any(|b| b == local)
 }
 
 fn default_branch_from_refs(
@@ -503,7 +514,6 @@ pub fn history(cwd: &str) -> Vec<HistoryCommit> {
     history_from(cwd, &RepoBase::read(cwd))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn history_from(cwd: &str, base: &RepoBase) -> Vec<HistoryCommit> {
     let head = stdout(cwd, &["rev-parse", "HEAD"]);
     history_from_head(cwd, base, head.as_deref())

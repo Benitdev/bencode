@@ -889,15 +889,16 @@ impl BenCodeApp {
 
     /// MonoCode `WorktreeBasePicker` trigger: "From main".
     fn base_chip(&self, base: &str, cx: &Context<Self>) -> impl IntoElement {
+        let label = crate::git::display_ref(base);
         let chip = git_trigger(
             "composer-worktree-base",
             IconName::GitBranch,
-            format!("From {base}"),
+            format!("From {label}"),
             true,
             self.popover_open(ComposerPopover::Base),
             cx,
         )
-        .tooltip(Tooltip::text(format!("Create worktree from {base}")))
+        .tooltip(Tooltip::text(format!("Create worktree from {label}")))
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_branch_picker(branch_picker::BranchPickerKind::Base, cx)
         }));

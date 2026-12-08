@@ -69,7 +69,8 @@ pub struct WorkspaceCache {
 }
 
 impl WorkspaceCache {
-    fn record_snapshot(&mut self, cwd: String, snapshot: Snapshot) {
+    fn record_snapshot(&mut self, cwd: String, mut snapshot: Snapshot) {
+        snapshot.loaded_at.get_or_insert_with(Instant::now);
         self.snapshot_order.retain(|k| k != &cwd);
         self.snapshot_order.push_back(cwd.clone());
         self.snapshots.insert(cwd, snapshot);
@@ -112,15 +113,29 @@ impl WorkspaceCache {
     }
 
     /// Uncommitted lines in `project` as of its last snapshot (`HEAD` -> worktree),
-    /// matching `git::diff_stats`.
+    /// matching `git::diff_stats`. Returns `None` when `project` is a subdirectory
+    /// of a wider checkout, since `snapshot.changes` covers the whole checkout.
     pub fn cached_diff_stats(&self, project: &str) -> Option<(usize, usize)> {
+        self.cached_diff_stats_at(project).map(|(stats, _)| stats)
+    }
+
+    /// Same as [`cached_diff_stats`], alongside when the snapshot was loaded so
+    /// callers do not treat a stale snapshot as freshly fetched.
+    pub fn cached_diff_stats_at(&self, project: &str) -> Option<((usize, usize), Instant)> {
         let (_, snapshot) = self
             .snapshots
             .iter()
             .find(|(cwd, _)| crate::app::same_project_path(cwd, project))?;
-        Some(snapshot.changes.iter().fold((0, 0), |(add, del), f| {
+        if let Some(root) = snapshot.refs.root.as_deref()
+            && !crate::app::same_project_path(root, project)
+        {
+            return None;
+        }
+        let loaded_at = snapshot.loaded_at?;
+        let stats = snapshot.changes.iter().fold((0, 0), |(add, del), f| {
             (add + f.additions, del + f.deletions)
-        }))
+        });
+        Some((stats, loaded_at))
     }
 
     /// Records a loaded snapshot and advances `worktrees_generation` only when
@@ -167,6 +182,7 @@ struct Snapshot {
     status: GitDetailedStatus,
     changes: Vec<GitFileChange>,
     refs: RefsState,
+    loaded_at: Option<Instant>,
 }
 
 /// The parts of a snapshot that only change when refs or config move. A new
@@ -242,6 +258,7 @@ fn load_snapshot(cwd: &str, reuse: Option<(RefsState, u64)>) -> Snapshot {
             status: local.status,
             changes: local.changes,
             refs,
+            loaded_at: Some(Instant::now()),
         };
     }
     std::thread::scope(|scope| {
@@ -273,12 +290,16 @@ fn load_snapshot(cwd: &str, reuse: Option<(RefsState, u64)>) -> Snapshot {
                     Default::default()
                 }
             });
-            let history =
-                git::sync::history_from_head(cwd, &base, header.and_then(|h| h.oid.as_deref()));
+            let history = match header {
+                Some(h) => git::sync::history_from_head(cwd, &base, h.oid.as_deref()),
+                None => git::sync::history_from(cwd, &base),
+            };
             (joined(local, "status"), joined(sync, "sync info"), history)
         });
         let branches = git::list_branches_from_refs(
-            header.and_then(|h| h.head.as_deref()),
+            header
+                .and_then(|h| h.head.as_deref())
+                .or(sync.branch.as_deref()),
             &base.local_branches,
             &base.remote_branches,
         );
@@ -295,6 +316,7 @@ fn load_snapshot(cwd: &str, reuse: Option<(RefsState, u64)>) -> Snapshot {
                 repo,
                 root,
             },
+            loaded_at: Some(Instant::now()),
         }
     })
 }

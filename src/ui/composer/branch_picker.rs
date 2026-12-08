@@ -90,7 +90,7 @@ pub fn base_rows(branches: &[git::Branch], query: &str, base: &str) -> Vec<Branc
         .filter(|branch| seen.insert(branch.name.clone()))
         .filter(|branch| needle.is_empty() || branch.name.to_lowercase().contains(&needle))
         .map(|branch| BranchRow {
-            selected: branch.name == base,
+            selected: branch.full_ref() == base || branch.name == base,
             branch: branch.clone(),
             label: branch.name.clone(),
             remote: None,
@@ -228,7 +228,7 @@ impl BenCodeApp {
         }
         match kind {
             BranchPickerKind::Base => {
-                self.set_worktree_base(&row.branch.name, cx);
+                self.set_worktree_base(&row.branch.full_ref(), cx);
                 self.close_branch_picker(true, cx);
             }
             BranchPickerKind::Branch if row.selected => self.close_branch_picker(true, cx),

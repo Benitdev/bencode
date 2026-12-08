@@ -46,10 +46,13 @@ impl BenCodeApp {
     }
 
     /// The branch new worktrees start from by default (MonoCode: the
-    /// current branch, else `HEAD`).
+    /// current branch as an unambiguous `refs/heads/...` ref, else `HEAD`).
     fn default_worktree_base(&self) -> String {
-        Some(self.git_status.branch.clone())
+        self.git_sync
+            .branch
+            .as_deref()
             .filter(|b| !b.is_empty())
+            .map(|b| format!("refs/heads/{b}"))
             .unwrap_or_else(|| "HEAD".to_string())
     }
 

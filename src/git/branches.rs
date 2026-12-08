@@ -14,6 +14,27 @@ pub struct Branch {
     pub current: bool,
 }
 
+impl Branch {
+    /// Unambiguous git ref (`refs/heads/<name>` or `refs/remotes/<name>`), so
+    /// a tag sharing the branch's short name cannot hijack resolution.
+    pub fn full_ref(&self) -> String {
+        if self.remote {
+            format!("refs/remotes/{}", self.name)
+        } else {
+            format!("refs/heads/{}", self.name)
+        }
+    }
+}
+
+/// Short label for a full branch ref (`refs/heads/main` → `main`), leaving
+/// bare refs such as `HEAD` unchanged.
+pub fn display_ref(ref_name: &str) -> &str {
+    ref_name
+        .strip_prefix("refs/heads/")
+        .or_else(|| ref_name.strip_prefix("refs/remotes/"))
+        .unwrap_or(ref_name)
+}
+
 /// Why a switch did not happen.
 #[derive(Debug)]
 pub enum SwitchError {

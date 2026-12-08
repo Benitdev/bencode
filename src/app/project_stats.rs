@@ -86,18 +86,26 @@ impl BenCodeApp {
                 .workspace(cx)
                 .known_checkout(&self.current_cwd)
                 .is_some()
-            && let Some(cached) = self.workspace(cx).cached_diff_stats(&self.current_cwd)
+            && let Some((cached, loaded_at)) =
+                self.workspace(cx).cached_diff_stats_at(&self.current_cwd)
         {
             let key = normalize_project_path(&self.current_cwd);
-            let before = self.project_stats.entries.insert(
-                key,
-                Entry {
-                    stats: Some(cached),
-                    loaded_at: now,
-                },
-            );
-            if before.is_none_or(|entry| entry.stats != Some(cached)) {
-                self.redraw_regions(&[crate::ui::region::Region::Rail], cx);
+            let fresher = self
+                .project_stats
+                .entries
+                .get(&key)
+                .is_none_or(|entry| loaded_at >= entry.loaded_at);
+            if fresher {
+                let before = self.project_stats.entries.insert(
+                    key,
+                    Entry {
+                        stats: Some(cached),
+                        loaded_at,
+                    },
+                );
+                if before.is_none_or(|entry| entry.stats != Some(cached)) {
+                    self.redraw_regions(&[crate::ui::region::Region::Rail], cx);
+                }
             }
         }
         let stale = self.project_stats.stale(&self.recent_projects, now);

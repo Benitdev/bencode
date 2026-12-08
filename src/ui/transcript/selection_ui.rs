@@ -204,6 +204,15 @@ impl BenCodeApp {
                         segments.extend(parsed.segments(*block));
                     }
                 }
+                Row::SubagentReport { block, .. } => {
+                    if let Some(b) = session.blocks.get(*block)
+                        && turns::tool_state(b) != turns::ToolState::Failed
+                        && let Some(report) = super::subagents::subagent_report(b)
+                    {
+                        let parsed = super::markdown::ParsedMarkdown::parse(&report);
+                        segments.extend(parsed.segments(*block));
+                    }
+                }
                 _ => {}
             }
         }

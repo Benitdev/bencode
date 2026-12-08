@@ -300,7 +300,7 @@ impl BenCodeApp {
         .chain(
             page.branches
                 .iter()
-                .map(|b| Choice::new(b.name.clone(), b.name.clone())),
+                .map(|b| Choice::new(b.full_ref(), b.name.clone())),
         );
         let base = Select::new("create-worktree-base", bases)
             .selected(creation.base.clone())

@@ -199,6 +199,8 @@ pub struct TranscriptView {
     /// The thread laid out as turns, and the list rows drawn from them.
     pub turns: Vec<TurnLayout>,
     pub rows: Vec<Row>,
+    /// Pre-computed rail connectors for each row in `rows` (O(1) lookup at render).
+    rails: Vec<turns::RowRails>,
     /// Pre-parsed markdown blocks for long settled prose messages, by block id.
     markdown_cache: HashMap<String, CachedMarkdown>,
     markdown_rev: u64,
@@ -268,6 +270,7 @@ impl Default for TranscriptView {
             session_id: None,
             turns: Vec::new(),
             rows: Vec::new(),
+            rails: Vec::new(),
             markdown_cache: HashMap::new(),
             markdown_rev: 0,
             pending_markdown: HashSet::new(),
@@ -959,6 +962,7 @@ impl BenCodeApp {
             let len = turns.len();
             // The spacer is sized from these rows, so they go in first.
             view.turns = turns;
+            view.rails = turns::compute_row_rails(&rows);
             view.rows = rows;
             (sent, len)
         } else {
@@ -966,6 +970,7 @@ impl BenCodeApp {
             let had_spacer = view.rows.last() == Some(&Row::Spacer);
             if had_spacer {
                 view.rows.pop();
+                view.rails.pop();
             }
             let prompt = session.and_then(|s| Some(s.blocks[view.turns.last()?.user?].id.as_str()));
             let sent = prompt.is_some() && view.prompt.as_deref() != prompt;
@@ -987,6 +992,7 @@ impl BenCodeApp {
             let want_spacer = view.anchor_rows.is_some();
             if want_spacer {
                 view.rows.push(Row::Spacer);
+                view.rails.push(turns::RowRails::default());
             }
             if had_spacer != want_spacer {
                 if want_spacer {
@@ -1139,7 +1145,7 @@ impl BenCodeApp {
             return div().into_any_element();
         };
         let turn_of = |t: usize| &view.turns[t];
-        let rails = turns::row_rails(&view.rows, ix);
+        let rails = view.rails.get(ix).copied().unwrap_or_default();
         // Markdown cannot paint single words, so the row of the current find
         // match is tinted instead (user messages paint their words).
         let find_hit = view.find_block.is_some_and(|block| {
@@ -1244,13 +1250,14 @@ impl BenCodeApp {
             } => {
                 let block_ref = &session.blocks[*block];
                 if let Some(cached) = view.subagent_cache.get(&block_ref.id) {
+                    let phase_active = cached.active && *phase + 1 == cached.phases.len();
                     let row = self.render_subagent_phase_row(
                         activity::Trail::of(session),
                         &cached.steps,
                         &cached.phases,
                         *block,
                         *phase,
-                        cached.active,
+                        phase_active,
                         *open,
                         cx,
                     );
@@ -1278,6 +1285,7 @@ impl BenCodeApp {
             } => {
                 let block_ref = &session.blocks[*block];
                 if let Some(cached) = view.subagent_cache.get(&block_ref.id) {
+                    let phase_active = cached.active && *phase + 1 == cached.phases.len();
                     let row = self.render_subagent_step_row(
                         activity::Trail::of(session),
                         &cached.steps,
@@ -1286,7 +1294,7 @@ impl BenCodeApp {
                         *phase,
                         *step,
                         *lone,
-                        cached.active,
+                        phase_active,
                         cx,
                     );
                     Self::wrap_subagent_child(

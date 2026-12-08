@@ -1347,63 +1347,79 @@ fn under_phase_step(row: &Row) -> bool {
     )
 }
 
-/// Whether another step of the same open phase follows row `ix`, past the
-/// rows of a subagent the step ran.
-fn phase_step_follows(rows: &[Row], ix: usize, turn: usize, item: usize) -> bool {
-    rows[ix + 1..]
-        .iter()
-        .find(|row| !under_phase_step(row))
-        .is_some_and(|row| {
-            matches!(row, Row::ActivityStep { turn: t, item: i, lone: false, .. }
-                if *t == turn && *i == item)
-        })
-}
+/// Computes the rails every row sits on in a single O(n) backward pass: a
+/// fold's spine ends at its last entry, and a phase's ends at its last step.
+pub fn compute_row_rails(rows: &[Row]) -> Vec<RowRails> {
+    let mut out = vec![RowRails::default(); rows.len()];
+    let mut cur_fold_turn: Option<usize> = None;
+    let mut fold_more = false;
+    // The `(turn, item)` of the next non-`under_phase_step` row if it is an
+    // `ActivityStep { lone: false }`.
+    let mut next_phase_step: Option<(usize, usize)> = None;
 
-/// The rails row `ix` sits on, from the rows around it: a fold's spine
-/// ends at its last entry, a phase's at its last step.
-pub fn row_rails(rows: &[Row], ix: usize) -> RowRails {
-    let Some(row) = rows.get(ix) else {
-        return RowRails::default();
-    };
-    let fold = folded_turn(row).map(|turn| {
-        let more = rows[ix + 1..]
-            .iter()
-            .take_while(|row| folded_turn(row) == Some(turn))
-            .any(heads_fold_entry);
-        if heads_fold_entry(row) {
-            Rail::branch(more)
-        } else {
-            Rail::through(more)
+    for (ix, row) in rows.iter().enumerate().rev() {
+        let fold = match folded_turn(row) {
+            Some(turn) => {
+                if cur_fold_turn != Some(turn) {
+                    cur_fold_turn = Some(turn);
+                    fold_more = false;
+                }
+                let is_head = heads_fold_entry(row);
+                let rail = if is_head {
+                    Rail::branch(fold_more)
+                } else {
+                    Rail::through(fold_more)
+                };
+                fold_more |= is_head;
+                Some(rail)
+            }
+            None => {
+                cur_fold_turn = None;
+                fold_more = false;
+                None
+            }
+        };
+        let phase = match row {
+            Row::ActivityStep {
+                turn,
+                item,
+                lone: false,
+                ..
+            } => Some(Rail::branch(next_phase_step == Some((*turn, *item)))),
+            Row::SubagentPhase {
+                turn,
+                item,
+                in_activity_phase: true,
+                ..
+            }
+            | Row::SubagentStep {
+                turn,
+                item,
+                in_activity_phase: true,
+                ..
+            }
+            | Row::SubagentReport {
+                turn,
+                item,
+                in_activity_phase: true,
+                ..
+            } => Some(Rail::through(next_phase_step == Some((*turn, *item)))),
+            _ => None,
+        };
+        if !under_phase_step(row) {
+            next_phase_step = match row {
+                Row::ActivityStep {
+                    turn,
+                    item,
+                    lone: false,
+                    ..
+                } => Some((*turn, *item)),
+                _ => None,
+            };
         }
-    });
-    let phase = match row {
-        Row::ActivityStep {
-            turn,
-            item,
-            lone: false,
-            ..
-        } => Some(Rail::branch(phase_step_follows(rows, ix, *turn, *item))),
-        Row::SubagentPhase {
-            turn,
-            item,
-            in_activity_phase: true,
-            ..
-        }
-        | Row::SubagentStep {
-            turn,
-            item,
-            in_activity_phase: true,
-            ..
-        }
-        | Row::SubagentReport {
-            turn,
-            item,
-            in_activity_phase: true,
-            ..
-        } => Some(Rail::through(phase_step_follows(rows, ix, *turn, *item))),
-        _ => None,
-    };
-    RowRails { fold, phase }
+        out[ix] = RowRails { fold, phase };
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1871,7 +1887,7 @@ mod tests {
     }
 
     fn rails(rows: &[Row]) -> Vec<RowRails> {
-        (0..rows.len()).map(|ix| row_rails(rows, ix)).collect()
+        compute_row_rails(rows)
     }
 
     #[test]
