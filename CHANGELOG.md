@@ -4,6 +4,24 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.22] - 2026-12-08
+
+- **Smoother rendering & isolated composer:** cached the busy-indicator
+  `MarkLayer` and split populated chat panes into a cached transcript region and
+  an uncached composer region so typing and composer resizes no longer re-render
+  the transcript, alongside cached code-editor syntax line colors and lighter
+  spinner/badge updates.
+- **Virtualized subagents & background markdown parsing:** flattened expanded
+  subagent runs into virtualized header, phase, step, and report rows with
+  persistent open-state tracking, and moved long settled prose markdown parsing
+  in older turns onto a background thread with shared caching and reliable
+  relayout when batches land.
+- **Faster startup & git workspace sync:** consolidated startup git reads into
+  fewer subprocesses by reusing `git status --porcelain=v2` headers and
+  `for-each-ref` snapshots across branch, diff-stat, and history queries, while
+  preserving cached and in-flight worktree statuses across status-only
+  refreshes.
+
 ## [0.2.21] - 2026-12-07
 
 - **Backlog assigned-to-me triggers:** switched Backlog assigned Automation and
