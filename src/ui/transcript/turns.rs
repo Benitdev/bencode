@@ -1448,8 +1448,7 @@ fn emit_item_rows<'a>(
                 });
                 if open {
                     let last_step_ix = phase.steps.len().saturating_sub(1);
-                    for step_ix in 0..phase.steps.len() {
-                        let block_ix = phase.steps[step_ix];
+                    for (step_ix, &block_ix) in phase.steps.iter().enumerate() {
                         let sub = is_subagent(&blocks[block_ix])
                             .then(|| subagent_info(block_ix))
                             .flatten();

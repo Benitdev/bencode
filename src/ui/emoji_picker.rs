@@ -377,8 +377,8 @@ mod tests {
         let mut recent = vec!["👍".to_string(), "🎉".to_string()];
         remember(&mut recent, "🎉");
         assert_eq!(recent, ["🎉", "👍"]);
-        for ix in 0..RECENT_MAX + 4 {
-            remember(&mut recent, GROUPS[0].emoji[ix]);
+        for &emoji in &GROUPS[0].emoji[..RECENT_MAX + 4] {
+            remember(&mut recent, emoji);
         }
         assert_eq!(recent.len(), RECENT_MAX);
         assert_eq!(recent[0], GROUPS[0].emoji[RECENT_MAX + 3]);

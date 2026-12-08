@@ -10,7 +10,7 @@
 use gpui::{App, Pixels, SharedString};
 
 /// GPUI's default line height (`phi`).
-pub const PHI: f32 = 1.618_034;
+pub const PHI: f32 = std::f32::consts::GOLDEN_RATIO;
 
 /// An icon's middle sits this far above its text's baseline, in ems: 5px
 /// beside 14px text, between the middles of the capitals and of the
