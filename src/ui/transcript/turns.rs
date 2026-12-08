@@ -35,7 +35,7 @@ const WORK_KIND_ORDER: [WorkKind; 5] = [
     WorkKind::Other,
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolState {
     Pending,
     Done,
@@ -1143,10 +1143,14 @@ impl LayoutKey {
             if !is_subagent(block) {
                 continue;
             }
-            let failed = tool_state(block) == ToolState::Failed;
-            let open = subagent_open.get(&block.id).copied().unwrap_or(failed);
+            let state = tool_state(block);
+            let open = subagent_open
+                .get(&block.id)
+                .copied()
+                .unwrap_or(state == ToolState::Failed);
             if open {
                 ix.hash(&mut hasher);
+                state.hash(&mut hasher);
                 crate::app::subagents::steps_fingerprint(block).hash(&mut hasher);
             }
         }
@@ -2329,5 +2333,39 @@ mod tests {
             LayoutKey::new(&blocks, false, false, &none, false),
             LayoutKey::new(&blocks, false, false, &none, true)
         );
+    }
+
+    #[test]
+    fn open_subagent_state_change_updates_layout_key() {
+        let mut agent = Arc::new(Block {
+            id: "agent-1".into(),
+            role: "tool".into(),
+            text: Some("Researcher".into()),
+            turn_model: None,
+            tool: Some(json!({
+                "kind": "agent",
+                "status": "running",
+                "steps": [{"id": "s1", "kind": "read", "text": "Read foo", "detail": ""}]
+            })),
+            second_opinion: None,
+            extra: Default::default(),
+            started_at: None,
+            duration_ms: None,
+        });
+        let blocks_running = vec![finished_user("go"), agent.clone()];
+        Arc::make_mut(&mut agent).tool = Some(json!({
+            "kind": "agent",
+            "status": "completed",
+            "steps": [{"id": "s1", "kind": "read", "text": "Read foo", "detail": ""}]
+        }));
+        let blocks_done = vec![finished_user("go"), agent];
+
+        let open = HashMap::from([("agent-1".to_string(), true)]);
+        let none = HashSet::new();
+        let key_running = LayoutKey::new(&blocks_running, true, false, &none, false)
+            .subagents(&blocks_running, &open);
+        let key_done =
+            LayoutKey::new(&blocks_done, true, false, &none, false).subagents(&blocks_done, &open);
+        assert_ne!(key_running, key_done);
     }
 }

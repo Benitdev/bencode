@@ -47,6 +47,9 @@ pub struct WorkspaceCache {
     /// The `generation` whose load last landed; behind `generation` while
     /// a load is in flight.
     loaded_generation: u64,
+    /// Incremented only when refs/worktrees reload or switch cwd, so status-only
+    /// refreshes do not invalidate an in-flight `fill_worktree_statuses` task.
+    worktrees_generation: u64,
     /// Each directory's last snapshot, shown at once when the workspace
     /// returns to it while a fresh one loads (MonoCode `indexByCwd`).
     snapshots: HashMap<String, Snapshot>,
@@ -118,6 +121,43 @@ impl WorkspaceCache {
         Some(snapshot.changes.iter().fold((0, 0), |(add, del), f| {
             (add + f.additions, del + f.deletions)
         }))
+    }
+
+    /// Records a loaded snapshot and advances `worktrees_generation` only when
+    /// refs reloaded (status-only refreshes preserve any already-filled worktrees).
+    fn record_loaded_snapshot(
+        &mut self,
+        cwd: String,
+        mut snapshot: Snapshot,
+        generation: u64,
+        refs_reloaded: bool,
+    ) -> u64 {
+        self.loaded_generation = generation;
+        if refs_reloaded {
+            self.worktrees_generation = self.worktrees_generation.wrapping_add(1);
+        } else if let Some(prev) = self.snapshots.get(&cwd) {
+            merge_worktree_statuses(&mut snapshot.refs.worktrees, &prev.refs.worktrees);
+        }
+        self.record_snapshot(cwd, snapshot);
+        self.worktrees_generation
+    }
+
+    /// Merges background worktree statuses if `cwd` and `worktrees_generation`
+    /// are still current.
+    fn apply_worktree_statuses(
+        &mut self,
+        cwd: &str,
+        worktrees_generation: u64,
+        filled: &[git::Worktree],
+    ) -> bool {
+        if self.cwd != cwd || self.worktrees_generation != worktrees_generation {
+            return false;
+        }
+        merge_worktree_statuses(&mut self.worktrees, filled);
+        if let Some(snap) = self.snapshots.get_mut(cwd) {
+            merge_worktree_statuses(&mut snap.refs.worktrees, filled);
+        }
+        true
     }
 }
 
@@ -363,9 +403,13 @@ impl BenCodeApp {
                             .then(|| snapshot.refs.worktrees.clone())
                     })
                     .flatten();
-                app.workspace_mut(cx, |cache| {
-                    cache.loaded_generation = generation;
-                    cache.record_snapshot(cwd.clone(), snapshot.clone());
+                let worktrees_generation = app.workspace_mut(cx, |cache| {
+                    cache.record_loaded_snapshot(
+                        cwd.clone(),
+                        snapshot.clone(),
+                        generation,
+                        refs_reloaded,
+                    )
                 });
                 app.apply_snapshot(cwd.clone(), snapshot, refs_reloaded, cx);
                 app.follow_agent_checkout(&cwd, cx);
@@ -401,17 +445,14 @@ impl BenCodeApp {
                             }
                         };
                         let updated = this.update(cx, |app, cx| {
-                            if app.workspace(cx).cwd != cwd
-                                || app.workspace(cx).loaded_generation != generation
-                            {
-                                return;
-                            }
                             app.workspace_state.update(cx, |cache, cx| {
-                                merge_worktree_statuses(&mut cache.worktrees, &filled);
-                                if let Some(snap) = cache.snapshots.get_mut(&cwd) {
-                                    merge_worktree_statuses(&mut snap.refs.worktrees, &filled);
+                                if cache.apply_worktree_statuses(
+                                    &cwd,
+                                    worktrees_generation,
+                                    &filled,
+                                ) {
+                                    cx.notify();
                                 }
-                                cx.notify();
                             });
                         });
                         if let Err(err) = updated {
@@ -433,6 +474,7 @@ impl BenCodeApp {
     fn show_cached_snapshot(&mut self, cwd: &str, cx: &mut Context<Self>) {
         let snapshot = self.workspace_mut(cx, |cache| {
             cache.git_error = None;
+            cache.worktrees_generation = cache.worktrees_generation.wrapping_add(1);
             cache.snapshots.get(cwd).cloned().unwrap_or_default()
         });
         self.apply_snapshot(cwd.to_string(), snapshot, true, cx);
@@ -946,5 +988,93 @@ mod tests {
         assert_eq!(current[0].unpushed, Some(2));
         assert_eq!(current[1].path, "/added");
         assert_eq!(current[1].dirty, None);
+    }
+
+    #[test]
+    fn status_only_refresh_does_not_drop_in_flight_worktree_statuses() {
+        let wt =
+            |path: &str, head: &str, dirty: Option<bool>, unpushed: Option<u64>| git::Worktree {
+                path: path.into(),
+                head: head.into(),
+                branch: Some("main".into()),
+                is_main: path == "/main",
+                locked: false,
+                prunable: false,
+                missing: false,
+                dirty,
+                unpushed,
+                status_error: None,
+            };
+        let mut cache = WorkspaceCache {
+            cwd: "/main".into(),
+            worktrees: vec![wt("/main", "aaa", None, None)],
+            ..Default::default()
+        };
+        let full_snap = Snapshot {
+            refs: RefsState {
+                worktrees: vec![wt("/main", "aaa", None, None)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let wt_gen = cache.record_loaded_snapshot("/main".into(), full_snap.clone(), 1, true);
+
+        // Status-only refresh lands while `wt_task` is still running (`refs_reloaded == false`).
+        let status_gen = cache.record_loaded_snapshot("/main".into(), full_snap, 2, false);
+        assert_eq!(status_gen, wt_gen);
+
+        let filled = vec![wt("/main", "aaa", Some(true), Some(3))];
+        assert!(cache.apply_worktree_statuses("/main", wt_gen, &filled));
+        assert_eq!(cache.worktrees[0].dirty, Some(true));
+        assert_eq!(cache.worktrees[0].unpushed, Some(3));
+        assert_eq!(cache.snapshots["/main"].refs.worktrees[0].dirty, Some(true));
+
+        // A later full refs reload invalidates the old `wt_task`.
+        let next_full = Snapshot {
+            refs: RefsState {
+                worktrees: vec![wt("/main", "bbb", None, None)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let next_gen = cache.record_loaded_snapshot("/main".into(), next_full, 3, true);
+        assert_ne!(next_gen, wt_gen);
+        assert!(!cache.apply_worktree_statuses("/main", wt_gen, &filled));
+    }
+
+    #[test]
+    fn status_only_refresh_after_worktree_fill_preserves_cached_statuses() {
+        let wt = |dirty: Option<bool>, unpushed: Option<u64>| git::Worktree {
+            path: "/main".into(),
+            head: "aaa".into(),
+            branch: Some("main".into()),
+            is_main: true,
+            locked: false,
+            prunable: false,
+            missing: false,
+            dirty,
+            unpushed,
+            status_error: None,
+        };
+        let mut cache = WorkspaceCache {
+            cwd: "/main".into(),
+            worktrees: vec![wt(None, None)],
+            ..Default::default()
+        };
+        let unfilled = Snapshot {
+            refs: RefsState {
+                worktrees: vec![wt(None, None)],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let wt_gen = cache.record_loaded_snapshot("/main".into(), unfilled.clone(), 1, true);
+        let filled = vec![wt(Some(true), Some(1))];
+        assert!(cache.apply_worktree_statuses("/main", wt_gen, &filled));
+
+        // Status-only refresh cloned refs before `wt_task` finished and lands afterwards.
+        cache.record_loaded_snapshot("/main".into(), unfilled, 2, false);
+        assert_eq!(cache.snapshots["/main"].refs.worktrees[0].dirty, Some(true));
+        assert_eq!(cache.snapshots["/main"].refs.worktrees[0].unpushed, Some(1));
     }
 }

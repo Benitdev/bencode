@@ -168,6 +168,29 @@ fn prose_parts_or_defer(
     parts
 }
 
+fn apply_background_markdown_batch(
+    markdown_cache: &mut HashMap<String, CachedMarkdown>,
+    pending_markdown: &mut HashSet<String>,
+    markdown_rev: &mut u64,
+    parsed_items: Vec<(String, String, Arc<markdown::ParsedMarkdown>)>,
+) -> bool {
+    let mut needs_relayout = false;
+    for (id, text, parsed) in parsed_items {
+        pending_markdown.remove(&id);
+        if markdown_cache
+            .get(&id)
+            .is_none_or(|entry| entry.text != text)
+        {
+            markdown_cache.insert(id, CachedMarkdown { text, parsed });
+        }
+        needs_relayout = true;
+    }
+    if needs_relayout {
+        *markdown_rev = markdown_rev.wrapping_add(1);
+    }
+    needs_relayout
+}
+
 /// Scroll and measurement state for the transcript list.
 pub struct TranscriptView {
     pub list: ListState,
@@ -1028,21 +1051,12 @@ impl BenCodeApp {
                     let Some(view) = this.transcripts.get_mut(&sid) else {
                         return;
                     };
-                    let mut changed = false;
-                    for (id, text, parsed) in parsed_items {
-                        view.pending_markdown.remove(&id);
-                        if view
-                            .markdown_cache
-                            .get(&id)
-                            .is_none_or(|entry| entry.text != text)
-                        {
-                            view.markdown_cache
-                                .insert(id, CachedMarkdown { text, parsed });
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        view.markdown_rev = view.markdown_rev.wrapping_add(1);
+                    if apply_background_markdown_batch(
+                        &mut view.markdown_cache,
+                        &mut view.pending_markdown,
+                        &mut view.markdown_rev,
+                        parsed_items,
+                    ) {
                         this.redraw_thread(&sid, cx);
                     }
                 }) {
@@ -1102,6 +1116,7 @@ impl BenCodeApp {
                 parsed: parsed.clone(),
             },
         );
+        view.markdown_rev = view.markdown_rev.wrapping_add(1);
         Some(parsed)
     }
 
@@ -1522,8 +1537,11 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::time::Duration;
 
+    use std::sync::Arc;
+
     use super::{
-        Block, CLOCK_TICK, ClockStep, SPLIT_MARKDOWN_MIN_BYTES, clock_step, prose_parts_or_defer,
+        Block, CLOCK_TICK, CachedMarkdown, ClockStep, SPLIT_MARKDOWN_MIN_BYTES,
+        apply_background_markdown_batch, clock_step, markdown, prose_parts_or_defer,
     };
     use crate::ui::spinner::{FRAME, WATCHED_FRAME};
 
@@ -1662,5 +1680,30 @@ mod tests {
         assert_eq!(parts2, 1);
         assert!(batch2.is_empty());
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn background_markdown_batch_bumps_rev_even_if_renderer_cached_block_first() {
+        let text = "word ".repeat(SPLIT_MARKDOWN_MIN_BYTES);
+        let parsed = Arc::new(markdown::ParsedMarkdown::parse(&text));
+        let mut cache = HashMap::from([(
+            "old-prose".to_string(),
+            CachedMarkdown {
+                text: text.clone(),
+                parsed: parsed.clone(),
+            },
+        )]);
+        let mut pending = HashSet::from(["old-prose".to_string()]);
+        let mut rev = 0;
+
+        let relayout = apply_background_markdown_batch(
+            &mut cache,
+            &mut pending,
+            &mut rev,
+            vec![("old-prose".to_string(), text, parsed)],
+        );
+        assert!(relayout);
+        assert_eq!(rev, 1);
+        assert!(pending.is_empty());
     }
 }
