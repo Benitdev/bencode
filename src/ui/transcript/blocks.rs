@@ -337,14 +337,13 @@ impl BenCodeApp {
         item: usize,
         ix: usize,
         part: usize,
-        folded: bool,
+        fold: Option<turns::Rail>,
         last_part: bool,
         after_line: bool,
         parsed: Arc<ParsedMarkdown>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if folded {
-            let fg = cx.theme().colors.fg;
+        if let Some(fold) = fold {
             let id = SharedString::from(format!("{}-fold-{ix}-p{part}", session.id));
             let body = markdown_part(
                 id,
@@ -354,17 +353,14 @@ impl BenCodeApp {
                 self.seg_ctx(&session.id, ix, false, cx),
                 cx,
             );
+            // The first part's branch meets its first line, past `pt_1`.
+            let above = if part == 0 { px(4.0) } else { px(0.0) };
             return div()
                 .px_4()
                 .child(
-                    div()
-                        .ml(px(7.0))
-                        .pl(px(12.0))
+                    super::activity::on_rail(body, fold, above, cx)
                         .when(part == 0, |el| el.pt_1())
-                        .when(last_part, |el| el.pb_2())
-                        .border_l_1()
-                        .border_color(muted(fg, 0.14))
-                        .child(body),
+                        .when(last_part, |el| el.pb_2()),
                 )
                 .into_any_element();
         }

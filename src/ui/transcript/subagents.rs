@@ -370,13 +370,9 @@ impl BenCodeApp {
                 .filter(|_| !turns::is_subagent(&step_blocks[block_ix]));
             self.render_step(step_trail, block_ix, active, icon, cx)
         } else {
-            let fg = cx.theme().colors.fg;
-            div()
-                .ml(px(7.0))
-                .pl(px(12.0))
-                .border_l_1()
-                .border_color(fg.opacity(0.14))
-                .child(self.render_step(step_trail, block_ix, active, None, cx))
+            let step = self.render_step(step_trail, block_ix, active, None, cx);
+            let more = step_ix + 1 < phase.steps.len();
+            super::activity::on_rail(step, turns::Rail::branch(more), px(0.0), cx)
                 .into_any_element()
         }
     }

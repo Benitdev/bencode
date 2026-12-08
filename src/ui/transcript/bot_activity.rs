@@ -110,13 +110,13 @@ impl BenCodeApp {
         Some(
             div()
                 .child(line)
-                .child(
-                    div().px_1().pb_2().children(
-                        items
-                            .into_iter()
-                            .map(|item| self.render_fold_item(session, &turn, item, cx)),
-                    ),
-                )
+                .child(div().px_1().pb_2().children({
+                    let last = items.len().saturating_sub(1);
+                    items.into_iter().enumerate().map(move |(n, item)| {
+                        let rail = turns::Rail::branch(n < last);
+                        self.render_fold_item(session, &turn, item, rail, cx)
+                    })
+                }))
                 .into_any_element(),
         )
     }

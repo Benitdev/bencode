@@ -21,7 +21,8 @@ use crate::ui::spinner;
 use super::blocks::markdown;
 use super::bot;
 use super::markdown::Tone;
-use super::turns::{self, Item, Phase, ToolState, TurnLayout, WorkKind};
+use super::rail;
+use super::turns::{self, Item, Phase, Rail, RowRails, ToolState, TurnLayout, WorkKind};
 use crate::app::{BenCodeApp, now_ms};
 use crate::db::{Block, SessionRow};
 use crate::ui::HarnessIcon;
@@ -87,6 +88,19 @@ fn small_icon(icon: IconName, color: Hsla) -> AnyElement {
         .into_any_element()
 }
 
+/// How far below a work row's top (its `py_1` included) the middle of its
+/// first line sits: where a rail's branch meets it.
+fn row_middle(cx: &App) -> Pixels {
+    px(4.0) + icon_top(RowText::LABEL, SMALL_ICON, cx) + px(SMALL_ICON / 2.0)
+}
+
+/// `body` on a fold's or a phase's rail, `above` further down than a work
+/// row's own top.
+pub(super) fn on_rail(body: AnyElement, rail: Rail, above: Pixels, cx: &App) -> gpui::Div {
+    let color = muted(cx.theme().colors.fg, 0.14);
+    rail::on_rail(body, rail, above + row_middle(cx), color)
+}
+
 /// How far below the row's top an icon `height` tall (at 100%) starts, in
 /// line with `text`, whose line box starts at the row's top
 /// (`ui::baseline`: centred, it drifted a pixel from one scale to the next).
@@ -120,10 +134,20 @@ fn icon_box(icon: AnyElement, height: f32, text: RowText, cx: &App) -> gpui::Div
         .child(icon)
 }
 
+/// How an expandable row's chevron shows once the row is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpenChevron {
+    /// In place of the icon: the way back to closing what was opened.
+    Pinned,
+    /// Only on hover, turned, the icon staying.
+    OnHover,
+}
+
 /// The 14px slot that shows an icon, or a chevron on hover / when open.
 fn icon_slot(
     icon: AnyElement,
     open: bool,
+    when_open: OpenChevron,
     expandable: bool,
     group: &str,
     text: RowText,
@@ -132,7 +156,7 @@ fn icon_slot(
     // One id in both branches, so the chevron turns as the row opens or shuts.
     let chevron = Disclosure::new(SharedString::from(format!("{group}-chevron")), open)
         .color(muted(cx.theme().colors.fg, 0.45));
-    if open {
+    if open && when_open == OpenChevron::Pinned {
         return icon_box(chevron.into_any_element(), SMALL_ICON, text, cx).into_any_element();
     }
     let group = SharedString::from(group.to_string());
@@ -272,12 +296,27 @@ impl BenCodeApp {
             .child(icon_slot(
                 icon,
                 open,
+                OpenChevron::Pinned,
                 expandable,
                 &group,
                 RowText::LABEL,
                 cx,
             ))
-            .child(label);
+            .child(label)
+            // Out of the open chevron and down to the fold's rail, so the
+            // work reads as hanging off this line.
+            .when(open, |row| {
+                let top = px(4.0) + icon_top(RowText::LABEL, SMALL_ICON, cx) + px(SMALL_ICON + 2.0);
+                // From the row's `px_4`, where the fold's rows start.
+                row.relative().child(
+                    rail::drop_line(top, muted(cx.theme().colors.fg, 0.14))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(gpui::rems(1.0))
+                        .right_0(),
+                )
+            });
         if !expandable {
             return row.into_any_element();
         }
@@ -323,6 +362,7 @@ impl BenCodeApp {
             icon_slot(
                 mark,
                 open || shown,
+                OpenChevron::Pinned,
                 expandable,
                 &group,
                 RowText::BOT_NAME,
@@ -447,9 +487,10 @@ impl BenCodeApp {
         session: &SessionRow,
         turn: &TurnLayout,
         item: usize,
+        rail: Rail,
         cx: &Context<Self>,
     ) -> AnyElement {
-        self.render_fold_item_with_parsed(session, turn, item, None, cx)
+        self.render_fold_item_with_parsed(session, turn, item, rail, None, cx)
     }
 
     pub(super) fn render_fold_item_with_parsed(
@@ -457,10 +498,10 @@ impl BenCodeApp {
         session: &SessionRow,
         turn: &TurnLayout,
         item: usize,
+        rail: Rail,
         parsed: Option<std::sync::Arc<super::markdown::ParsedMarkdown>>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let fg = cx.theme().colors.fg;
         let body = match &turn.items[item] {
             Item::Activity(group) => self.render_phase_list(Trail::of(session), group, true, cx),
             Item::Subagents(group) => {
@@ -491,40 +532,27 @@ impl BenCodeApp {
         };
         div()
             .px_4()
-            .child(
-                div()
-                    .ml(px(7.0))
-                    .pl(px(12.0))
-                    .pb_1()
-                    .border_l_1()
-                    .border_color(muted(fg, 0.14))
-                    .child(body),
-            )
+            .child(on_rail(body, rail, px(0.0), cx).pb_1())
             .into_any_element()
     }
 
     /// Wraps a virtualized activity row in the transcript's horizontal padding
-    /// and, when `folded`, the turn's fold rail.
+    /// and, in an open fold (`fold`), on the turn's fold rail.
     pub(super) fn wrap_activity_row(
         body: AnyElement,
-        folded: bool,
+        fold: Option<Rail>,
         top_gap: bool,
         last_in_fold: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if folded {
-            let fg = cx.theme().colors.fg;
+        if let Some(fold) = fold {
+            let above = if top_gap { px(4.0) } else { px(0.0) };
             div()
                 .px_4()
                 .child(
-                    div()
-                        .ml(px(7.0))
-                        .pl(px(12.0))
+                    on_rail(body, fold, above, cx)
                         .when(top_gap, |el| el.pt_1())
-                        .when(last_in_fold, |el| el.pb_1())
-                        .border_l_1()
-                        .border_color(muted(fg, 0.14))
-                        .child(body),
+                        .when(last_in_fold, |el| el.pb_1()),
                 )
                 .into_any_element()
         } else {
@@ -542,8 +570,7 @@ impl BenCodeApp {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn wrap_subagent_child(
         body: AnyElement,
-        folded: bool,
-        in_activity_phase: bool,
+        rails: RowRails,
         top_gap: bool,
         last_in_subagent: bool,
         last_in_fold: bool,
@@ -554,19 +581,11 @@ impl BenCodeApp {
         } else {
             body
         };
-        let body = if in_activity_phase {
-            let fg = cx.theme().colors.fg;
-            div()
-                .ml(px(7.0))
-                .pl(px(12.0))
-                .border_l_1()
-                .border_color(muted(fg, 0.14))
-                .child(body)
-                .into_any_element()
-        } else {
-            body
+        let body = match rails.phase {
+            Some(phase) => on_rail(body, phase, px(0.0), cx).into_any_element(),
+            None => body,
         };
-        Self::wrap_activity_row(body, folded, top_gap, last_in_fold, cx)
+        Self::wrap_activity_row(body, rails.fold, top_gap, last_in_fold, cx)
     }
 
     /// Virtualized header row for one activity phase (`Row::ActivityPhase`).
@@ -581,6 +600,7 @@ impl BenCodeApp {
         open: bool,
         top_gap: bool,
         last_in_fold: bool,
+        rails: RowRails,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(phases) = turn.phases.get(item) else {
@@ -592,7 +612,7 @@ impl BenCodeApp {
         let done = folded || turn.activity_done(item);
         let active = !done && phase_ix + 1 == phases.len();
         let header = self.render_phase_header(Trail::of(session), phase, active, open, cx);
-        Self::wrap_activity_row(header, folded, top_gap, last_in_fold, cx)
+        Self::wrap_activity_row(header, rails.fold, top_gap, last_in_fold, cx)
     }
 
     /// Virtualized row for one step of an open activity phase, or a lone step
@@ -609,6 +629,7 @@ impl BenCodeApp {
         lone: bool,
         top_gap: bool,
         last_in_fold: bool,
+        rails: RowRails,
         cx: &Context<Self>,
     ) -> AnyElement {
         let Some(phases) = turn.phases.get(item) else {
@@ -629,16 +650,10 @@ impl BenCodeApp {
                 phase_icon_for(phase.kind).filter(|_| !turns::is_subagent(&trail.blocks[block_ix]));
             self.render_step(trail, block_ix, active, icon, cx)
         } else {
-            let fg = cx.theme().colors.fg;
-            div()
-                .ml(px(7.0))
-                .pl(px(12.0))
-                .border_l_1()
-                .border_color(muted(fg, 0.14))
-                .child(self.render_step(trail, block_ix, active, None, cx))
-                .into_any_element()
+            let step = self.render_step(trail, block_ix, active, None, cx);
+            on_rail(step, rails.phase.unwrap_or(Rail::Through), px(0.0), cx).into_any_element()
         };
-        Self::wrap_activity_row(body, folded, top_gap, last_in_fold, cx)
+        Self::wrap_activity_row(body, rails.fold, top_gap, last_in_fold, cx)
     }
 
     pub(super) fn render_phase_list(
@@ -707,8 +722,29 @@ impl BenCodeApp {
                     cx,
                 );
             }))
-            .child(icon_slot(icon, open, true, &group, RowText::LABEL, cx))
+            .child(icon_slot(
+                icon,
+                open,
+                OpenChevron::OnHover,
+                true,
+                &group,
+                RowText::LABEL,
+                cx,
+            ))
             .child(label)
+            // Out of the open phase's icon down to its steps' rail, matching
+            // the fold line's drop_line.
+            .when(open, |row| {
+                let top = px(4.0) + icon_top(RowText::LABEL, SMALL_ICON, cx) + px(SMALL_ICON + 2.0);
+                row.relative().child(
+                    rail::drop_line(top, muted(fg, 0.14))
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .right_0(),
+                )
+            })
             .into_any_element()
     }
 
@@ -721,7 +757,6 @@ impl BenCodeApp {
         active: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let fg = cx.theme().colors.fg;
         if phase.headline.is_none() && phase.steps.len() == 1 {
             // A lone call the agent never introduced is not a group. A run
             // brings its own figure.
@@ -741,19 +776,11 @@ impl BenCodeApp {
             .min_w_0()
             .child(header)
             .when(open, |el| {
-                el.child(
-                    div()
-                        .ml(px(7.0))
-                        .pl(px(12.0))
-                        .border_l_1()
-                        .border_color(muted(fg, 0.14))
-                        .children(
-                            phase
-                                .steps
-                                .iter()
-                                .map(|&ix| self.render_step(trail, ix, active, None, cx)),
-                        ),
-                )
+                let last = phase.steps.len().saturating_sub(1);
+                el.children(phase.steps.iter().enumerate().map(|(n, &ix)| {
+                    let step = self.render_step(trail, ix, active, None, cx);
+                    on_rail(step, Rail::branch(n < last), px(0.0), cx)
+                }))
             })
             .into_any_element()
     }

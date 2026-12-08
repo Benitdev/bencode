@@ -1271,6 +1271,141 @@ pub struct SubagentLayout<'a> {
     pub active: bool,
 }
 
+/// How a row meets a rail:
+/// the spine runs down the rows and each entry branches off it on a curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rail {
+    /// The spine runs through, and this row branches off it.
+    Branch,
+    /// The row branches off where the spine ends.
+    Last,
+    /// The spine runs past a row that is part of the entry above.
+    Through,
+    /// Below the last branch: no spine.
+    Off,
+}
+
+impl Rail {
+    /// A branch for an entry, the last when nothing branches after it.
+    pub fn branch(more: bool) -> Self {
+        if more { Self::Branch } else { Self::Last }
+    }
+
+    /// A row inside an entry: the spine runs on only to a later branch.
+    pub fn through(more: bool) -> Self {
+        if more { Self::Through } else { Self::Off }
+    }
+}
+
+/// The rails a virtualized row sits on: its turn's open fold, and the
+/// activity phase it is a step of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RowRails {
+    pub fold: Option<Rail>,
+    pub phase: Option<Rail>,
+}
+
+/// The turn of a row drawn inside its turn's open fold.
+fn folded_turn(row: &Row) -> Option<usize> {
+    match row {
+        Row::FoldItem { turn, .. } => Some(*turn),
+        Row::ActivityPhase { turn, folded, .. }
+        | Row::ActivityStep { turn, folded, .. }
+        | Row::ProseBlock { turn, folded, .. }
+        | Row::Subagent { turn, folded, .. }
+        | Row::SubagentPhase { turn, folded, .. }
+        | Row::SubagentStep { turn, folded, .. }
+        | Row::SubagentReport { turn, folded, .. } => folded.then_some(*turn),
+        _ => None,
+    }
+}
+
+/// A row that starts an entry of a fold, and so branches off its rail.
+fn heads_fold_entry(row: &Row) -> bool {
+    match row {
+        Row::FoldItem { .. } | Row::ActivityPhase { .. } | Row::Subagent { .. } => true,
+        Row::ActivityStep { lone, .. } => *lone,
+        Row::ProseBlock { part, .. } => *part == 0,
+        _ => false,
+    }
+}
+
+/// A row of an open subagent drawn under the activity step that ran it.
+fn under_phase_step(row: &Row) -> bool {
+    matches!(
+        row,
+        Row::SubagentPhase {
+            in_activity_phase: true,
+            ..
+        } | Row::SubagentStep {
+            in_activity_phase: true,
+            ..
+        } | Row::SubagentReport {
+            in_activity_phase: true,
+            ..
+        }
+    )
+}
+
+/// Whether another step of the same open phase follows row `ix`, past the
+/// rows of a subagent the step ran.
+fn phase_step_follows(rows: &[Row], ix: usize, turn: usize, item: usize) -> bool {
+    rows[ix + 1..]
+        .iter()
+        .find(|row| !under_phase_step(row))
+        .is_some_and(|row| {
+            matches!(row, Row::ActivityStep { turn: t, item: i, lone: false, .. }
+                if *t == turn && *i == item)
+        })
+}
+
+/// The rails row `ix` sits on, from the rows around it: a fold's spine
+/// ends at its last entry, a phase's at its last step.
+pub fn row_rails(rows: &[Row], ix: usize) -> RowRails {
+    let Some(row) = rows.get(ix) else {
+        return RowRails::default();
+    };
+    let fold = folded_turn(row).map(|turn| {
+        let more = rows[ix + 1..]
+            .iter()
+            .take_while(|row| folded_turn(row) == Some(turn))
+            .any(heads_fold_entry);
+        if heads_fold_entry(row) {
+            Rail::branch(more)
+        } else {
+            Rail::through(more)
+        }
+    });
+    let phase = match row {
+        Row::ActivityStep {
+            turn,
+            item,
+            lone: false,
+            ..
+        } => Some(Rail::branch(phase_step_follows(rows, ix, *turn, *item))),
+        Row::SubagentPhase {
+            turn,
+            item,
+            in_activity_phase: true,
+            ..
+        }
+        | Row::SubagentStep {
+            turn,
+            item,
+            in_activity_phase: true,
+            ..
+        }
+        | Row::SubagentReport {
+            turn,
+            item,
+            in_activity_phase: true,
+            ..
+        } => Some(Rail::through(phase_step_follows(rows, ix, *turn, *item))),
+        _ => None,
+    };
+    RowRails { fold, phase }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn emit_subagent_children(
     t: usize,
@@ -1709,6 +1844,109 @@ pub fn build_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn phase_row(phase: usize, open: bool) -> Row {
+        Row::ActivityPhase {
+            turn: 0,
+            item: 0,
+            phase,
+            folded: true,
+            open,
+            top_gap: phase > 0,
+            last_in_fold: false,
+        }
+    }
+
+    fn step_row(phase: usize, step: usize, lone: bool) -> Row {
+        Row::ActivityStep {
+            turn: 0,
+            item: 0,
+            phase,
+            step,
+            folded: true,
+            lone,
+            top_gap: false,
+            last_in_fold: false,
+        }
+    }
+
+    fn rails(rows: &[Row]) -> Vec<RowRails> {
+        (0..rows.len()).map(|ix| row_rails(rows, ix)).collect()
+    }
+
+    #[test]
+    fn a_folds_spine_ends_at_its_last_entry() {
+        use Rail::*;
+        let rows = vec![
+            Row::FoldLine { turn: 0 },
+            phase_row(0, false),
+            phase_row(1, true),
+            step_row(1, 0, false),
+            step_row(1, 1, false),
+            Row::Footer { turn: 0 },
+        ];
+        let fold: Vec<_> = rails(&rows).iter().map(|r| r.fold).collect();
+        assert_eq!(
+            fold,
+            [None, Some(Branch), Some(Last), Some(Off), Some(Off), None]
+        );
+    }
+
+    #[test]
+    fn a_phases_spine_ends_at_its_last_step() {
+        use Rail::*;
+        let rows = vec![
+            phase_row(0, true),
+            step_row(0, 0, false),
+            step_row(0, 1, false),
+            phase_row(1, false),
+            step_row(2, 0, true),
+        ];
+        let got = rails(&rows);
+        let phase: Vec<_> = got.iter().map(|r| r.phase).collect();
+        assert_eq!(phase, [None, Some(Branch), Some(Last), None, None]);
+        let fold: Vec<_> = got.iter().map(|r| r.fold).collect();
+        assert_eq!(
+            fold,
+            [
+                Some(Branch),
+                Some(Through),
+                Some(Through),
+                Some(Branch),
+                Some(Last)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subagent_under_a_step_carries_the_phase_spine_to_the_next_step() {
+        use Rail::*;
+        let child = Row::SubagentStep {
+            turn: 0,
+            item: 0,
+            block: 3,
+            phase: 0,
+            step: 0,
+            lone: true,
+            folded: true,
+            in_activity_phase: true,
+            top_gap: false,
+            last_in_subagent: true,
+            last_in_fold: false,
+        };
+        let rows = vec![
+            phase_row(0, true),
+            step_row(0, 0, false),
+            child.clone(),
+            step_row(0, 1, false),
+            child,
+        ];
+        let phase: Vec<_> = rails(&rows).iter().map(|r| r.phase).collect();
+        assert_eq!(
+            phase,
+            [None, Some(Branch), Some(Through), Some(Last), Some(Off)]
+        );
+    }
 
     #[test]
     fn metric_counts_read_like_intl_compact() {

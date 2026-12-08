@@ -14,6 +14,7 @@ pub mod markdown;
 mod outline;
 pub mod outline_model;
 mod provider_switch;
+mod rail;
 mod review_card;
 mod room;
 pub mod selection;
@@ -1138,6 +1139,7 @@ impl BenCodeApp {
             return div().into_any_element();
         };
         let turn_of = |t: usize| &view.turns[t];
+        let rails = turns::row_rails(&view.rows, ix);
         // Markdown cannot paint single words, so the row of the current find
         // match is tinted instead (user messages paint their words).
         let find_hit = view.find_block.is_some_and(|block| {
@@ -1166,7 +1168,15 @@ impl BenCodeApp {
             }
             Row::FoldLine { turn } => self.render_fold_line(session, turn_of(*turn), cx),
             Row::FoldItem { turn, item, .. } => {
-                self.render_fold_item_with_parsed(session, turn_of(*turn), *item, shared_prose, cx)
+                let rail = rails.fold.unwrap_or(turns::Rail::Through);
+                self.render_fold_item_with_parsed(
+                    session,
+                    turn_of(*turn),
+                    *item,
+                    rail,
+                    shared_prose,
+                    cx,
+                )
             }
             Row::ActivityPhase {
                 turn,
@@ -1185,6 +1195,7 @@ impl BenCodeApp {
                 *open,
                 *top_gap,
                 *last_in_fold,
+                rails,
                 cx,
             ),
             Row::ActivityStep {
@@ -1206,6 +1217,7 @@ impl BenCodeApp {
                 *lone,
                 *top_gap,
                 *last_in_fold,
+                rails,
                 cx,
             ),
             Row::Subagent {
@@ -1219,14 +1231,12 @@ impl BenCodeApp {
                 let mut trail = activity::Trail::of(session);
                 trail.virtualized = true;
                 let body = self.render_subagent_header_row(trail, *block, active, cx);
-                Self::wrap_activity_row(body, *folded, false, *last_in_fold, cx)
+                Self::wrap_activity_row(body, rails.fold, false, *last_in_fold, cx)
             }
             Row::SubagentPhase {
                 block,
                 phase,
                 open,
-                folded,
-                in_activity_phase,
                 top_gap,
                 last_in_subagent,
                 last_in_fold,
@@ -1246,8 +1256,7 @@ impl BenCodeApp {
                     );
                     Self::wrap_subagent_child(
                         row,
-                        *folded,
-                        *in_activity_phase,
+                        rails,
                         *top_gap,
                         *last_in_subagent,
                         *last_in_fold,
@@ -1262,8 +1271,6 @@ impl BenCodeApp {
                 phase,
                 step,
                 lone,
-                folded,
-                in_activity_phase,
                 top_gap,
                 last_in_subagent,
                 last_in_fold,
@@ -1284,8 +1291,7 @@ impl BenCodeApp {
                     );
                     Self::wrap_subagent_child(
                         row,
-                        *folded,
-                        *in_activity_phase,
+                        rails,
                         *top_gap,
                         *last_in_subagent,
                         *last_in_fold,
@@ -1297,8 +1303,6 @@ impl BenCodeApp {
             }
             Row::SubagentReport {
                 block,
-                folded,
-                in_activity_phase,
                 last_in_fold,
                 ..
             } => {
@@ -1314,15 +1318,7 @@ impl BenCodeApp {
                         cached.failed,
                         cx,
                     );
-                    Self::wrap_subagent_child(
-                        row,
-                        *folded,
-                        *in_activity_phase,
-                        false,
-                        true,
-                        *last_in_fold,
-                        cx,
-                    )
+                    Self::wrap_subagent_child(row, rails, false, true, *last_in_fold, cx)
                 } else {
                     div().into_any_element()
                 }
@@ -1332,7 +1328,6 @@ impl BenCodeApp {
                 item,
                 block,
                 part,
-                folded,
                 last_part,
                 ..
             } => {
@@ -1355,7 +1350,7 @@ impl BenCodeApp {
                     *item,
                     *block,
                     *part,
-                    *folded,
+                    rails.fold,
                     *last_part,
                     after_line,
                     parsed,
