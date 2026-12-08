@@ -108,19 +108,14 @@ impl WorkspaceCache {
         self.snapshots.get(cwd)?.refs.root.as_deref()
     }
 
-    /// Uncommitted lines in `project` as of its last snapshot, so the rail
-    /// can show stats for projects other than the open one.
+    /// Uncommitted lines in `project` as of its last snapshot (`HEAD` -> worktree),
+    /// matching `git::diff_stats`.
     pub fn cached_diff_stats(&self, project: &str) -> Option<(usize, usize)> {
         let (_, snapshot) = self
             .snapshots
             .iter()
             .find(|(cwd, _)| crate::app::same_project_path(cwd, project))?;
-        let files = snapshot
-            .status
-            .staged
-            .iter()
-            .chain(&snapshot.status.unstaged);
-        Some(files.fold((0, 0), |(add, del), f| {
+        Some(snapshot.changes.iter().fold((0, 0), |(add, del), f| {
             (add + f.additions, del + f.deletions)
         }))
     }
@@ -271,6 +266,22 @@ fn joined<T: Default>(handle: ScopedJoinHandle<'_, T>, what: &str) -> T {
     })
 }
 
+/// Merges async status results (`dirty`, `unpushed`, `missing`, `status_error`)
+/// into `current` only for entries still matching by `(path, head)`.
+fn merge_worktree_statuses(current: &mut [git::Worktree], filled: &[git::Worktree]) {
+    for tree in current.iter_mut() {
+        if let Some(updated) = filled
+            .iter()
+            .find(|u| u.path == tree.path && u.head == tree.head)
+        {
+            tree.missing = updated.missing;
+            tree.dirty = updated.dirty;
+            tree.unpushed = updated.unpushed;
+            tree.status_error = updated.status_error.clone();
+        }
+    }
+}
+
 impl BenCodeApp {
     /// The open folder's snapshot (a model: `workspace_state`).
     pub fn workspace<'a>(&self, cx: &'a gpui::App) -> &'a WorkspaceCache {
@@ -390,13 +401,15 @@ impl BenCodeApp {
                             }
                         };
                         let updated = this.update(cx, |app, cx| {
-                            if app.workspace(cx).cwd != cwd {
+                            if app.workspace(cx).cwd != cwd
+                                || app.workspace(cx).loaded_generation != generation
+                            {
                                 return;
                             }
                             app.workspace_state.update(cx, |cache, cx| {
-                                cache.worktrees = filled.clone();
+                                merge_worktree_statuses(&mut cache.worktrees, &filled);
                                 if let Some(snap) = cache.snapshots.get_mut(&cwd) {
-                                    snap.refs.worktrees = filled;
+                                    merge_worktree_statuses(&mut snap.refs.worktrees, &filled);
                                 }
                                 cx.notify();
                             });
@@ -874,5 +887,64 @@ mod tests {
     fn remote_paths_attempt_sync_info_read() {
         assert!(can_read_sync_info("remote://box/repo"));
         assert!(!can_read_sync_info("/definitely-missing-bencode-path"));
+    }
+
+    #[test]
+    fn cached_diff_stats_uses_combined_head_changes() {
+        let mut cache = WorkspaceCache::default();
+        let staged_change = git::GitFileChange {
+            path: "a.rs".into(),
+            status: git::GitFileStatus::Modified,
+            additions: 1,
+            deletions: 1,
+        };
+        cache.record_snapshot(
+            "/repo".into(),
+            Snapshot {
+                status: git::GitDetailedStatus {
+                    staged: vec![staged_change.clone()],
+                    unstaged: vec![staged_change],
+                    ..Default::default()
+                },
+                changes: Vec::new(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(cache.cached_diff_stats("/repo"), Some((0, 0)));
+    }
+
+    #[test]
+    fn merge_worktree_statuses_keeps_newer_list_membership() {
+        let wt = |path: &str, head: &str, dirty: Option<bool>| git::Worktree {
+            path: path.into(),
+            head: head.into(),
+            branch: Some("main".into()),
+            is_main: path == "/main",
+            locked: false,
+            prunable: false,
+            missing: false,
+            dirty,
+            unpushed: None,
+            status_error: None,
+        };
+        let mut current = vec![wt("/main", "aaa", None), wt("/added", "bbb", None)];
+        let stale_filled = vec![
+            git::Worktree {
+                dirty: Some(true),
+                unpushed: Some(2),
+                ..wt("/main", "aaa", Some(true))
+            },
+            wt("/removed", "ccc", Some(false)),
+            git::Worktree {
+                dirty: Some(true),
+                ..wt("/added", "old_head", Some(true))
+            },
+        ];
+        merge_worktree_statuses(&mut current, &stale_filled);
+        assert_eq!(current.len(), 2);
+        assert_eq!(current[0].dirty, Some(true));
+        assert_eq!(current[0].unpushed, Some(2));
+        assert_eq!(current[1].path, "/added");
+        assert_eq!(current[1].dirty, None);
     }
 }

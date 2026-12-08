@@ -247,37 +247,13 @@ impl RepoBase {
             });
             let remotes = remote_names(cwd);
             let raw_refs = refs_handle.join().unwrap_or_default();
-            let mut refs_bytes = Vec::with_capacity(raw_refs.len());
-            let mut local_branches = Vec::new();
-            let mut remote_branches = Vec::new();
-            let mut remote_oids = Vec::new();
-            let mut remote_head_symrefs: Vec<(String, String)> = Vec::new();
-            let text = String::from_utf8_lossy(&raw_refs);
-            for line in text.lines() {
-                let (head_part, symref) = line.split_once('\t').unwrap_or((line, ""));
-                if !head_part.is_empty() {
-                    refs_bytes.extend_from_slice(head_part.as_bytes());
-                    refs_bytes.push(b'\n');
-                }
-                if let Some((oid, refname)) = head_part.split_once(' ') {
-                    if let Some(name) = refname.strip_prefix("refs/heads/") {
-                        local_branches.push(name.to_string());
-                    } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
-                        if name.ends_with("/HEAD") && !symref.is_empty() {
-                            remote_head_symrefs.push((refname.to_string(), symref.to_string()));
-                        } else if !name.ends_with("/HEAD") {
-                            remote_oids.push(oid.to_string());
-                        }
-                        remote_branches.push(name.to_string());
-                    }
-                }
-            }
+            let parsed_refs = parse_for_each_ref(&raw_refs);
             let picked = pick_remote(&remotes);
             let default_branch = default_branch_from_refs(
                 picked.as_deref(),
-                &local_branches,
-                &remote_branches,
-                &remote_head_symrefs,
+                &parsed_refs.local_branches,
+                &parsed_refs.remote_branches,
+                &parsed_refs.remote_head_symrefs,
             );
             let upstream = match header {
                 Some(h) => h.upstream.clone(),
@@ -287,10 +263,10 @@ impl RepoBase {
                 remotes,
                 upstream,
                 default_branch,
-                refs_bytes,
-                local_branches,
-                remote_branches,
-                remote_oids,
+                refs_bytes: parsed_refs.refs_bytes,
+                local_branches: parsed_refs.local_branches,
+                remote_branches: parsed_refs.remote_branches,
+                remote_oids: parsed_refs.remote_oids,
             }
         })
     }
@@ -304,6 +280,55 @@ impl RepoBase {
         self.remote()
             .zip(self.default_branch.as_ref())
             .map(|(r, b)| format!("{r}/{b}"))
+    }
+}
+
+struct ParsedForEachRef {
+    refs_bytes: Vec<u8>,
+    local_branches: Vec<String>,
+    remote_branches: Vec<String>,
+    remote_oids: Vec<String>,
+    remote_head_symrefs: Vec<(String, String)>,
+}
+
+fn parse_for_each_ref(raw_refs: &[u8]) -> ParsedForEachRef {
+    let mut refs_bytes = Vec::with_capacity(raw_refs.len());
+    let mut local_branches = Vec::new();
+    let mut remote_branches = Vec::new();
+    let mut remote_oids = Vec::new();
+    let mut remote_head_symrefs: Vec<(String, String)> = Vec::new();
+    for line in raw_refs.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let tab = line.iter().position(|b| *b == b'\t');
+        let (head_bytes, symref_bytes) = match tab {
+            Some(pos) => (&line[..pos], &line[pos + 1..]),
+            None => (line, &[][..]),
+        };
+        if !head_bytes.is_empty() {
+            refs_bytes.extend_from_slice(head_bytes);
+            refs_bytes.push(b'\n');
+        }
+        let head_str = String::from_utf8_lossy(head_bytes);
+        if let Some((oid, refname)) = head_str.split_once(' ') {
+            if let Some(name) = refname.strip_prefix("refs/heads/") {
+                local_branches.push(name.to_string());
+            } else if let Some(name) = refname.strip_prefix("refs/remotes/") {
+                if name.ends_with("/HEAD") && !symref_bytes.is_empty() {
+                    let symref = String::from_utf8_lossy(symref_bytes).into_owned();
+                    remote_head_symrefs.push((refname.to_string(), symref));
+                } else if !name.ends_with("/HEAD") {
+                    remote_oids.push(oid.to_string());
+                }
+                remote_branches.push(name.to_string());
+            }
+        }
+    }
+    ParsedForEachRef {
+        refs_bytes,
+        local_branches,
+        remote_branches,
+        remote_oids,
+        remote_head_symrefs,
     }
 }
 
@@ -1005,5 +1030,29 @@ mod tests {
         // A prefix that is not `cwd`'s tail (a symlinked folder) keeps `cwd`.
         assert_eq!(strip_prefix_dirs("/link", "real/"), "/link");
         assert_eq!(strip_prefix_dirs("/xsub", "sub/"), "/xsub");
+    }
+
+    #[test]
+    fn parse_for_each_ref_preserves_non_utf8_bytes_for_fingerprint() {
+        let raw = b"0123abcd refs/heads/bad\xffname\t\n\
+                    4567ef01 refs/remotes/origin/HEAD\trefs/remotes/origin/main\n\
+                    89abcdef refs/remotes/origin/main\t\n";
+        let parsed = parse_for_each_ref(raw);
+        assert_eq!(
+            parsed.refs_bytes,
+            b"0123abcd refs/heads/bad\xffname\n\
+              4567ef01 refs/remotes/origin/HEAD\n\
+              89abcdef refs/remotes/origin/main\n"
+        );
+        assert_eq!(parsed.local_branches, vec!["bad\u{fffd}name"]);
+        assert_eq!(parsed.remote_branches, vec!["origin/HEAD", "origin/main"]);
+        assert_eq!(parsed.remote_oids, vec!["89abcdef"]);
+        assert_eq!(
+            parsed.remote_head_symrefs,
+            vec![(
+                "refs/remotes/origin/HEAD".to_string(),
+                "refs/remotes/origin/main".to_string()
+            )]
+        );
     }
 }

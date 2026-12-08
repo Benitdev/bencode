@@ -120,6 +120,12 @@ pub fn record_step(session: &mut SessionRow, call_id: &str, step: &AgentStep) {
             }
         }
     }
+    let next_rev = run
+        .get("stepsRev")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+        .saturating_add(1);
+    run.insert("stepsRev".into(), json!(next_rev));
 }
 
 /// The model the run reports for itself, which may differ from its parent's.
@@ -171,28 +177,37 @@ pub fn last_message_text(block: &Block) -> Option<&str> {
         .and_then(|row| row.get("text").and_then(Value::as_str))
 }
 
+/// Monotonic write revision bumped by `record_step` on every step add/update.
+pub fn steps_rev(block: &Block) -> Option<u64> {
+    block.extra.get(META)?.get("stepsRev")?.as_u64()
+}
+
 /// Fast hash of a subagent block's mirrored steps and report for `LayoutKey`.
 pub fn steps_fingerprint(block: &Block) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
     let slice = steps_slice(block);
-    slice.len().hash(&mut hasher);
-    for row in slice {
-        row.get("id").and_then(Value::as_str).hash(&mut hasher);
-        row.get("kind").and_then(Value::as_str).hash(&mut hasher);
-        row.get("status").and_then(Value::as_str).hash(&mut hasher);
-        row.get("text")
-            .and_then(Value::as_str)
-            .map(str::len)
-            .hash(&mut hasher);
-        row.get("detail")
-            .and_then(Value::as_str)
-            .map(str::len)
-            .hash(&mut hasher);
+    let detail = crate::ui::transcript::turns::tool_detail(block);
+    if let Some(rev) = steps_rev(block) {
+        1u8.hash(&mut hasher);
+        rev.hash(&mut hasher);
+        slice.len().hash(&mut hasher);
+        detail.hash(&mut hasher);
+    } else {
+        0u8.hash(&mut hasher);
+        slice.len().hash(&mut hasher);
+        for row in slice {
+            row.get("id").and_then(Value::as_str).hash(&mut hasher);
+            row.get("kind").and_then(Value::as_str).hash(&mut hasher);
+            row.get("toolKind")
+                .and_then(Value::as_str)
+                .hash(&mut hasher);
+            row.get("status").and_then(Value::as_str).hash(&mut hasher);
+            row.get("text").and_then(Value::as_str).hash(&mut hasher);
+            row.get("detail").and_then(Value::as_str).hash(&mut hasher);
+        }
+        detail.hash(&mut hasher);
     }
-    crate::ui::transcript::turns::tool_detail(block)
-        .map(str::len)
-        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -514,5 +529,53 @@ mod tests {
             status_line_for_block(&s.blocks[0], true),
             status_line(true, &parsed)
         );
+    }
+
+    #[test]
+    fn steps_fingerprint_detects_equal_length_and_tool_kind_updates() {
+        let mut s = agent_session();
+        let initial_step = AgentStep {
+            id: "s1".into(),
+            kind: StepKind::Tool,
+            text: "read".into(),
+            tool_name: Some("Read".into()),
+            status: Some("running".into()),
+            detail: Some("a.rs".into()),
+        };
+        record_step(&mut s, "a1", &initial_step);
+        let fp1 = steps_fingerprint(&s.blocks[0]);
+        assert_eq!(steps_rev(&s.blocks[0]), Some(1));
+
+        // Same lengths for text and detail, different content.
+        let mut same_len = initial_step.clone();
+        same_len.text = "edit".into();
+        same_len.detail = Some("b.rs".into());
+        record_step(&mut s, "a1", &same_len);
+        let fp2 = steps_fingerprint(&s.blocks[0]);
+        assert_ne!(fp1, fp2);
+        assert_eq!(steps_rev(&s.blocks[0]), Some(2));
+
+        // Only tool_name / toolKind changes.
+        same_len.tool_name = Some("Edit".into());
+        record_step(&mut s, "a1", &same_len);
+        let fp3 = steps_fingerprint(&s.blocks[0]);
+        assert_ne!(fp2, fp3);
+
+        // Legacy block without stepsRev still detects equal-length edits & toolKind changes.
+        let mut legacy = (*s.blocks[0]).clone();
+        if let Some(meta) = legacy.extra.get_mut(META).and_then(Value::as_object_mut) {
+            meta.remove("stepsRev");
+        }
+        let legacy_fp1 = steps_fingerprint(&legacy);
+        if let Some(arr) = legacy
+            .extra
+            .get_mut(META)
+            .and_then(|m| m.get_mut("steps"))
+            .and_then(Value::as_array_mut)
+            && let Some(obj) = arr[0].as_object_mut()
+        {
+            obj.insert("text".into(), json!("xxxx"));
+        }
+        assert_ne!(legacy_fp1, steps_fingerprint(&legacy));
     }
 }

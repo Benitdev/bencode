@@ -407,12 +407,13 @@ impl BenCodeApp {
 
     /// An item of a turn: activity renders as phases, blocks as themselves.
     /// `after_line`: the row just above is the turn's status line.
-    pub(super) fn render_turn_item(
+    pub(super) fn render_turn_item_with_parsed(
         &self,
         session: &SessionRow,
         turn: &TurnLayout,
         item: usize,
         after_line: bool,
+        parsed: Option<std::sync::Arc<super::markdown::ParsedMarkdown>>,
         cx: &Context<Self>,
     ) -> AnyElement {
         match &turn.items[item] {
@@ -439,7 +440,7 @@ impl BenCodeApp {
                             Some(Item::Activity(_) | Item::Subagents(_))
                         );
                 let live = turn.live && *ix + 1 == session.blocks.len();
-                self.render_block(session, *ix, live, turn.live, under_work, cx)
+                self.render_block_with_parsed(session, *ix, live, turn.live, under_work, parsed, cx)
             }
         }
     }
@@ -452,6 +453,17 @@ impl BenCodeApp {
         item: usize,
         cx: &Context<Self>,
     ) -> AnyElement {
+        self.render_fold_item_with_parsed(session, turn, item, None, cx)
+    }
+
+    pub(super) fn render_fold_item_with_parsed(
+        &self,
+        session: &SessionRow,
+        turn: &TurnLayout,
+        item: usize,
+        parsed: Option<std::sync::Arc<super::markdown::ParsedMarkdown>>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let fg = cx.theme().colors.fg;
         let body = match &turn.items[item] {
             Item::Activity(group) => self.render_phase_list(Trail::of(session), group, true, cx),
@@ -459,19 +471,26 @@ impl BenCodeApp {
                 self.render_subagent_stack(Trail::of(session), group, false, cx)
             }
             Item::Block(ix) => {
-                let text = turns::text(&session.blocks[*ix]).to_string();
+                let text = turns::text(&session.blocks[*ix]);
                 let id = SharedString::from(format!("{}-fold-{ix}", session.id));
-                div()
-                    .py_1()
-                    .child(markdown(
+                let rendered = match parsed.filter(|_| crate::bots::bot_reaction(text).is_none()) {
+                    Some(parsed) => super::blocks::markdown_parsed(
                         id,
-                        &text,
-                        None,
-                        Tone::Fold,
+                        parsed,
+                        super::markdown::Tone::Fold,
                         self.seg_ctx(&session.id, *ix, false, cx),
                         cx,
-                    ))
-                    .into_any_element()
+                    ),
+                    None => markdown(
+                        id,
+                        text,
+                        None,
+                        super::markdown::Tone::Fold,
+                        self.seg_ctx(&session.id, *ix, false, cx),
+                        cx,
+                    ),
+                };
+                div().py_1().child(rendered).into_any_element()
             }
         };
         div()

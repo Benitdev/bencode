@@ -121,12 +121,51 @@ struct CachedMarkdown {
 struct CachedSubagent {
     fingerprint: u64,
     raw_len: usize,
+    steps_rev: Option<u64>,
     active: bool,
     failed: bool,
     state: turns::ToolState,
     steps: Vec<Arc<Block>>,
     phases: Vec<turns::Phase>,
     report: Option<String>,
+}
+
+fn prose_parts_or_defer(
+    block: &Block,
+    turn_ix: usize,
+    turns_len: usize,
+    can_defer_md: bool,
+    cache: &mut HashMap<String, CachedMarkdown>,
+    pending_set: &mut HashSet<String>,
+    pending_md: &mut Vec<(String, String)>,
+) -> usize {
+    let text = turns::text(block);
+    if text.len() < SPLIT_MARKDOWN_MIN_BYTES || crate::bots::bot_reaction(text).is_some() {
+        return 1;
+    }
+    if let Some(entry) = cache.get(&block.id)
+        && entry.text == text
+    {
+        pending_set.remove(&block.id);
+        return entry.parsed.blocks.len().max(1);
+    }
+    if can_defer_md && turn_ix + EAGER_SPLIT_TAIL_TURNS < turns_len {
+        if pending_set.insert(block.id.clone()) {
+            pending_md.push((block.id.clone(), text.to_string()));
+        }
+        return 1;
+    }
+    let parsed = Arc::new(markdown::ParsedMarkdown::parse(text));
+    let parts = parsed.blocks.len().max(1);
+    pending_set.remove(&block.id);
+    cache.insert(
+        block.id.clone(),
+        CachedMarkdown {
+            text: text.to_string(),
+            parsed,
+        },
+    );
+    parts
 }
 
 /// Scroll and measurement state for the transcript list.
@@ -139,7 +178,7 @@ pub struct TranscriptView {
     /// Pre-parsed markdown blocks for long settled prose messages, by block id.
     markdown_cache: HashMap<String, CachedMarkdown>,
     markdown_rev: u64,
-    parsing_markdown: bool,
+    pending_markdown: HashSet<String>,
     /// Pre-computed phases and step blocks for currently open subagent runs.
     subagent_cache: HashMap<String, CachedSubagent>,
     /// The thread's shape the rows were built for.
@@ -207,7 +246,7 @@ impl Default for TranscriptView {
             rows: Vec::new(),
             markdown_cache: HashMap::new(),
             markdown_rev: 0,
-            parsing_markdown: false,
+            pending_markdown: HashSet::new(),
             subagent_cache: HashMap::new(),
             layout_key: None,
             find_block: None,
@@ -735,10 +774,18 @@ impl BenCodeApp {
                                     continue;
                                 }
                                 let raw_steps = crate::app::subagents::steps_slice(block);
+                                let current_rev = crate::app::subagents::steps_rev(block);
                                 let mut updated_cached = None;
                                 if let Some(existing) = view.subagent_cache.get_mut(&block.id)
                                     && existing.raw_len > 0
                                     && raw_steps.len() > existing.raw_len
+                                    && existing.steps_rev.zip(current_rev).is_some_and(
+                                        |(old, new)| {
+                                            new == old.saturating_add(
+                                                (raw_steps.len() - existing.raw_len) as u64,
+                                            )
+                                        },
+                                    )
                                 {
                                     for val in &raw_steps[existing.raw_len..] {
                                         if let Some(step) =
@@ -753,6 +800,7 @@ impl BenCodeApp {
                                     existing.phases = turns::build_phases(&existing.steps, &all);
                                     existing.fingerprint = fingerprint;
                                     existing.raw_len = raw_steps.len();
+                                    existing.steps_rev = current_rev;
                                     existing.active = active;
                                     existing.failed = failed;
                                     existing.state = state;
@@ -775,6 +823,7 @@ impl BenCodeApp {
                                         CachedSubagent {
                                             fingerprint,
                                             raw_len: raw_steps.len(),
+                                            steps_rev: current_rev,
                                             active,
                                             failed,
                                             state,
@@ -791,9 +840,9 @@ impl BenCodeApp {
                         .retain(|id, _| open_subagent_ids.contains(id));
 
                     let cache = &mut view.markdown_cache;
+                    let pending_set = &mut view.pending_markdown;
                     let subagent_cache = &view.subagent_cache;
                     let turns_len = turns.len();
-                    let defer_older = can_defer_md && !view.parsing_markdown;
                     let rows = turns::build_rows_full(
                         &s.blocks,
                         &turns,
@@ -801,32 +850,15 @@ impl BenCodeApp {
                         phase_open,
                         collapse_tool_groups,
                         |turn_ix, ix| {
-                            let block = &s.blocks[ix];
-                            let text = turns::text(block);
-                            if text.len() < SPLIT_MARKDOWN_MIN_BYTES
-                                || crate::bots::bot_reaction(text).is_some()
-                            {
-                                return 1;
-                            }
-                            if let Some(entry) = cache.get(&block.id)
-                                && entry.text == text
-                            {
-                                return entry.parsed.blocks.len().max(1);
-                            }
-                            if defer_older && turn_ix + EAGER_SPLIT_TAIL_TURNS < turns_len {
-                                pending_md.push((block.id.clone(), text.to_string()));
-                                return 1;
-                            }
-                            let parsed = Arc::new(markdown::ParsedMarkdown::parse(text));
-                            let parts = parsed.blocks.len().max(1);
-                            cache.insert(
-                                block.id.clone(),
-                                CachedMarkdown {
-                                    text: text.to_string(),
-                                    parsed,
-                                },
-                            );
-                            parts
+                            prose_parts_or_defer(
+                                &s.blocks[ix],
+                                turn_ix,
+                                turns_len,
+                                can_defer_md,
+                                cache,
+                                pending_set,
+                                &mut pending_md,
+                            )
                         },
                         |ix| {
                             subagent_cache.get(&s.blocks[ix].id).map(|cached| {
@@ -978,7 +1010,6 @@ impl BenCodeApp {
         if !pending_md.is_empty()
             && let Some(cx) = cx
         {
-            view.parsing_markdown = true;
             let sid = session_id.to_string();
             cx.spawn(async move |this, cx| {
                 let parsed_items = cx
@@ -997,19 +1028,81 @@ impl BenCodeApp {
                     let Some(view) = this.transcripts.get_mut(&sid) else {
                         return;
                     };
-                    view.parsing_markdown = false;
+                    let mut changed = false;
                     for (id, text, parsed) in parsed_items {
-                        view.markdown_cache
-                            .insert(id, CachedMarkdown { text, parsed });
+                        view.pending_markdown.remove(&id);
+                        if view
+                            .markdown_cache
+                            .get(&id)
+                            .is_none_or(|entry| entry.text != text)
+                        {
+                            view.markdown_cache
+                                .insert(id, CachedMarkdown { text, parsed });
+                            changed = true;
+                        }
                     }
-                    view.markdown_rev = view.markdown_rev.wrapping_add(1);
-                    this.redraw_thread(&sid, cx);
+                    if changed {
+                        view.markdown_rev = view.markdown_rev.wrapping_add(1);
+                        this.redraw_thread(&sid, cx);
+                    }
                 }) {
                     log::debug!("background markdown parse dropped after app drop: {err:#}");
                 }
             })
             .detach();
         }
+    }
+
+    /// Returns cached `ParsedMarkdown` for a settled long prose block, parsing
+    /// once and caching it so the renderer and list layout share one parse.
+    fn shared_prose_markdown(
+        &mut self,
+        session_id: &str,
+        ix: usize,
+    ) -> Option<Arc<markdown::ParsedMarkdown>> {
+        let row = self.transcripts.get(session_id)?.rows.get(ix)?;
+        let (turn, item, folded) = match *row {
+            Row::Item { turn, item } => (turn, item, false),
+            Row::FoldItem { turn, item, .. } => (turn, item, true),
+            _ => return None,
+        };
+        let session = self.sessions.iter().find(|s| s.id == session_id)?;
+        let turns::Item::Block(block_ix) = self
+            .transcripts
+            .get(session_id)?
+            .turns
+            .get(turn)?
+            .items
+            .get(item)?
+        else {
+            return None;
+        };
+        let block = &session.blocks[*block_ix];
+        let turn_live = self.transcripts.get(session_id)?.turns.get(turn)?.live;
+        let live = !folded && turn_live && *block_ix + 1 == session.blocks.len();
+        if live || !turns::is_prose(block) {
+            return None;
+        }
+        let text = turns::text(block);
+        if text.len() < SPLIT_MARKDOWN_MIN_BYTES || crate::bots::bot_reaction(text).is_some() {
+            return None;
+        }
+        let view = self.transcripts.get_mut(session_id)?;
+        if let Some(entry) = view.markdown_cache.get(&block.id)
+            && entry.text == text
+        {
+            return Some(entry.parsed.clone());
+        }
+        let parsed = Arc::new(markdown::ParsedMarkdown::parse(text));
+        view.pending_markdown.remove(&block.id);
+        view.markdown_cache.insert(
+            block.id.clone(),
+            CachedMarkdown {
+                text: text.to_string(),
+                parsed: parsed.clone(),
+            },
+        );
+        Some(parsed)
     }
 
     pub fn render_transcript_row_for(
@@ -1019,6 +1112,7 @@ impl BenCodeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let shared_prose = self.shared_prose_markdown(session_id, ix);
         let Some(view) = self.transcripts.get(session_id) else {
             return div().into_any_element();
         };
@@ -1046,11 +1140,18 @@ impl BenCodeApp {
                     .checked_sub(1)
                     .and_then(|prev| view.rows.get(prev))
                     .is_some_and(|prev| matches!(prev, Row::FoldLine { .. }));
-                self.render_turn_item(session, turn_of(*turn), *item, after_line, cx)
+                self.render_turn_item_with_parsed(
+                    session,
+                    turn_of(*turn),
+                    *item,
+                    after_line,
+                    shared_prose,
+                    cx,
+                )
             }
             Row::FoldLine { turn } => self.render_fold_line(session, turn_of(*turn), cx),
             Row::FoldItem { turn, item, .. } => {
-                self.render_fold_item(session, turn_of(*turn), *item, cx)
+                self.render_fold_item_with_parsed(session, turn_of(*turn), *item, shared_prose, cx)
             }
             Row::ActivityPhase {
                 turn,
@@ -1418,9 +1519,12 @@ impl BenCodeApp {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
     use std::time::Duration;
 
-    use super::{CLOCK_TICK, ClockStep, clock_step};
+    use super::{
+        Block, CLOCK_TICK, ClockStep, SPLIT_MARKDOWN_MIN_BYTES, clock_step, prose_parts_or_defer,
+    };
     use crate::ui::spinner::{FRAME, WATCHED_FRAME};
 
     #[test]
@@ -1512,5 +1616,51 @@ mod tests {
                 arm_busy_wake: false,
             }
         );
+    }
+
+    #[test]
+    fn pending_older_markdown_never_parses_synchronously_or_queues_twice() {
+        let block = Block {
+            id: "old-prose".into(),
+            role: "assistant".into(),
+            text: Some("word ".repeat(SPLIT_MARKDOWN_MIN_BYTES)),
+            turn_model: None,
+            tool: None,
+            second_opinion: None,
+            extra: Default::default(),
+            started_at: None,
+            duration_ms: None,
+        };
+        let mut cache = HashMap::new();
+        let mut pending_set = HashSet::new();
+        let mut batch1 = Vec::new();
+        let parts1 = prose_parts_or_defer(
+            &block,
+            0,
+            10,
+            true,
+            &mut cache,
+            &mut pending_set,
+            &mut batch1,
+        );
+        assert_eq!(parts1, 1);
+        assert_eq!(batch1.len(), 1);
+        assert!(cache.is_empty());
+        assert!(pending_set.contains("old-prose"));
+
+        // Second relayout while batch1 is still running: must still defer and not re-queue.
+        let mut batch2 = Vec::new();
+        let parts2 = prose_parts_or_defer(
+            &block,
+            0,
+            10,
+            true,
+            &mut cache,
+            &mut pending_set,
+            &mut batch2,
+        );
+        assert_eq!(parts2, 1);
+        assert!(batch2.is_empty());
+        assert!(cache.is_empty());
     }
 }

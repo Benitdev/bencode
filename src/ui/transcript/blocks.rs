@@ -63,6 +63,29 @@ pub fn markdown_part(
         .into_any_element()
 }
 
+/// Renders all blocks of an already-parsed settled markdown reply.
+pub fn markdown_parsed(
+    id: SharedString,
+    parsed: Arc<ParsedMarkdown>,
+    tone: Tone,
+    select: SegCtx,
+    cx: &Context<BenCodeApp>,
+) -> AnyElement {
+    let app = cx.entity().downgrade();
+    AgentMarkdown::parsed(id, parsed)
+        .tone(tone)
+        .selectable(select)
+        .on_open_file(Rc::new(move |path, line, window, cx| {
+            let opened = app.update(cx, |this, cx| {
+                this.open_file_reference(path, line, window, cx)
+            });
+            if let Err(err) = opened {
+                log::debug!("markdown file link after app drop: {err:#}");
+            }
+        }))
+        .into_any_element()
+}
+
 /// The agent's markdown in MonoCode's ink for `tone`; the files it names
 /// open in the editor.
 pub fn markdown(
@@ -246,13 +269,15 @@ impl BenCodeApp {
     /// Block `ix` on its own row. `live` is the turn's last block while it
     /// streams, `turn_live` any block of a running turn. `under_work` puts
     /// prose right under the work it follows (MonoCode `underLine`).
-    pub(super) fn render_block(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_block_with_parsed(
         &self,
         session: &SessionRow,
         ix: usize,
         live: bool,
         turn_live: bool,
         under_work: bool,
+        parsed: Option<Arc<ParsedMarkdown>>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let block = &session.blocks[ix];
@@ -289,6 +314,7 @@ impl BenCodeApp {
                     ix,
                     live,
                     under_work,
+                    parsed,
                     self.seg_ctx(&session.id, ix, !live, cx),
                     cx,
                 );
@@ -937,6 +963,7 @@ fn prose(
     ix: usize,
     live: bool,
     under_work: bool,
+    parsed: Option<Arc<ParsedMarkdown>>,
     select: SegCtx,
     cx: &Context<BenCodeApp>,
 ) -> AnyElement {
@@ -947,19 +974,17 @@ fn prose(
         let since = block.started_at.map_or(0, |at| now_ms() - at);
         Duration::from_millis(since.max(0) as u64)
     });
+    let rendered =
+        match parsed.filter(|_| !live && crate::bots::bot_reaction(turns::text(block)).is_none()) {
+            Some(parsed) => markdown_parsed(id, parsed, Tone::Answer, select, cx),
+            None => markdown(id, turns::text(block), arriving, Tone::Answer, select, cx),
+        };
     div()
         .px_4()
         .when(under_work, |el| el.pt_1())
         .when(!under_work, |el| el.pt_3())
         .pb_1()
-        .child(markdown(
-            id,
-            turns::text(block),
-            arriving,
-            Tone::Answer,
-            select,
-            cx,
-        ))
+        .child(rendered)
         .into_any_element()
 }
 

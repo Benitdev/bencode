@@ -257,6 +257,8 @@ impl ParsedMarkdown {
 pub struct AgentMarkdown {
     id: ElementId,
     source: SharedString,
+    /// When set, draws all blocks of a pre-parsed settled message without re-parsing.
+    parsed_all: Option<Arc<ParsedMarkdown>>,
     /// When set, draws only `parsed.blocks[part]` with its pre-computed gap
     /// and selection offset, skipping parsing and reveal.
     part: Option<(Arc<ParsedMarkdown>, usize)>,
@@ -271,6 +273,21 @@ impl AgentMarkdown {
         Self {
             id: id.into(),
             source: source.into(),
+            parsed_all: None,
+            part: None,
+            live: None,
+            tone: Tone::Answer,
+            on_open_file: None,
+            select: None,
+        }
+    }
+
+    /// Draws all blocks of an already-parsed settled message.
+    pub fn parsed(id: impl Into<ElementId>, parsed: Arc<ParsedMarkdown>) -> Self {
+        Self {
+            id: id.into(),
+            source: SharedString::default(),
+            parsed_all: Some(parsed),
             part: None,
             live: None,
             tone: Tone::Answer,
@@ -284,6 +301,7 @@ impl AgentMarkdown {
         Self {
             id: id.into(),
             source: SharedString::default(),
+            parsed_all: None,
             part: Some((parsed, part)),
             live: None,
             tone: Tone::Answer,
@@ -1508,6 +1526,24 @@ impl RenderOnce for AgentMarkdown {
                 .line_height(px(BODY_LEADING))
                 .text_color(look.body)
                 .child(child);
+        }
+        if let Some(parsed) = self.parsed_all {
+            let look = Look::new(self.tone, window, cx);
+            let draw = Draw {
+                id: &self.id,
+                look: &look,
+                open: &self.on_open_file,
+                select: self.select.as_ref(),
+                next: std::cell::Cell::new(0),
+                seq: std::cell::Cell::new(0),
+            };
+            let children = draw.blocks(&parsed.blocks, false, 0.0, Joint::Block, window, cx);
+            return div()
+                .min_w_0()
+                .text_size(px(BODY_SIZE))
+                .line_height(px(BODY_LEADING))
+                .text_color(look.body)
+                .children(children);
         }
         let (end, fade) = match self.live {
             Some(arriving) => revealed(&self.id, &self.source, arriving, window, cx),
