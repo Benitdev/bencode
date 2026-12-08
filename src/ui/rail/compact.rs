@@ -26,8 +26,8 @@ use crate::ui::sidebar_menus::SidebarMenuKind;
 use crate::ui::thumbnail::{LOGO, thumbnail};
 use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Status, Text, Tone as _};
 
-/// MonoCode `w-12`.
-pub const COMPACT_RAIL_WIDTH: f32 = 48.0;
+/// The icon rail spans the full column up to the workspace card.
+pub const COMPACT_RAIL_WIDTH: f32 = 50.0;
 /// The project popover: wider than MonoCode's 230, for threads' titles.
 const PROJECTS_WIDTH: f32 = 280.0;
 /// The project's threads the popover lists before "Show all".
@@ -65,8 +65,7 @@ impl BenCodeApp {
         }
     }
 
-    /// MonoCode `CompactProjectRail`: `sidebar-glass flex h-full w-12
-    /// shrink-0 flex-col items-center`, a hairline down its right edge;
+    /// The compact project rail centers its icons across the column.
     /// `usage` is the focused thread's usage icon, above Settings.
     pub fn render_compact_rail(
         &self,

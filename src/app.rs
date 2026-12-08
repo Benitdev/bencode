@@ -1903,12 +1903,13 @@ impl BenCodeApp {
         .detach();
     }
 
-    /// Left channel before the floating workspace/surface/bot card: tight
-    /// beside the navigator (which already has horizontal padding), full gap
-    /// against the bare window edge.
+    /// Left channel before the floating workspace, surface, or bot card.
+    /// The compact rail already spans the entire column up to the card.
     pub(crate) fn workspace_left_inset(&self) -> gpui::Pixels {
-        if self.is_rail_open || self.compact_rail_active() {
+        if self.is_rail_open {
             crate::ui::scale::px(2.0)
+        } else if self.compact_rail_active() {
+            gpui::Pixels::ZERO
         } else {
             crate::ui::scale::px(crate::ui::tokens::PANEL_GAP)
         }
