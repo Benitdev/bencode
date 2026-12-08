@@ -28,6 +28,11 @@ impl Disclosure {
             color: None,
         }
     }
+
+    pub fn color(mut self, color: impl Into<Hsla>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
 }
 
 impl RenderOnce for Disclosure {

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use bencode_ui::primitives::{Icon, IconName};
+use bencode_ui::primitives::{Disclosure, Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, Hsla, InteractiveElement, IntoElement,
@@ -129,15 +129,11 @@ fn icon_slot(
     text: RowText,
     cx: &App,
 ) -> AnyElement {
-    let chevron = muted(cx.theme().colors.fg, 0.45);
+    // One id in both branches, so the chevron turns as the row opens or shuts.
+    let chevron = Disclosure::new(SharedString::from(format!("{group}-chevron")), open)
+        .color(muted(cx.theme().colors.fg, 0.45));
     if open {
-        return icon_box(
-            small_icon(IconName::ChevronDown, chevron),
-            SMALL_ICON,
-            text,
-            cx,
-        )
-        .into_any_element();
+        return icon_box(chevron.into_any_element(), SMALL_ICON, text, cx).into_any_element();
     }
     let group = SharedString::from(group.to_string());
     let hover_group = group.clone();
@@ -167,7 +163,7 @@ fn icon_slot(
                 .w_full()
                 .opacity(0.0)
                 .group_hover(group, |s| s.opacity(1.0))
-                .child(small_icon(IconName::ChevronRight, chevron)),
+                .child(chevron),
         )
     })
     .into_any_element()
@@ -711,7 +707,7 @@ impl BenCodeApp {
                     cx,
                 );
             }))
-            .child(icon_slot(icon, false, true, &group, RowText::LABEL, cx))
+            .child(icon_slot(icon, open, true, &group, RowText::LABEL, cx))
             .child(label)
             .into_any_element()
     }
