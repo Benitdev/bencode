@@ -4,6 +4,19 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.23] - 2026-12-08
+
+- **Curved transcript rails & rotating disclosures:** replaced straight border
+  indents in open folds and activity phases with seamless single-path curved
+  branch rails, added drop lines from open fold and phase headers, and animated
+  the disclosure chevron rotation as activity rows open and close.
+- **Reliable remote host systemd startup:** passed `BENCODE_HOST_DIR`, `HOME`,
+  `PATH`, and log settings via `--setenv` when starting a Linux `bencode-host`
+  daemon through `systemd-run --user`, and stabilized the closed-stdin steer
+  regression test across slower runners.
+- **Rust 1.100 compatibility:** updated formatting and lint compliance for the
+  latest stable toolchain.
+
 ## [0.2.22] - 2026-12-08
 
 - **Smoother rendering & isolated composer:** cached the busy-indicator
