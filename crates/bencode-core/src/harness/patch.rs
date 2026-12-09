@@ -1,8 +1,8 @@
 //! What a file edit changed, as the hunks of a unified diff, for the
 //! transcript to show under the edit (Claude Code's `Update(…)` rows).
 //! Only harnesses that report the change carry one: Claude's
-//! `tool_use_result.structuredPatch`. Codex's `exec --json` names the
-//! files only; Grok's ACP diffs are not read yet.
+//! `tool_use_result.structuredPatch` and the unified diff on a Codex
+//! app-server `fileChange`. Grok's ACP diffs are not read yet.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -59,6 +59,46 @@ impl EditPatch {
             }
             _ => return None,
         };
+        Self::capped(hunks, created)
+    }
+
+    /// A unified diff's hunks (Codex's `fileChange` `diff`): `@@ -a,b +c,d @@`
+    /// headers, each followed by its ` `, `-` and `+` lines. A diff with no
+    /// header is a whole file's text (Codex's added or deleted file), all
+    /// added when `created`, else all removed.
+    pub fn from_unified_diff(diff: &str, created: bool) -> Option<Self> {
+        let mut hunks: Vec<PatchHunk> = Vec::new();
+        for line in diff.lines() {
+            if let Some(header) = line.strip_prefix("@@ ") {
+                let mut starts = header.split_whitespace().take(2).map(|range| {
+                    range[1..]
+                        .split(',')
+                        .next()
+                        .and_then(|n| n.parse::<u32>().ok())
+                        .unwrap_or(0)
+                });
+                hunks.push(PatchHunk {
+                    old_start: starts.next().unwrap_or(0),
+                    new_start: starts.next().unwrap_or(0),
+                    lines: Vec::new(),
+                });
+            } else if let Some(hunk) = hunks.last_mut()
+                && line.starts_with([' ', '-', '+'])
+            {
+                hunk.lines.push(line.to_string());
+            }
+        }
+        if hunks.is_empty() {
+            if diff.is_empty() {
+                return None;
+            }
+            let sign = if created { '+' } else { '-' };
+            hunks.push(PatchHunk {
+                old_start: u32::from(!created),
+                new_start: u32::from(created),
+                lines: diff.lines().map(|line| format!("{sign}{line}")).collect(),
+            });
+        }
         Self::capped(hunks, created)
     }
 
@@ -149,6 +189,29 @@ mod tests {
         assert_eq!(patch.added, 2);
         assert_eq!(patch.hunks[0].lines, ["+hi", "+there"]);
         assert_eq!(patch.hunks[0].new_start, 1);
+    }
+
+    #[test]
+    fn a_codex_diff_reads_its_hunks() {
+        // Recorded from `codex app-server` 0.171 (`fileChange` `diff`).
+        let patch = EditPatch::from_unified_diff(
+            "@@ -1 +1 @@\n-hello\n+bye\n@@ -10,2 +10,3 @@\n ctx\n+new\n ctx2\n\\ No newline at end of file\n",
+            false,
+        )
+        .unwrap();
+        assert_eq!((patch.added, patch.removed), (2, 1));
+        assert_eq!(patch.hunks.len(), 2);
+        assert_eq!(patch.hunks[0].lines, ["-hello", "+bye"]);
+        assert_eq!(
+            (patch.hunks[1].old_start, patch.hunks[1].new_start),
+            (10, 10)
+        );
+        assert_eq!(patch.hunks[1].lines, [" ctx", "+new", " ctx2"]);
+
+        let added = EditPatch::from_unified_diff("one\ntwo\n", true).unwrap();
+        assert!(added.created);
+        assert_eq!(added.hunks[0].lines, ["+one", "+two"]);
+        assert_eq!(EditPatch::from_unified_diff("", false), None);
     }
 
     #[test]

@@ -419,7 +419,8 @@ pub fn parse_claude(text: &str, id: &str) -> Option<ImportedSession> {
 pub fn parse_codex(text: &str) -> Option<ImportedSession> {
     let mut turns = Turns::default();
     let (mut id, mut cwd, mut branch, mut model) = (None, None, None, None);
-    // `codex_cli_rs` at a terminal, `codex_exec` for `codex exec`.
+    // `codex_cli_rs` at a terminal, `codex_exec` for `codex exec`, the
+    // client's name for `codex app-server`.
     let mut originator = None::<String>;
     // Tool names by call id, for their outputs.
     let mut calls: HashMap<String, String> = HashMap::new();
@@ -476,7 +477,8 @@ pub fn parse_codex(text: &str) -> Option<ImportedSession> {
             _ => {}
         }
     }
-    let headless = originator.as_deref() == Some("codex_exec");
+    // BenCode's own turns go through `codex app-server` as client `bencode`.
+    let headless = matches!(originator.as_deref(), Some("codex_exec" | "bencode"));
     finish(turns, id?, cwd, model, None, branch).map(|session| ImportedSession {
         headless,
         ..session

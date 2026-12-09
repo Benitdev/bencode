@@ -166,6 +166,24 @@ pub fn acp_prompt_blocks(text: &str, files: &[Attachment]) -> Vec<Value> {
     blocks
 }
 
+/// `codex app-server`'s `UserInput` list: the text, then a `localImage` per
+/// image (Codex reads it from disk) and a path line for every other file.
+pub fn codex_input(text: &str, files: &[Attachment]) -> Vec<Value> {
+    let text = prompt_text(text, files);
+    let mut input = Vec::new();
+    if !text.is_empty() {
+        input.push(json!({ "type": "text", "text": text }));
+    }
+    for file in files {
+        input.push(if file.is_image() && !file.path.is_empty() {
+            json!({ "type": "localImage", "path": file.path })
+        } else {
+            json!({ "type": "text", "text": path_text(file) })
+        });
+    }
+    input
+}
+
 /// For harnesses that take the prompt on argv: the text, then a path line
 /// per file.
 pub fn plain_prompt(text: &str, files: &[Attachment]) -> String {
@@ -230,6 +248,23 @@ mod tests {
             ]
         );
         assert!(acp_prompt_blocks("   ", &[]).is_empty());
+    }
+
+    #[test]
+    fn codex_reads_images_from_disk_and_gets_paths_for_files() {
+        let files = [
+            file("a.png", "image/png", Some("YWJj")),
+            file("b.pdf", "application/pdf", None),
+        ];
+        assert_eq!(
+            codex_input("look", &files),
+            vec![
+                json!({ "type": "text", "text": "look" }),
+                json!({ "type": "localImage", "path": "/tmp/a.png" }),
+                json!({ "type": "text", "text": "Attached file (read from disk): \"/tmp/b.pdf\"" }),
+            ]
+        );
+        assert!(codex_input("  ", &[]).is_empty());
     }
 
     #[test]

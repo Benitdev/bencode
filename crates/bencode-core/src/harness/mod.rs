@@ -257,7 +257,8 @@ fn permission_responder(harness: HarnessKind) -> Option<handle::PermissionRespon
     match harness {
         HarnessKind::Claude => Some(claude::permission_response),
         HarnessKind::Grok | HarnessKind::Antigravity => Some(acp::permission_response),
-        HarnessKind::Codex | HarnessKind::OpenCode => None,
+        HarnessKind::Codex => Some(codex::permission_response),
+        HarnessKind::OpenCode => None,
     }
 }
 
@@ -272,8 +273,8 @@ pub fn answers_permissions(harness: HarnessKind) -> bool {
 pub fn can_steer(harness: HarnessKind, compact: bool) -> bool {
     match harness {
         HarnessKind::Claude => true,
-        HarnessKind::Grok => !compact,
-        HarnessKind::Antigravity | HarnessKind::Codex | HarnessKind::OpenCode => false,
+        HarnessKind::Grok | HarnessKind::Codex => !compact,
+        HarnessKind::Antigravity | HarnessKind::OpenCode => false,
     }
 }
 

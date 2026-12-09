@@ -1,16 +1,24 @@
-//! Codex CLI via `codex exec --json` (one non-interactive turn per process).
-//! `exec` cannot prompt for approvals, so the permission policy maps onto
-//! Codex's sandbox levels instead.
+//! Codex CLI via `codex app-server`: one process per turn, speaking the
+//! app-server's JSON-RPC (JSON lines) over stdio, after T3 Code's Codex
+//! adapter. A turn binds the thread (`thread/resume`, else `thread/start`),
+//! sends one `turn/start` and ends with `turn/completed`. Codex asks its
+//! approvals and questions as server requests, which become
+//! `PermissionRequest`s; a follow-up sent mid-turn is a `turn/steer`.
 
-use std::io::{Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::harness::accounts::AccountProfile;
-use crate::harness::events::{AgentEvent, DoneStatus, TurnMetrics};
+use crate::harness::acp::{self, METHOD_NOT_FOUND, QUESTION_TOOL, error_message};
+use crate::harness::attachments::{Attachment, codex_input};
+use crate::harness::events::{
+    AgentEvent, DoneStatus, PermissionRequest, TaskItem, TaskStatus, TurnMetrics,
+};
+use crate::harness::patch::EditPatch;
 use crate::harness::probe::AppServer;
 use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::HarnessResolver;
@@ -18,36 +26,27 @@ use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 
 pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_codex().unwrap_or_else(|| "codex".into());
-    let home = codex_home(req.account.as_ref());
+    let mut parser = CodexParser::new(req);
     let spec = ProcessSpec {
         program,
         args: build_args(req),
         cwd: req.cwd.clone(),
-        stdin: StdinMode::Null,
+        stdin: StdinMode::Protocol {
+            initial: parser.initialize(),
+        },
         account: req.account.clone(),
         env: super::app_env_with_computer(req),
     };
-    launch.spawn(spec, CodexParser::for_session(home, req.resume_id.clone()))
-}
-
-/// The `CODEX_HOME` a spawned Codex process writes its session rollout under.
-fn codex_home(account: Option<&AccountProfile>) -> Option<PathBuf> {
-    if let Some(account) = account {
-        return Some(account.dir.clone());
-    }
-    std::env::var_os("CODEX_HOME")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")))
+    launch.spawn(spec, parser)
 }
 
 /// How long a thread edit may take (the app-server loads the thread).
 const REWIND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// MonoCode `rewindCodexLastTurn`: reverts `thread_id` to before its latest
-/// user turn, so an edited prompt can be sent in its place. `exec` cannot
-/// do this, so a short-lived `codex app-server` loads the thread and
-/// reverts it. Blocking; run it on a background executor.
+/// user turn, so an edited prompt can be sent in its place. A short-lived
+/// `codex app-server` loads the thread and reverts it. Blocking; run it on a
+/// background executor.
 pub fn rewind_last_turn(
     thread_id: &str,
     cwd: &Path,
@@ -94,52 +93,10 @@ fn last_user_turn_id(page: &Value) -> Option<&str> {
         .and_then(|turn| str_field(turn, "id"))
 }
 
+/// `codex app-server` and the `-c` overrides for the MCP servers BenCode
+/// offers this turn; everything else travels in the protocol.
 fn build_args(req: &SpawnRequest) -> Vec<String> {
-    let mut args: Vec<String> = vec![
-        "exec".into(),
-        "--json".into(),
-        "--skip-git-repo-check".into(),
-    ];
-    match req.permission {
-        // Plan mode only reads, whatever the access mode.
-        _ if req.plan => args.extend(["--sandbox".into(), "read-only".into()]),
-        PermissionPolicy::AutoApprove => {
-            args.push("--dangerously-bypass-approvals-and-sandbox".into())
-        }
-        // `codex exec` cannot ask mid-turn, so supervised stays read-only
-        // (MonoCode's supervised sandbox) and the edit modes write the workspace.
-        PermissionPolicy::AcceptEdits | PermissionPolicy::Auto => {
-            args.push("--full-auto".into());
-            // MonoCode `withNetwork`: the workspace sandbox blocks loopback
-            // too, and `bencode app` needs the app's socket.
-            if req.app.is_some() {
-                args.extend([
-                    "-c".into(),
-                    "sandbox_workspace_write.network_access=true".into(),
-                ]);
-            }
-        }
-        PermissionPolicy::Ask => args.extend(["--sandbox".into(), "read-only".into()]),
-    }
-    if let Some(model) = &req.model {
-        args.extend(["--model".into(), model.clone()]);
-    }
-    if let Some(effort) = req
-        .settings
-        .get("reasoningEffort")
-        .filter(|v| !v.chars().any(|c| c.is_control()))
-        && let Ok(encoded) = serde_json::to_string(effort)
-    {
-        args.extend(["-c".into(), format!("model_reasoning_effort={encoded}")]);
-    }
-    if let Some(tier) = req
-        .settings
-        .get("serviceTier")
-        .filter(|t| *t != "default" && !t.chars().any(|c| c.is_control()))
-        && let Ok(encoded) = serde_json::to_string(tier)
-    {
-        args.extend(["-c".into(), format!("service_tier={encoded}")]);
-    }
+    let mut args: Vec<String> = vec!["app-server".into()];
     for launch in &req.mcp_servers {
         // TOML values; a JSON string or array of strings is one.
         let key = format!("mcp_servers.{}", launch.name);
@@ -153,8 +110,8 @@ fn build_args(req: &SpawnRequest) -> Vec<String> {
         ]);
         if launch.name == crate::mcp::COMPUTER_SERVER {
             let name = crate::mcp::COMPUTER_TURN_ENV;
-            // codex exec cannot present its own approval prompt. BenCode
-            // authenticates this server and asks the user before it acts.
+            // BenCode authenticates this server and asks the user before it
+            // acts, so Codex need not ask again.
             args.extend([
                 "-c".into(),
                 format!(r#"{key}.env_vars=["{name}"]"#),
@@ -166,48 +123,323 @@ fn build_args(req: &SpawnRequest) -> Vec<String> {
             args.extend(["-c".into(), format!(r#"{key}.env_vars=["{name}"]"#)]);
         }
     }
-    if let Some(thread) = &req.resume_id {
-        args.extend(["resume".into(), thread.clone()]);
-    }
-    // `--` keeps a prompt that starts with '-' from being parsed as a flag.
-    let prompt = crate::harness::attachments::plain_prompt(&req.prompt, &req.attachments);
-    args.extend(["--".into(), prompt]);
     args
 }
 
-/// Latest per-request context usage read from Codex's rollout JSONL.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RolloutUsage {
-    input_tokens: u64,
-    output_tokens: u64,
-    total_tokens: u64,
-    context_window: Option<u64>,
+/// A setting that is safe to pass on: no control characters.
+fn setting(req: &SpawnRequest, key: &str) -> Option<String> {
+    req.settings
+        .get(key)
+        .filter(|v| !v.is_empty() && !v.chars().any(|c| c.is_control()))
+        .cloned()
 }
 
-/// Backwards scan window when reading the tail of a Codex rollout JSONL.
-const ROLLOUT_CHUNK_BYTES: usize = 64 * 1024;
-const ROLLOUT_MAX_SCAN_BYTES: usize = 16 * 1024 * 1024;
-const ROLLOUT_MAX_CARRY_BYTES: usize = 4 * 1024 * 1024;
+/// T3 Code `codexRuntimeModeTurnDefaults`: `turn/start`'s approval policy,
+/// who reviews approvals, and the sandbox, for the thread's access mode.
+/// `network` opens the workspace sandbox to the network (MonoCode
+/// `withNetwork`: `bencode app` needs the app's socket).
+fn turn_policy(permission: PermissionPolicy, plan: bool, network: bool) -> (Value, Value, Value) {
+    let workspace = || {
+        let mut sandbox = json!({ "type": "workspaceWrite" });
+        if network {
+            sandbox["networkAccess"] = json!(true);
+        }
+        sandbox
+    };
+    let read_only = || json!({ "type": "readOnly" });
+    match permission {
+        // Plan mode only reads, whatever the access mode.
+        _ if plan => (json!("never"), json!("user"), read_only()),
+        PermissionPolicy::Ask => (json!("untrusted"), json!("user"), read_only()),
+        PermissionPolicy::AcceptEdits => (json!("on-request"), json!("user"), workspace()),
+        PermissionPolicy::Auto => (json!("on-request"), json!("auto_review"), workspace()),
+        PermissionPolicy::AutoApprove => (
+            json!({ "granular": {
+                "mcp_elicitations": true,
+                "request_permissions": false,
+                "rules": false,
+                "sandbox_approval": false,
+                "skill_approval": false,
+            }}),
+            json!("user"),
+            json!({ "type": "dangerFullAccess" }),
+        ),
+    }
+}
 
+/// What a client request was for, so its response knows the next step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Initialize,
+    Thread,
+    Turn,
+}
+
+/// The turn's token spend: each model request's `last` usage, added up.
 #[derive(Default)]
+struct Spent {
+    input: u64,
+    cached: u64,
+    output: u64,
+    reported: bool,
+}
+
 pub struct CodexParser {
-    wrote_text: bool,
-    finished: bool,
-    /// `CODEX_HOME` for the running turn; `None` in pure unit tests.
-    codex_home: Option<PathBuf>,
+    cwd: String,
+    input: Vec<Value>,
+    resume_id: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    service_tier: Option<String>,
+    permission: PermissionPolicy,
+    plan: bool,
+    network: bool,
+    compact: bool,
+    next_id: u64,
+    /// The one handshake or turn request in flight.
+    waiting: Option<(u64, Step)>,
     thread_id: Option<String>,
-    rollout_path: Option<PathBuf>,
-    last_rollout_len: Option<u64>,
-    last_emitted_usage: Option<RolloutUsage>,
-    /// What the last `error` said: `turn.failed` repeats it.
+    turn_id: Option<String>,
+    /// `Done` went out.
+    finished: bool,
+    /// Follow-ups waiting for the turn to have an id.
+    queued_steers: Vec<(u64, Vec<Value>)>,
+    /// `turn/steer` request ids, to the steer they carry.
+    steers: HashMap<u64, u64>,
+    steer_outcomes: Vec<(u64, bool)>,
+    /// Tool items announced.
+    tools: HashSet<String>,
+    /// A `fileChange` item's changes, for its approval.
+    file_changes: HashMap<String, Value>,
+    /// Message and reasoning items that streamed deltas.
+    streamed: HashSet<String>,
+    /// Text went out, and which message item it came from.
+    wrote_text: bool,
+    text_item: Option<String>,
+    /// The reasoning summary part thinking last came from.
+    thought_part: Option<(String, i64)>,
+    /// Requests the user is asked: JSON-RPC id (as JSON) to `request_id`.
+    pending: HashMap<String, String>,
+    spent: Spent,
+    /// What the last error said: `turn/completed` repeats it.
     last_error: Option<String>,
     /// `UsageLimited` was sent for this turn.
     limited: bool,
+    replies: Vec<String>,
 }
 
 impl CodexParser {
-    /// An error once (`turn.failed` repeats the `error` before it), and the
-    /// usage limit when that is what it says.
+    fn new(req: &SpawnRequest) -> Self {
+        Self {
+            cwd: req.cwd.clone(),
+            input: codex_input(&req.prompt, &req.attachments),
+            resume_id: req.resume_id.clone().filter(|id| !id.trim().is_empty()),
+            model: req.model.clone().filter(|m| !m.trim().is_empty()),
+            effort: setting(req, "reasoningEffort"),
+            service_tier: setting(req, "serviceTier").filter(|t| t != "default"),
+            permission: req.permission,
+            plan: req.plan,
+            network: req.app.is_some(),
+            compact: req.compact,
+            next_id: 0,
+            waiting: None,
+            thread_id: None,
+            turn_id: None,
+            finished: false,
+            queued_steers: Vec::new(),
+            steers: HashMap::new(),
+            steer_outcomes: Vec::new(),
+            tools: HashSet::new(),
+            file_changes: HashMap::new(),
+            streamed: HashSet::new(),
+            wrote_text: false,
+            text_item: None,
+            thought_part: None,
+            pending: HashMap::new(),
+            spent: Spent::default(),
+            last_error: None,
+            limited: false,
+            replies: Vec::new(),
+        }
+    }
+
+    /// The first line on stdin.
+    fn initialize(&mut self) -> String {
+        let params = json!({
+            "clientInfo": {
+                "name": "bencode",
+                "title": "BenCode",
+                "version": env!("CARGO_PKG_VERSION"),
+            },
+            "capabilities": { "experimentalApi": true },
+        });
+        self.request_line("initialize", params, Step::Initialize)
+    }
+
+    fn request_line(&mut self, method: &str, params: Value, step: Step) -> String {
+        self.next_id += 1;
+        self.waiting = Some((self.next_id, step));
+        json!({ "id": self.next_id, "method": method, "params": params }).to_string()
+    }
+
+    fn request(&mut self, method: &str, params: Value, step: Step) {
+        let line = self.request_line(method, params, step);
+        self.replies.push(line);
+    }
+
+    fn respond(&mut self, id: &Value, result: Value) {
+        self.replies
+            .push(json!({ "id": id, "result": result }).to_string());
+    }
+
+    fn on_response(
+        &mut self,
+        step: Step,
+        outcome: Result<&Value, String>,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        match (step, outcome) {
+            (Step::Initialize, Ok(_)) => {
+                self.replies
+                    .push(json!({ "method": "initialized" }).to_string());
+                match self.resume_id.clone() {
+                    Some(id) => self.request(
+                        "thread/resume",
+                        json!({ "threadId": id, "cwd": self.cwd }),
+                        Step::Thread,
+                    ),
+                    None if self.compact => self.fail(
+                        "Codex has no saved thread for this chat to compact.",
+                        events,
+                    ),
+                    None => {
+                        let mut params = json!({ "cwd": self.cwd });
+                        if let Some(model) = &self.model {
+                            params["model"] = json!(model);
+                        }
+                        self.request("thread/start", params, Step::Thread);
+                    }
+                }
+            }
+            (Step::Initialize, Err(err)) => {
+                self.fail(&format!("Codex did not start: {err}"), events)
+            }
+            (Step::Thread, Ok(result)) => {
+                let Some(id) = result
+                    .pointer("/thread/id")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .or_else(|| self.resume_id.clone())
+                else {
+                    self.fail("Codex did not return a thread id", events);
+                    return;
+                };
+                self.thread_id = Some(id.clone());
+                events.push(AgentEvent::SessionStarted {
+                    provider_session_id: id,
+                });
+                self.start_turn(events);
+            }
+            (Step::Thread, Err(err)) => {
+                self.fail(&format!("Codex could not open the thread: {err}"), events)
+            }
+            (Step::Turn, Ok(result)) => {
+                if self.turn_id.is_none() {
+                    self.turn_id = result
+                        .pointer("/turn/id")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                }
+                self.flush_steers();
+            }
+            (Step::Turn, Err(err)) => self.fail(&err, events),
+        }
+    }
+
+    fn start_turn(&mut self, events: &mut Vec<AgentEvent>) {
+        if self.compact {
+            self.fail("Codex cannot compact a thread from BenCode yet.", events);
+            return;
+        }
+        if self.input.is_empty() {
+            self.finish(DoneStatus::Completed, events);
+            return;
+        }
+        let (approval, reviewer, sandbox) = turn_policy(self.permission, self.plan, self.network);
+        let mut params = json!({
+            "threadId": self.thread_id,
+            "input": self.input,
+            "cwd": self.cwd,
+            "approvalPolicy": approval,
+            "approvalsReviewer": reviewer,
+            "sandboxPolicy": sandbox,
+        });
+        if let Some(model) = &self.model {
+            params["model"] = json!(model);
+        }
+        if let Some(effort) = &self.effort {
+            params["effort"] = json!(effort);
+        }
+        if let Some(tier) = &self.service_tier {
+            params["serviceTier"] = json!(tier);
+        }
+        self.request("turn/start", params, Step::Turn);
+    }
+
+    /// Sends the follow-ups that waited for the turn's id.
+    fn flush_steers(&mut self) {
+        if self.finished {
+            return;
+        }
+        let (Some(thread), Some(turn)) = (self.thread_id.clone(), self.turn_id.clone()) else {
+            return;
+        };
+        for (steer_id, input) in std::mem::take(&mut self.queued_steers) {
+            self.next_id += 1;
+            let params = json!({ "threadId": thread, "expectedTurnId": turn, "input": input });
+            self.replies.push(
+                json!({ "id": self.next_id, "method": "turn/steer", "params": params }).to_string(),
+            );
+            self.steers.insert(self.next_id, steer_id);
+        }
+    }
+
+    fn fail(&mut self, message: &str, events: &mut Vec<AgentEvent>) {
+        self.on_error(message, events);
+        self.finish(DoneStatus::Failed, events);
+    }
+
+    /// Ends the turn: follow-ups it never took go back, questions still
+    /// open are withdrawn.
+    fn finish(&mut self, status: DoneStatus, events: &mut Vec<AgentEvent>) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        self.waiting = None;
+        let unsent = self.queued_steers.drain(..).map(|(id, _)| id);
+        let unanswered = self.steers.drain().map(|(_, id)| id);
+        let refused: Vec<u64> = unsent.chain(unanswered).collect();
+        self.steer_outcomes
+            .extend(refused.into_iter().map(|id| (id, false)));
+        for (_, request_id) in self.pending.drain() {
+            events.push(AgentEvent::PermissionCancelled { request_id });
+        }
+        let spent = &self.spent;
+        if let Some(metrics) = TurnMetrics::from_counts(
+            spent.input,
+            spent.output,
+            spent.cached,
+            0,
+            spent.reported.then_some(spent.input),
+        ) {
+            events.push(AgentEvent::TurnMetrics(metrics));
+        }
+        events.push(AgentEvent::Done(status));
+    }
+
+    /// An error once (`turn/completed` repeats the `error` before it), and
+    /// the usage limit when that is what it says.
     fn on_error(&mut self, message: &str, events: &mut Vec<AgentEvent>) {
         if self.last_error.as_deref() != Some(message) {
             events.push(AgentEvent::Error(message.to_string()));
@@ -221,124 +453,439 @@ impl CodexParser {
         }
     }
 
-    fn for_session(codex_home: Option<PathBuf>, thread_id: Option<String>) -> Self {
-        Self {
-            codex_home,
-            thread_id,
-            ..Self::default()
+    fn on_notification(&mut self, method: &str, params: &Value, events: &mut Vec<AgentEvent>) {
+        match method {
+            "turn/started" => {
+                if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
+                    self.turn_id = Some(id.to_string());
+                    self.flush_steers();
+                }
+            }
+            "item/started" => {
+                if let Some(item) = params.get("item") {
+                    if str_field(item, "type") == Some("fileChange")
+                        && let (Some(id), Some(changes)) =
+                            (str_field(item, "id"), item.get("changes"))
+                    {
+                        self.file_changes.insert(id.to_string(), changes.clone());
+                    }
+                    self.start_tool(item, events);
+                }
+            }
+            "item/completed" => {
+                if let Some(item) = params.get("item") {
+                    self.on_item_completed(item, events);
+                }
+            }
+            "item/agentMessage/delta" => {
+                if let (Some(id), Some(delta)) =
+                    (str_field(params, "itemId"), str_field(params, "delta"))
+                {
+                    self.streamed.insert(id.to_string());
+                    self.push_text(id, delta, events);
+                }
+            }
+            "item/reasoning/summaryTextDelta" => {
+                if let (Some(id), Some(delta)) =
+                    (str_field(params, "itemId"), str_field(params, "delta"))
+                {
+                    self.streamed.insert(id.to_string());
+                    let part = params
+                        .get("summaryIndex")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    self.push_thought(id, part, delta, events);
+                }
+            }
+            "turn/plan/updated" => {
+                let steps = params.get("plan").and_then(Value::as_array);
+                let tasks: Vec<TaskItem> = steps
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|entry| {
+                        let text = str_field(entry, "step")?.trim();
+                        (!text.is_empty()).then(|| TaskItem {
+                            id: None,
+                            text: text.to_string(),
+                            status: TaskStatus::parse(str_field(entry, "status").unwrap_or("")),
+                        })
+                    })
+                    .collect();
+                events.push(AgentEvent::Tasks(tasks));
+            }
+            "thread/tokenUsage/updated" => self.on_token_usage(params, events),
+            "thread/compacted" => events.push(AgentEvent::Compacted { tokens_after: None }),
+            "error" => {
+                if params.get("willRetry") != Some(&Value::Bool(true)) {
+                    let message = params
+                        .pointer("/error/message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Codex error");
+                    self.on_error(message, events);
+                }
+            }
+            "serverRequest/resolved" => {
+                if let Some(id) = params.get("requestId")
+                    && let Some(request_id) = self.pending.remove(&id.to_string())
+                {
+                    events.push(AgentEvent::PermissionCancelled { request_id });
+                }
+            }
+            "turn/completed" => {
+                let turn = params.get("turn").unwrap_or(&Value::Null);
+                match str_field(turn, "status") {
+                    Some("interrupted") => self.finish(DoneStatus::Cancelled, events),
+                    Some("failed") => {
+                        let message = turn
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .map(String::from)
+                            .or_else(|| self.last_error.clone())
+                            .unwrap_or_else(|| "Codex turn failed".into());
+                        self.fail(&message, events);
+                    }
+                    _ => self.finish(DoneStatus::Completed, events),
+                }
+            }
+            _ => {}
         }
     }
 
-    /// Reads the latest `last_token_usage` and `model_context_window` from
-    /// Codex's rollout file when it has grown since the last check.
-    ///
-    /// `codex exec --json`'s `turn.completed.usage` is the cumulative token
-    /// spend across every model request in the turn (good for `TurnMetrics`,
-    /// wrong for context occupancy) and carries no context window. The rollout
-    /// JSONL records both the last request's size and `model_context_window`.
-    fn poll_rollout_usage(&mut self, events: &mut Vec<AgentEvent>) {
-        let Some(usage) = self.read_rollout_usage() else {
+    /// Text from message `item`; a new message after another is a new
+    /// paragraph.
+    fn push_text(&mut self, item: &str, text: &str, events: &mut Vec<AgentEvent>) {
+        if text.is_empty() {
+            return;
+        }
+        let mut out = String::new();
+        if self.text_item.as_deref() != Some(item) {
+            if self.wrote_text {
+                out.push_str("\n\n");
+            }
+            self.text_item = Some(item.to_string());
+        }
+        self.wrote_text = true;
+        out.push_str(text);
+        events.push(AgentEvent::TextDelta(out));
+    }
+
+    fn push_thought(&mut self, item: &str, part: i64, text: &str, events: &mut Vec<AgentEvent>) {
+        if text.is_empty() {
+            return;
+        }
+        let here = (item.to_string(), part);
+        let mut out = String::new();
+        if self.thought_part.as_ref() != Some(&here) {
+            if self.thought_part.is_some() {
+                out.push_str("\n\n");
+            }
+            self.thought_part = Some(here);
+        }
+        out.push_str(text);
+        events.push(AgentEvent::ThinkingDelta(out));
+    }
+
+    fn on_token_usage(&mut self, params: &Value, events: &mut Vec<AgentEvent>) {
+        let Some(usage) = params.get("tokenUsage") else {
             return;
         };
-        if self.last_emitted_usage == Some(usage) {
+        let Some(last) = usage.get("last") else {
             return;
+        };
+        let field = |name: &str| last.get(name).and_then(Value::as_u64).unwrap_or(0);
+        let (input, output) = (field("inputTokens"), field("outputTokens"));
+        // Codex counts cached input inside `inputTokens` (MonoCode
+        // `mapTokenUsage`).
+        self.spent.input += input;
+        self.spent.output += output;
+        self.spent.cached += field("cachedInputTokens");
+        self.spent.reported |= last.get("cachedInputTokens").is_some();
+        let total = match field("totalTokens") {
+            0 => input + output,
+            total => total,
+        };
+        if total > 0 {
+            // The last request's size is the context in use.
+            events.push(AgentEvent::Usage {
+                input_tokens: input,
+                output_tokens: output,
+                total_tokens: total,
+                context_window: usage
+                    .get("modelContextWindow")
+                    .and_then(Value::as_u64)
+                    .filter(|w| *w > 0),
+            });
         }
-        self.last_emitted_usage = Some(usage);
-        events.push(AgentEvent::Usage {
-            input_tokens: usage.input_tokens,
-            output_tokens: usage.output_tokens,
-            total_tokens: usage.total_tokens,
-            context_window: usage.context_window,
-        });
     }
 
-    fn read_rollout_usage(&mut self) -> Option<RolloutUsage> {
-        let home = self.codex_home.as_deref()?;
-        let thread_id = self.thread_id.as_deref()?;
-        if self.rollout_path.is_none() {
-            self.rollout_path = find_rollout(home, thread_id);
+    /// Announces a tool item once.
+    fn start_tool(&mut self, item: &Value, events: &mut Vec<AgentEvent>) {
+        if let Some(start) = tool_start(item)
+            && let AgentEvent::ToolCallStart { id, .. } = &start
+            && self.tools.insert(id.clone())
+        {
+            events.push(start);
         }
-        let path = self.rollout_path.as_deref()?;
-        let len = std::fs::metadata(path).ok()?.len();
-        if self.last_rollout_len == Some(len) {
-            return None;
+    }
+
+    fn on_item_completed(&mut self, item: &Value, events: &mut Vec<AgentEvent>) {
+        let Some(id) = str_field(item, "id") else {
+            return;
+        };
+        match str_field(item, "type") {
+            Some("agentMessage") => {
+                if !self.streamed.contains(id)
+                    && let Some(text) = str_field(item, "text")
+                {
+                    self.push_text(id, text, events);
+                }
+            }
+            Some("reasoning") => {
+                if self.streamed.contains(id) {
+                    return;
+                }
+                let parts = |key: &str| -> Vec<String> {
+                    item.get(key)
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .filter(|t| !t.trim().is_empty())
+                        .map(String::from)
+                        .collect()
+                };
+                let mut text = parts("summary");
+                if text.is_empty() {
+                    text = parts("content");
+                }
+                for (part, text) in text.iter().enumerate() {
+                    self.push_thought(id, part as i64, text, events);
+                }
+            }
+            _ => {
+                self.start_tool(item, events);
+                if !self.tools.contains(id) {
+                    return;
+                }
+                let status = str_field(item, "status");
+                let failed = matches!(status, Some("failed" | "declined"))
+                    || item
+                        .get("exitCode")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|code| code != 0);
+                let mut output = tool_output(item);
+                if output.is_empty() && status == Some("declined") {
+                    output = "Declined".into();
+                }
+                events.push(AgentEvent::ToolCallFinish {
+                    id: id.to_string(),
+                    output,
+                    success: !failed,
+                    patch: file_patch(item),
+                });
+            }
         }
-        self.last_rollout_len = Some(len);
-        read_last_rollout_usage(path)
+    }
+
+    fn on_request(
+        &mut self,
+        id: &Value,
+        method: &str,
+        params: &Value,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        match method {
+            "item/commandExecution/requestApproval" => {
+                let command = codex_command_text(params).unwrap_or_default();
+                let mut input = json!({ "command": command });
+                for key in ["cwd", "reason"] {
+                    if let Some(value) = str_field(params, key) {
+                        input[key] = json!(value);
+                    }
+                }
+                let description = if command.is_empty() {
+                    str_field(params, "reason")
+                        .unwrap_or("Run a command")
+                        .to_string()
+                } else {
+                    command
+                };
+                let meta = json!({ "allow": "accept", "deny": deny_decision(params) });
+                self.ask(id, "Bash", description, input, meta, events);
+            }
+            "item/fileChange/requestApproval" => {
+                let changes = str_field(params, "itemId")
+                    .and_then(|item| self.file_changes.get(item))
+                    .map(change_summary)
+                    .unwrap_or_default();
+                let input = json!({ "changes": changes });
+                let description = str_field(params, "reason")
+                    .map(String::from)
+                    .unwrap_or_else(|| crate::harness::summarize_tool_input("Edit", &input));
+                let meta = json!({ "allow": "accept", "deny": deny_decision(params) });
+                self.ask(id, "Edit", description, input, meta, events);
+            }
+            "item/permissions/requestApproval" => {
+                let permissions = params.get("permissions").cloned().unwrap_or(json!({}));
+                let description = str_field(params, "reason")
+                    .unwrap_or("Codex asks for more access")
+                    .to_string();
+                let input = json!({ "permissions": permissions, "reason": description });
+                let meta = json!({ "kind": "permissions", "permissions": permissions });
+                self.ask(id, "Permissions", description, input, meta, events);
+            }
+            "item/tool/requestUserInput" => {
+                let questions: Vec<Value> = params
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(question_for_form)
+                    .collect();
+                let description = questions
+                    .first()
+                    .and_then(|q| str_field(q, "header").or_else(|| str_field(q, "question")))
+                    .unwrap_or("Question")
+                    .to_string();
+                let input = json!({ "questions": questions, "structuredAnswers": true });
+                let meta = json!({ "kind": "question" });
+                self.ask(id, QUESTION_TOOL, description, input, meta, events);
+            }
+            "mcpServer/elicitation/request" => self.on_elicitation(id, params, events),
+            _ => self.replies.push(
+                json!({
+                    "id": id,
+                    "error": { "code": METHOD_NOT_FOUND, "message": format!("Method not found: {method}") },
+                })
+                .to_string(),
+            ),
+        }
+    }
+
+    /// An MCP server's form: the question form, or (no fields) a yes/no on
+    /// its message, which is how Codex asks before an MCP tool runs. A URL
+    /// to open is declined.
+    fn on_elicitation(&mut self, id: &Value, params: &Value, events: &mut Vec<AgentEvent>) {
+        if str_field(params, "mode") != Some("form") {
+            self.respond(id, json!({ "action": "decline" }));
+            return;
+        }
+        let message = str_field(params, "message").unwrap_or("").trim();
+        if let Some((questions, fields)) = acp::parse_elicitation_schema(params) {
+            let description = questions
+                .first()
+                .and_then(|q| str_field(q, "question"))
+                .unwrap_or(if message.is_empty() {
+                    "Question"
+                } else {
+                    message
+                })
+                .to_string();
+            let input = json!({ "questions": questions, "structuredAnswers": true });
+            let meta = json!({ "kind": "elicitation", "elicitation": { "fields": fields } });
+            self.ask(id, QUESTION_TOOL, description, input, meta, events);
+        } else {
+            let server = str_field(params, "serverName").unwrap_or("MCP");
+            let description = if message.is_empty() {
+                format!("{server} asks to go on")
+            } else {
+                message.to_string()
+            };
+            let input = json!({ "server": server, "message": message });
+            let meta = json!({ "kind": "confirm" });
+            self.ask(id, server, description, input, meta, events);
+        }
+    }
+
+    /// Hands request `id` to the user; `meta` is what the answer needs.
+    fn ask(
+        &mut self,
+        id: &Value,
+        tool: &str,
+        description: String,
+        input: Value,
+        mut meta: Value,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        meta["id"] = id.clone();
+        let request_id = meta.to_string();
+        self.pending.insert(id.to_string(), request_id.clone());
+        events.push(AgentEvent::PermissionRequest(PermissionRequest {
+            request_id,
+            tool: tool.to_string(),
+            description,
+            input,
+        }));
     }
 }
 
 impl LineParser for CodexParser {
     fn parse_line(&mut self, line: &str) -> Vec<AgentEvent> {
         let Ok(rec) = serde_json::from_str::<Value>(line.trim()) else {
+            if !line.trim().is_empty() {
+                log::debug!("codex: non-JSON stdout line: {line}");
+            }
             return Vec::new();
         };
         let mut events = Vec::new();
-        match str_field(&rec, "type") {
-            Some("thread.started") => {
-                if let Some(id) = str_field(&rec, "thread_id") {
-                    if self.thread_id.as_deref() != Some(id) {
-                        self.thread_id = Some(id.to_string());
-                        self.rollout_path = None;
-                        self.last_rollout_len = None;
+        let params = rec.get("params").unwrap_or(&Value::Null);
+        match (str_field(&rec, "method"), rec.get("id")) {
+            (Some(method), Some(id)) => self.on_request(id, method, params, &mut events),
+            (Some(method), None) => self.on_notification(method, params, &mut events),
+            (None, Some(id)) => {
+                let outcome = match rec.get("error") {
+                    Some(error) => Err(error_message(error)),
+                    None => Ok(rec.get("result").unwrap_or(&Value::Null)),
+                };
+                let id = id.as_u64();
+                if let Some(steer) = id.and_then(|id| self.steers.remove(&id)) {
+                    if let Err(err) = &outcome {
+                        log::debug!("codex turn/steer: {err}");
                     }
-                    events.push(AgentEvent::SessionStarted {
-                        provider_session_id: id.to_string(),
-                    });
+                    self.steer_outcomes.push((steer, outcome.is_ok()));
+                } else if let Some((_, step)) = self.waiting.filter(|(want, _)| id == Some(*want)) {
+                    self.waiting = None;
+                    self.on_response(step, outcome, &mut events);
                 }
             }
-            Some("item.started") => {
-                if let Some(start) = rec.get("item").and_then(tool_start) {
-                    events.push(start);
-                }
-            }
-            Some("item.completed") => {
-                if let Some(item) = rec.get("item") {
-                    self.on_item_completed(item, &mut events);
-                }
-                self.poll_rollout_usage(&mut events);
-            }
-            Some("turn.completed") => {
-                self.finished = true;
-                self.poll_rollout_usage(&mut events);
-                if let Some(usage) = rec.get("usage") {
-                    let field = |name: &str| usage.get(name).and_then(Value::as_u64).unwrap_or(0);
-                    let input_tokens = field("input_tokens");
-                    let output_tokens = field("output_tokens");
-                    // Codex counts cached input inside `input_tokens`
-                    // (MonoCode `mapTokenUsage`). `turn.completed.usage` is the
-                    // whole turn's spend, so it feeds `TurnMetrics` only; the
-                    // context meter comes from the rollout's `last_token_usage`.
-                    let cached = field("cached_input_tokens");
-                    let reported = usage.get("cached_input_tokens").is_some();
-                    if let Some(metrics) = TurnMetrics::from_counts(
-                        input_tokens,
-                        output_tokens,
-                        cached,
-                        0,
-                        reported.then_some(input_tokens),
-                    ) {
-                        events.push(AgentEvent::TurnMetrics(metrics));
-                    }
-                }
-                events.push(AgentEvent::Done(DoneStatus::Completed));
-            }
-            Some("turn.failed") => {
-                self.finished = true;
-                let message = rec
-                    .pointer("/error/message")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Codex turn failed");
-                self.on_error(message, &mut events);
-                events.push(AgentEvent::Done(DoneStatus::Failed));
-            }
-            Some("error") => {
-                let message = str_field(&rec, "message").unwrap_or("Codex error");
-                self.on_error(message, &mut events);
-            }
-            _ => {}
+            (None, None) => {}
         }
         events
+    }
+
+    fn take_replies(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.replies)
+    }
+
+    /// `turn/steer`: the message joins the running turn at its next model
+    /// request. Before the turn has an id it waits; after it ended it goes
+    /// back to be the next turn.
+    fn steer(&mut self, id: u64, prompt: &str, attachments: &[Attachment]) {
+        let input = codex_input(prompt, attachments);
+        if input.is_empty() {
+            self.steer_outcomes.push((id, true));
+            return;
+        }
+        if self.finished {
+            self.steer_outcomes.push((id, false));
+            return;
+        }
+        self.queued_steers.push((id, input));
+        self.flush_steers();
+    }
+
+    fn tracks_steer_outcomes(&self) -> bool {
+        true
+    }
+
+    fn take_steer_outcomes(&mut self) -> Vec<(u64, bool)> {
+        std::mem::take(&mut self.steer_outcomes)
+    }
+
+    fn on_steer_write_failed(&mut self, id: u64) -> Vec<AgentEvent> {
+        self.steers.retain(|_, steer| *steer != id);
+        self.queued_steers.retain(|(steer, _)| *steer != id);
+        Vec::new()
     }
 
     fn incomplete_eof_error(&self) -> Option<String> {
@@ -346,46 +893,145 @@ impl LineParser for CodexParser {
     }
 }
 
-impl CodexParser {
-    fn on_item_completed(&mut self, item: &Value, events: &mut Vec<AgentEvent>) {
-        match str_field(item, "type") {
-            Some("agent_message" | "agentMessage") => {
-                if let Some(text) = str_field(item, "text").filter(|t| !t.is_empty()) {
-                    // Each agent_message is a whole paragraph, not a delta.
-                    let separator = if self.wrote_text { "\n\n" } else { "" };
-                    self.wrote_text = true;
-                    events.push(AgentEvent::TextDelta(format!("{separator}{text}")));
-                }
+/// The reply to an approval or question the user answered; the request id
+/// carries the JSON-RPC id and what the answer needs.
+pub(crate) fn permission_response(request: &PermissionRequest, allow: bool) -> String {
+    let meta: Value = serde_json::from_str(&request.request_id).unwrap_or(Value::Null);
+    let result = match str_field(&meta, "kind") {
+        Some("permissions") if allow => json!({
+            "permissions": meta.get("permissions").cloned().unwrap_or(json!({})),
+            "scope": "turn",
+        }),
+        Some("permissions") => json!({ "permissions": {}, "scope": "turn" }),
+        Some("question") => question_result(&request.input, allow),
+        Some("elicitation") => match meta.get("elicitation") {
+            Some(elicitation) => acp::elicitation_result(elicitation, &request.input, allow),
+            None => json!({ "action": "decline" }),
+        },
+        Some("confirm") if allow => json!({ "action": "accept", "content": {} }),
+        Some("confirm") => json!({ "action": "decline" }),
+        _ => {
+            let key = if allow { "allow" } else { "deny" };
+            let fallback = if allow { "accept" } else { "decline" };
+            json!({ "decision": str_field(&meta, key).unwrap_or(fallback) })
+        }
+    };
+    json!({ "id": meta.get("id").cloned().unwrap_or(Value::Null), "result": result }).to_string()
+}
+
+/// How to say no to an approval: "decline" (the agent goes on without it)
+/// where Codex offers it, else "cancel" (the turn stops).
+fn deny_decision(params: &Value) -> &'static str {
+    match params.get("availableDecisions").and_then(Value::as_array) {
+        Some(decisions)
+            if !decisions.iter().any(|d| d.as_str() == Some("decline"))
+                && decisions.iter().any(|d| d.as_str() == Some("cancel")) =>
+        {
+            "cancel"
+        }
+        _ => "decline",
+    }
+}
+
+/// A `requestUserInput` question for the composer's form; option ids are
+/// their labels, which is what Codex wants back.
+fn question_for_form(question: &Value) -> Value {
+    let options: Vec<Value> = question
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let label = str_field(option, "label")?;
+            let mut out = json!({ "id": label, "label": label });
+            if let Some(description) = str_field(option, "description") {
+                out["description"] = json!(description);
             }
-            Some("reasoning") => {
-                if let Some(text) = str_field(item, "text").filter(|t| !t.is_empty()) {
-                    events.push(AgentEvent::ThinkingDelta(format!("{text}\n")));
-                }
-            }
-            _ => {
-                let Some(id) = str_field(item, "id") else {
-                    return;
-                };
-                let Some(start) = tool_start(item) else {
-                    return;
-                };
-                // Re-announcing is harmless (the app de-duplicates by call id)
-                // and covers items that never had an `item.started`.
-                events.push(start);
-                let failed = str_field(item, "status") == Some("failed")
-                    || item
-                        .get("exit_code")
-                        .and_then(Value::as_i64)
-                        .is_some_and(|code| code != 0);
-                events.push(AgentEvent::ToolCallFinish {
-                    id: id.to_string(),
-                    output: tool_output(item),
-                    success: !failed,
-                    patch: None,
-                });
+            Some(out)
+        })
+        .collect();
+    let custom = question.get("isOther") == Some(&Value::Bool(true)) || options.is_empty();
+    let mut out = json!({
+        "id": str_field(question, "id").unwrap_or(""),
+        "question": str_field(question, "question").unwrap_or(""),
+        "multiSelect": false,
+        "allowCustom": custom,
+        "options": options,
+    });
+    if let Some(header) = str_field(question, "header") {
+        out["header"] = json!(header);
+    }
+    out
+}
+
+/// `requestUserInput`'s answers, by question id, from the form's picks.
+fn question_result(input: &Value, allow: bool) -> Value {
+    let mut answers = Map::new();
+    let selections = input.get("selections");
+    let texts = input.get("answers");
+    let questions = input.get("questions").and_then(Value::as_array);
+    for question in questions.into_iter().flatten().filter(|_| allow) {
+        let Some(id) = str_field(question, "id").filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let mut picked: Vec<String> = Vec::new();
+        if let Some(entry) = selections.and_then(|s| s.get(id)) {
+            picked.extend(
+                entry
+                    .get("selected")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(String::from),
+            );
+            if let Some(custom) = str_field(entry, "custom").map(str::trim)
+                && !custom.is_empty()
+            {
+                picked.push(custom.to_string());
             }
         }
+        if picked.is_empty()
+            && let Some(text) = str_field(question, "question")
+                .and_then(|q| texts.and_then(|t| t.get(q)))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+        {
+            picked.push(text.to_string());
+        }
+        if !picked.is_empty() {
+            answers.insert(id.to_string(), json!({ "answers": picked }));
+        }
     }
+    json!({ "answers": answers })
+}
+
+/// A `fileChange`'s changes without their diffs: each path and its kind.
+fn change_summary(changes: &Value) -> Vec<Value> {
+    changes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|change| {
+            json!({
+                "path": str_field(change, "path").unwrap_or(""),
+                "kind": change.pointer("/kind/type").and_then(Value::as_str).unwrap_or("update"),
+            })
+        })
+        .collect()
+}
+
+/// The diff of a `fileChange` that edited one file.
+fn file_patch(item: &Value) -> Option<EditPatch> {
+    if str_field(item, "type") != Some("fileChange") {
+        return None;
+    }
+    let [change] = item.get("changes")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let created = change.pointer("/kind/type").and_then(Value::as_str) == Some("add");
+    EditPatch::from_unified_diff(str_field(change, "diff")?, created)
 }
 
 const PARSED_COMMAND_KEYS: &[&str] = &[
@@ -441,7 +1087,19 @@ fn argv_command_text(parts: &[&str]) -> String {
 /// (last resort) the parsed command actions.
 fn codex_command_text(item: &Value) -> Option<String> {
     match item.get("command") {
-        Some(Value::String(cmd)) if !cmd.trim().is_empty() => return Some(cmd.trim().to_string()),
+        Some(Value::String(cmd)) if !cmd.trim().is_empty() => {
+            // The app-server quotes the launcher in: `/bin/zsh -lc 'sleep 3'`.
+            let cmd = cmd.trim();
+            let parts: Vec<&str> = cmd.splitn(3, ' ').collect();
+            if let [_, flag, script] = parts.as_slice()
+                && is_posix_c_flag(flag)
+                && argv_command_text(&parts) == *script
+            {
+                let plain = unquote(script).or_else(|| single_parsed_command(item));
+                return Some(plain.unwrap_or_else(|| script.to_string()));
+            }
+            return Some(cmd.to_string());
+        }
         Some(Value::Array(argv)) => {
             let parts: Vec<&str> = argv
                 .iter()
@@ -455,36 +1113,62 @@ fn codex_command_text(item: &Value) -> Option<String> {
         }
         _ => {}
     }
+    parsed_commands(item).next().map(str::to_string)
+}
+
+/// The commands of a command item's parsed actions.
+fn parsed_commands(item: &Value) -> impl Iterator<Item = &str> {
     PARSED_COMMAND_KEYS
         .iter()
         .filter_map(|key| item.get(*key).and_then(Value::as_array))
         .flatten()
-        .flat_map(|action| {
+        .filter_map(|action| {
             PARSED_COMMAND_FIELDS
                 .iter()
-                .filter_map(move |field| action.get(*field).and_then(Value::as_str))
+                .find_map(|field| action.get(*field).and_then(Value::as_str))
         })
         .map(str::trim)
-        .find(|cmd| !cmd.is_empty())
-        .map(str::to_string)
+        .filter(|cmd| !cmd.is_empty())
+}
+
+/// The parsed command, when the item ran just one.
+fn single_parsed_command(item: &Value) -> Option<String> {
+    let mut commands = parsed_commands(item);
+    let first = commands.next()?;
+    commands.next().is_none().then(|| first.to_string())
+}
+
+/// A shell word in one pair of quotes that need no unescaping: `'a b'`, or
+/// `"a b"` without `\`, `$`, `` ` `` or `"` inside.
+fn unquote(word: &str) -> Option<String> {
+    let inner = word
+        .strip_prefix('\'')
+        .and_then(|w| w.strip_suffix('\''))
+        .filter(|inner| !inner.contains('\''))
+        .or_else(|| {
+            word.strip_prefix('"')
+                .and_then(|w| w.strip_suffix('"'))
+                .filter(|inner| !inner.contains(['\\', '$', '`', '"']))
+        })?;
+    Some(inner.to_string())
 }
 
 fn tool_start(item: &Value) -> Option<AgentEvent> {
     let id = str_field(item, "id")?.to_string();
     let (name, input) = match str_field(item, "type")? {
-        "command_execution" | "commandExecution" => (
+        "commandExecution" => (
             "Bash",
             json!({ "command": codex_command_text(item).unwrap_or_default() }),
         ),
-        "file_change" | "fileChange" => (
+        "fileChange" => (
             "Edit",
-            json!({ "changes": item.get("changes").cloned().unwrap_or(Value::Null) }),
+            json!({ "changes": item.get("changes").map(change_summary).unwrap_or_default() }),
         ),
-        "mcp_tool_call" | "mcpToolCall" => (
+        "mcpToolCall" | "dynamicToolCall" => (
             str_field(item, "tool").unwrap_or("mcp"),
             item.get("arguments").cloned().unwrap_or(Value::Null),
         ),
-        "web_search" | "webSearch" => (
+        "webSearch" => (
             "WebSearch",
             json!({ "query": str_field(item, "query").unwrap_or("") }),
         ),
@@ -498,129 +1182,34 @@ fn tool_start(item: &Value) -> Option<AgentEvent> {
 }
 
 fn tool_output(item: &Value) -> String {
-    str_field(item, "aggregated_output")
-        .or_else(|| str_field(item, "aggregatedOutput"))
-        .or_else(|| str_field(item, "output"))
-        .map(String::from)
-        .or_else(|| item.get("result").map(Value::to_string))
-        .or_else(|| item.get("changes").map(Value::to_string))
-        .unwrap_or_default()
-}
-
-fn find_rollout(codex_home: &Path, thread_id: &str) -> Option<PathBuf> {
-    if thread_id.is_empty()
-        || !thread_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return None;
+    if let Some(output) = str_field(item, "aggregatedOutput") {
+        return output.to_string();
     }
-    let suffix = format!("-{thread_id}.jsonl");
-    find_rollout_in(&codex_home.join("sessions"), &suffix, 3)
-}
-
-/// Walks `sessions/YYYY/MM/DD` newest-first so active sessions are found on
-/// the first dated directory check.
-fn find_rollout_in(dir: &Path, suffix: &str, depth: usize) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut subdirs = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
+    if let Some(error) = item.get("error").filter(|e| !e.is_null()) {
+        return error_message(error);
+    }
+    if let Some(result) = item.get("result").filter(|r| !r.is_null()) {
+        let text: Vec<&str> = result
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|block| str_field(block, "text"))
+            .collect();
+        return if text.is_empty() {
+            result.to_string()
+        } else {
+            text.join("\n")
         };
-        let name = entry.file_name();
-        if kind.is_dir() {
-            if depth > 0 {
-                subdirs.push((name, entry.path()));
-            }
-        } else if name
-            .to_str()
-            .is_some_and(|n| n.starts_with("rollout-") && n.ends_with(suffix))
-        {
-            return Some(entry.path());
-        }
     }
-    subdirs.sort_by(|(a, _), (b, _)| b.cmp(a));
-    for (_, path) in subdirs {
-        if let Some(found) = find_rollout_in(&path, suffix, depth - 1) {
-            return Some(found);
-        }
+    if let Some(changes) = item.get("changes").and_then(Value::as_array) {
+        return changes
+            .iter()
+            .filter_map(|change| str_field(change, "path"))
+            .collect::<Vec<_>>()
+            .join("\n");
     }
-    None
-}
-
-/// Scans backwards from EOF in 64 KiB chunks for the latest `token_count`
-/// event carrying `last_token_usage` and `model_context_window`.
-fn read_last_rollout_usage(path: &Path) -> Option<RolloutUsage> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut pos = file.metadata().ok()?.len();
-    let mut scanned = 0usize;
-    let mut carry = Vec::<u8>::new();
-    while pos > 0 && scanned < ROLLOUT_MAX_SCAN_BYTES {
-        let take = usize::try_from(pos)
-            .unwrap_or(ROLLOUT_CHUNK_BYTES)
-            .min(ROLLOUT_CHUNK_BYTES);
-        pos -= take as u64;
-        scanned += take;
-        file.seek(SeekFrom::Start(pos)).ok()?;
-        let mut chunk = vec![0u8; take];
-        file.read_exact(&mut chunk).ok()?;
-        if !carry.is_empty() {
-            chunk.extend_from_slice(&carry);
-            carry.clear();
-        }
-        let mut iter = chunk.rsplit(|&b| b == b'\n').peekable();
-        while let Some(line) = iter.next() {
-            if pos > 0 && iter.peek().is_none() {
-                if line.len() <= ROLLOUT_MAX_CARRY_BYTES {
-                    carry.extend_from_slice(line);
-                }
-                break;
-            }
-            if let Some(usage) = parse_rollout_token_count(line) {
-                return Some(usage);
-            }
-        }
-    }
-    None
-}
-
-fn parse_rollout_token_count(line: &[u8]) -> Option<RolloutUsage> {
-    if !line
-        .windows(b"token_count".len())
-        .any(|w| w == b"token_count")
-    {
-        return None;
-    }
-    let rec: Value = serde_json::from_slice(line).ok()?;
-    if str_field(&rec, "type") != Some("event_msg") {
-        return None;
-    }
-    let payload = rec.get("payload")?;
-    if str_field(payload, "type") != Some("token_count") {
-        return None;
-    }
-    let info = payload.get("info").filter(|v| v.is_object())?;
-    let last = info.get("last_token_usage").filter(|v| v.is_object())?;
-    let field = |name: &str| last.get(name).and_then(Value::as_u64).unwrap_or(0);
-    let input_tokens = field("input_tokens");
-    let output_tokens = field("output_tokens");
-    let total = field("total_tokens");
-    let total_tokens = if total > 0 {
-        total
-    } else {
-        input_tokens + output_tokens
-    };
-    let context_window = info
-        .get("model_context_window")
-        .and_then(Value::as_u64)
-        .filter(|&w| w > 0);
-    (total_tokens > 0).then_some(RolloutUsage {
-        input_tokens,
-        output_tokens,
-        total_tokens,
-        context_window,
-    })
+    String::new()
 }
 
 /// Codex's usage-limit error ("You've hit your usage limit. … or try again
@@ -673,6 +1262,73 @@ fn reset_time(at: &str, now: &jiff::Zoned) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::harness::HarnessKind;
+
+    fn request(prompt: &str) -> SpawnRequest {
+        SpawnRequest {
+            harness: HarnessKind::Codex,
+            cwd: "/tmp/repo".into(),
+            prompt: prompt.into(),
+            model: None,
+            permission: PermissionPolicy::Ask,
+            resume_id: None,
+            disable_hooks: false,
+            attachments: Vec::new(),
+            plan: false,
+            compact: false,
+            settings: Default::default(),
+            account: None,
+            computer_turn: None,
+            browser_turn: None,
+            mcp_servers: Vec::new(),
+            app: None,
+            system_prompt: None,
+        }
+    }
+
+    fn lines(replies: Vec<String>) -> Vec<Value> {
+        replies
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    /// A parser past the handshake, its turn `turn_1` on thread `th_1`
+    /// running; returns what it sent for `turn/start`.
+    fn running(req: &SpawnRequest) -> (CodexParser, Value) {
+        let mut parser = CodexParser::new(req);
+        let init: Value = serde_json::from_str(&parser.initialize()).unwrap();
+        assert_eq!(init["method"], "initialize");
+        let id = init["id"].as_u64().unwrap();
+        parser.parse_line(&json!({ "id": id, "result": { "userAgent": "codex" } }).to_string());
+        let sent = lines(parser.take_replies());
+        assert_eq!(sent[0], json!({ "method": "initialized" }));
+        let thread = &sent[1];
+        let events = parser.parse_line(
+            &json!({ "id": thread["id"], "result": { "thread": { "id": "th_1" } } }).to_string(),
+        );
+        assert_eq!(
+            events,
+            [AgentEvent::SessionStarted {
+                provider_session_id: "th_1".into()
+            }]
+        );
+        let turn = lines(parser.take_replies()).remove(0);
+        assert_eq!(turn["method"], "turn/start");
+        parser.parse_line(
+            &json!({ "id": turn["id"], "result": { "turn": { "id": "turn_1", "status": "inProgress" } } })
+                .to_string(),
+        );
+        (parser, turn)
+    }
+
+    fn feed(parser: &mut CodexParser, lines: &[Value]) -> Vec<AgentEvent> {
+        lines
+            .iter()
+            .flat_map(|line| parser.parse_line(&line.to_string()))
+            .collect()
+    }
 
     #[test]
     fn rewind_targets_the_newest_turn_with_a_user_message() {
@@ -684,43 +1340,17 @@ mod tests {
         assert_eq!(last_user_turn_id(&page), Some("turn_2"));
         assert_eq!(last_user_turn_id(&json!({ "data": [] })), None);
     }
-    use super::*;
-    use crate::harness::HarnessKind;
-
-    fn parse_all(lines: &[&str]) -> Vec<AgentEvent> {
-        let mut parser = CodexParser::default();
-        lines
-            .iter()
-            .flat_map(|line| parser.parse_line(line))
-            .collect()
-    }
 
     #[test]
-    fn app_tools_add_their_mcp_servers_ahead_of_resume() {
-        let mut req = SpawnRequest {
-            harness: HarnessKind::Codex,
-            cwd: "/tmp".into(),
-            prompt: "go".into(),
-            model: None,
-            permission: PermissionPolicy::Ask,
-            resume_id: Some("th_1".into()),
-            disable_hooks: false,
-            attachments: Vec::new(),
-            plan: false,
-            compact: false,
-            settings: Default::default(),
-            account: None,
-            computer_turn: None,
-            browser_turn: None,
-            mcp_servers: vec![crate::mcp::McpLaunch {
-                name: "bencode-browser".into(),
-                command: "/Apps/Ben Code/bencode".into(),
-                args: vec!["--browser-mcp".into(), "/tmp/b.sock".into()],
-            }],
-            app: None,
-            system_prompt: None,
-        };
+    fn app_tools_add_their_mcp_servers() {
+        let mut req = request("go");
+        req.mcp_servers = vec![crate::mcp::McpLaunch {
+            name: "bencode-browser".into(),
+            command: "/Apps/Ben Code/bencode".into(),
+            args: vec!["--browser-mcp".into(), "/tmp/b.sock".into()],
+        }];
         let args = build_args(&req);
+        assert_eq!(args[0], "app-server");
         assert!(args.windows(2).any(|w| w
             == [
                 "-c",
@@ -731,13 +1361,6 @@ mod tests {
                 "-c",
                 r#"mcp_servers.bencode-browser.args=["--browser-mcp","/tmp/b.sock"]"#
             ]));
-        // Config overrides go before the `resume` subcommand.
-        let config = args
-            .iter()
-            .position(|a| a.starts_with("mcp_servers"))
-            .unwrap();
-        let resume = args.iter().position(|a| a == "resume").unwrap();
-        assert!(config < resume);
         assert!(args.iter().all(|arg| !arg.contains("approval_mode")));
 
         req.computer_turn = Some("synthetic-credential".into());
@@ -757,209 +1380,372 @@ mod tests {
     }
 
     #[test]
-    fn args_put_prompt_last_after_separator() {
-        let req = SpawnRequest {
-            harness: HarnessKind::Codex,
-            cwd: "/tmp".into(),
-            prompt: "-fix it".into(),
-            model: Some("gpt-5-codex".into()),
-            permission: PermissionPolicy::Ask,
-            resume_id: Some("th_1".into()),
-            disable_hooks: false,
-            attachments: Vec::new(),
-            plan: false,
-            compact: false,
-            settings: Default::default(),
-            account: None,
-            computer_turn: None,
-            browser_turn: None,
-            mcp_servers: Vec::new(),
-            app: None,
-            system_prompt: None,
-        };
-        let args = build_args(&req);
-        assert_eq!(&args[..3], ["exec", "--json", "--skip-git-repo-check"]);
-        assert!(args.windows(2).any(|w| w == ["--sandbox", "read-only"]));
-        assert!(args.windows(2).any(|w| w == ["resume", "th_1"]));
-        assert_eq!(&args[args.len() - 2..], ["--", "-fix it"]);
-        assert!(
-            !args.contains(&"-p".to_string()),
-            "-p is --profile in codex"
+    fn a_turn_carries_the_prompt_model_and_access() {
+        let mut req = request("-fix it");
+        req.model = Some("gpt-5-codex".into());
+        req.settings.insert("reasoningEffort".into(), "high".into());
+        req.settings.insert("serviceTier".into(), "default".into());
+        let (_, turn) = running(&req);
+        let params = &turn["params"];
+        assert_eq!(params["threadId"], "th_1");
+        assert_eq!(
+            params["input"],
+            json!([{ "type": "text", "text": "-fix it" }])
         );
-    }
+        assert_eq!(params["model"], "gpt-5-codex");
+        assert_eq!(params["effort"], "high");
+        assert!(params.get("serviceTier").is_none());
+        assert_eq!(params["approvalPolicy"], "untrusted");
+        assert_eq!(params["sandboxPolicy"], json!({ "type": "readOnly" }));
 
-    #[test]
-    fn app_access_opens_the_sandbox_to_the_apps_socket() {
-        let mut req = SpawnRequest {
-            harness: HarnessKind::Codex,
-            cwd: "/tmp".into(),
-            prompt: "hi".into(),
-            model: None,
-            permission: PermissionPolicy::Auto,
-            resume_id: None,
-            disable_hooks: false,
-            attachments: Vec::new(),
-            plan: false,
-            compact: false,
-            settings: Default::default(),
-            account: None,
-            computer_turn: None,
-            browser_turn: None,
-            mcp_servers: Vec::new(),
-            app: None,
-            system_prompt: None,
-        };
-        let network = "sandbox_workspace_write.network_access=true".to_string();
-        assert!(!build_args(&req).contains(&network));
+        req.permission = PermissionPolicy::Auto;
         req.app = Some(crate::harness::AppAccess {
             socket: "/tmp/a.sock".into(),
             token: "t".into(),
         });
-        assert!(build_args(&req).contains(&network));
+        let (_, turn) = running(&req);
+        assert_eq!(turn["params"]["approvalsReviewer"], "auto_review");
         assert_eq!(
-            crate::harness::app_env(&req),
-            [
-                ("BENCODE_APP_SOCKET".to_string(), "/tmp/a.sock".to_string()),
-                ("BENCODE_APP_TOKEN".to_string(), "t".to_string()),
-            ]
+            turn["params"]["sandboxPolicy"],
+            json!({ "type": "workspaceWrite", "networkAccess": true })
         );
-        // The desktop credential reaches only CLIs that must pass it on.
-        req.computer_turn = Some("synthetic-turn".into());
-        assert_eq!(crate::harness::app_env(&req).len(), 2);
+
+        req.plan = true;
+        let (_, turn) = running(&req);
+        assert_eq!(turn["params"]["approvalPolicy"], "never");
+
+        req.plan = false;
+        req.permission = PermissionPolicy::AutoApprove;
+        let (_, turn) = running(&req);
         assert_eq!(
-            crate::harness::app_env_with_computer(&req).last(),
-            Some(&(
-                "BENCODE_COMPUTER_TURN".to_string(),
-                "synthetic-turn".to_string()
-            ))
+            turn["params"]["sandboxPolicy"],
+            json!({ "type": "dangerFullAccess" })
         );
     }
 
     #[test]
-    fn parses_exec_json_stream() {
-        let events = parse_all(&[
-            r#"{"type":"thread.started","thread_id":"th_1"}"#,
-            r#"{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"ls","status":"in_progress"}}"#,
-            r#"{"type":"item.completed","item":{"id":"i1","type":"command_execution","command":"ls","aggregated_output":"a\nb","exit_code":0,"status":"completed"}}"#,
-            r#"{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"First."}}"#,
-            r#"{"type":"item.completed","item":{"id":"i3","type":"agent_message","text":"Second."}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":7,"output_tokens":3}}"#,
-        ]);
-        let bash = || AgentEvent::ToolCallStart {
-            id: "i1".into(),
-            name: "Bash".into(),
-            input: json!({"command": "ls"}),
-        };
+    fn a_resumed_thread_is_resumed() {
+        let mut req = request("again");
+        req.resume_id = Some("th_old".into());
+        let mut parser = CodexParser::new(&req);
+        let init: Value = serde_json::from_str(&parser.initialize()).unwrap();
+        parser.parse_line(&json!({ "id": init["id"], "result": {} }).to_string());
+        let sent = lines(parser.take_replies());
+        assert_eq!(sent[1]["method"], "thread/resume");
+        assert_eq!(sent[1]["params"]["threadId"], "th_old");
+        assert_eq!(sent[1]["params"]["cwd"], "/tmp/repo");
+        let events = parser.parse_line(
+            &json!({ "id": sent[1]["id"], "error": { "code": -32600, "message": "no rollout found" } })
+                .to_string(),
+        );
+        assert_eq!(
+            events,
+            [
+                AgentEvent::Error("Codex could not open the thread: no rollout found".into()),
+                AgentEvent::Done(DoneStatus::Failed),
+            ]
+        );
+        assert!(parser.incomplete_eof_error().is_none());
+    }
+
+    #[test]
+    fn parses_a_turn() {
+        let (mut parser, _) = running(&request("hi"));
+        // Recorded from `codex app-server` 0.171, trimmed.
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"turn/started","params":{"threadId":"th_1","turn":{"id":"turn_1","status":"inProgress"}}}),
+                json!({"method":"item/started","params":{"item":{"type":"reasoning","id":"rs_1","summary":[],"content":[]},"threadId":"th_1","turnId":"turn_1"}}),
+                json!({"method":"item/reasoning/summaryTextDelta","params":{"itemId":"rs_1","delta":"Looking","summaryIndex":0}}),
+                json!({"method":"item/reasoning/summaryTextDelta","params":{"itemId":"rs_1","delta":" around","summaryIndex":0}}),
+                json!({"method":"item/completed","params":{"item":{"type":"reasoning","id":"rs_1","summary":["Looking around"],"content":[]}}}),
+                json!({"method":"item/agentMessage/delta","params":{"itemId":"msg_1","delta":"Checking."}}),
+                json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_1","text":"Checking.","phase":"commentary"}}}),
+                json!({"method":"item/started","params":{"item":{"type":"commandExecution","id":"call_1","command":"/bin/zsh -lc ls","commandActions":[{"type":"listFiles","command":"ls"}],"status":"inProgress"}}}),
+                json!({"method":"item/completed","params":{"item":{"type":"commandExecution","id":"call_1","command":"/bin/zsh -lc ls","aggregatedOutput":"a\nb\n","exitCode":0,"status":"completed"}}}),
+                json!({"method":"item/started","params":{"item":{"type":"fileChange","id":"call_2","changes":[{"path":"/tmp/repo/a.txt","kind":{"type":"update","move_path":null},"diff":"@@ -1 +1 @@\n-hello\n+bye\n"}],"status":"inProgress"}}}),
+                json!({"method":"item/completed","params":{"item":{"type":"fileChange","id":"call_2","changes":[{"path":"/tmp/repo/a.txt","kind":{"type":"update","move_path":null},"diff":"@@ -1 +1 @@\n-hello\n+bye\n"}],"status":"completed"}}}),
+                json!({"method":"thread/tokenUsage/updated","params":{"tokenUsage":{"total":{"inputTokens":9000,"cachedInputTokens":4000,"outputTokens":60,"reasoningOutputTokens":10,"totalTokens":9060},"last":{"inputTokens":5000,"cachedInputTokens":3000,"outputTokens":40,"reasoningOutputTokens":10,"totalTokens":5040},"modelContextWindow":258400}}}),
+                json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"msg_2","text":"Done.","phase":"final_answer"}}}),
+                json!({"method":"turn/completed","params":{"threadId":"th_1","turn":{"id":"turn_1","status":"completed","error":null}}}),
+            ],
+        );
+        let patch = EditPatch::from_unified_diff("@@ -1 +1 @@\n-hello\n+bye\n", false);
+        assert!(patch.is_some());
         assert_eq!(
             events,
             vec![
-                AgentEvent::SessionStarted {
-                    provider_session_id: "th_1".into()
+                AgentEvent::ThinkingDelta("Looking".into()),
+                AgentEvent::ThinkingDelta(" around".into()),
+                AgentEvent::TextDelta("Checking.".into()),
+                AgentEvent::ToolCallStart {
+                    id: "call_1".into(),
+                    name: "Bash".into(),
+                    input: json!({ "command": "ls" }),
                 },
-                bash(),
-                bash(),
                 AgentEvent::ToolCallFinish {
-                    id: "i1".into(),
-                    output: "a\nb".into(),
+                    id: "call_1".into(),
+                    output: "a\nb\n".into(),
                     success: true,
                     patch: None,
                 },
-                AgentEvent::TextDelta("First.".into()),
-                AgentEvent::TextDelta("\n\nSecond.".into()),
-                AgentEvent::TurnMetrics(TurnMetrics {
-                    input_tokens: Some(7),
-                    output_tokens: Some(3),
-                    ..Default::default()
-                }),
+                AgentEvent::ToolCallStart {
+                    id: "call_2".into(),
+                    name: "Edit".into(),
+                    input: json!({ "changes": [{ "path": "/tmp/repo/a.txt", "kind": "update" }] }),
+                },
+                AgentEvent::ToolCallFinish {
+                    id: "call_2".into(),
+                    output: "/tmp/repo/a.txt".into(),
+                    success: true,
+                    patch,
+                },
+                AgentEvent::Usage {
+                    input_tokens: 5000,
+                    output_tokens: 40,
+                    total_tokens: 5040,
+                    context_window: Some(258_400),
+                },
+                AgentEvent::TextDelta("\n\nDone.".into()),
+                AgentEvent::TurnMetrics(
+                    TurnMetrics::from_counts(5000, 40, 3000, 0, Some(5000)).unwrap()
+                ),
                 AgentEvent::Done(DoneStatus::Completed),
             ]
         );
+        assert!(parser.incomplete_eof_error().is_none());
     }
 
     #[test]
-    fn context_usage_comes_from_rollout_last_request_and_window() {
-        let dir =
-            std::env::temp_dir().join(format!("bencode-codex-rollout-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        struct Cleanup(PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let _cleanup = Cleanup(dir.clone());
-
-        let rollout = dir.join("sessions/2026/11/25/rollout-2026-11-25T14-00-00-th_sol.jsonl");
-        std::fs::create_dir_all(rollout.parent().unwrap()).unwrap();
-        // Pad > 64 KiB between token_count lines to exercise backwards chunk scanning.
-        let padding = "x".repeat(ROLLOUT_CHUNK_BYTES + 128);
-        let content = format!(
-            concat!(
-                "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":null}}}}\n",
-                "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":500000,\"output_tokens\":2000,\"total_tokens\":502000}},\"last_token_usage\":{{\"input_tokens\":150000,\"output_tokens\":8483,\"total_tokens\":158483}},\"model_context_window\":475000}}}}}}\n",
-                "{{\"type\":\"response_item\",\"payload\":{{\"type\":\"function_call_output\",\"output\":\"{}\"}}}}\n",
-                "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":null}}}}\n"
-            ),
-            padding
+    fn a_command_approval_goes_to_the_user() {
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"th_1","turnId":"turn_1","itemId":"call_1","command":"/bin/zsh -lc 'touch x'","cwd":"/tmp/repo","reason":"needs write","availableDecisions":["accept",{"acceptWithExecpolicyAmendment":{"execpolicy_amendment":["touch"]}},"cancel"]}}),
+            ],
         );
-        std::fs::write(&rollout, content).unwrap();
-
-        let mut parser = CodexParser::for_session(Some(dir), None);
-        let events: Vec<_> = [
-            r#"{"type":"thread.started","thread_id":"th_sol"}"#,
-            r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Done."}}"#,
-            r#"{"type":"turn.completed","usage":{"input_tokens":740000,"cached_input_tokens":700000,"output_tokens":3700}}"#,
-        ]
-        .iter()
-        .flat_map(|line| parser.parse_line(line))
-        .collect();
-
-        // Context ring gets last_token_usage + model_context_window (158.5K / 475K),
-        // NOT cumulative turn spend (743.7K / 200K).
-        let usages: Vec<_> = events
-            .iter()
-            .filter(|e| matches!(e, AgentEvent::Usage { .. }))
-            .collect();
+        let [AgentEvent::PermissionRequest(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(request.tool, "Bash");
+        assert_eq!(request.description, "touch x");
+        let allow: Value = serde_json::from_str(&permission_response(request, true)).unwrap();
         assert_eq!(
-            usages,
-            vec![&AgentEvent::Usage {
-                input_tokens: 150_000,
-                output_tokens: 8_483,
-                total_tokens: 158_483,
-                context_window: Some(475_000),
-            }]
+            allow,
+            json!({ "id": 0, "result": { "decision": "accept" } })
         );
-        // Turn metrics still reflect the whole turn's cumulative spend.
-        let metrics = events
-            .iter()
-            .find_map(|e| match e {
-                AgentEvent::TurnMetrics(m) => Some(m),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(metrics.input_tokens, Some(740_000));
-        assert_eq!(metrics.output_tokens, Some(3_700));
-        assert_eq!(metrics.cache_read_tokens, Some(700_000));
-    }
+        // No "decline" on offer: no stops the turn.
+        let deny: Value = serde_json::from_str(&permission_response(request, false)).unwrap();
+        assert_eq!(deny["result"]["decision"], "cancel");
 
-    #[test]
-    fn failed_turn_reports_error() {
-        let events = parse_all(&[r#"{"type":"turn.failed","error":{"message":"quota"}}"#]);
+        // Codex settled it itself: the prompt goes away.
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"serverRequest/resolved","params":{"threadId":"th_1","requestId":0}}),
+            ],
+        );
         assert_eq!(
             events,
-            vec![
+            [AgentEvent::PermissionCancelled {
+                request_id: request.request_id.clone()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_file_change_approval_names_the_files() {
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"item/started","params":{"item":{"type":"fileChange","id":"call_2","changes":[{"path":"/tmp/repo/a.txt","kind":{"type":"add"},"diff":"hi\n"}],"status":"inProgress"}}}),
+                json!({"id":"r1","method":"item/fileChange/requestApproval","params":{"itemId":"call_2","reason":null,"grantRoot":null}}),
+            ],
+        );
+        let AgentEvent::PermissionRequest(request) = &events[1] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(request.tool, "Edit");
+        assert_eq!(
+            request.input,
+            json!({ "changes": [{ "path": "/tmp/repo/a.txt", "kind": "add" }] })
+        );
+        let deny: Value = serde_json::from_str(&permission_response(request, false)).unwrap();
+        assert_eq!(
+            deny,
+            json!({ "id": "r1", "result": { "decision": "decline" } })
+        );
+    }
+
+    #[test]
+    fn a_permissions_request_grants_what_it_asks_for_the_turn() {
+        let (mut parser, _) = running(&request("hi"));
+        let asked = json!({ "network": { "enabled": true } });
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"id":4,"method":"item/permissions/requestApproval","params":{"permissions":asked,"reason":"fetch deps","cwd":"/tmp/repo"}}),
+            ],
+        );
+        let [AgentEvent::PermissionRequest(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        let allow: Value = serde_json::from_str(&permission_response(request, true)).unwrap();
+        assert_eq!(
+            allow["result"],
+            json!({ "permissions": asked, "scope": "turn" })
+        );
+        let deny: Value = serde_json::from_str(&permission_response(request, false)).unwrap();
+        assert_eq!(
+            deny["result"],
+            json!({ "permissions": {}, "scope": "turn" })
+        );
+    }
+
+    #[test]
+    fn a_question_is_answered_by_its_id() {
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"id":5,"method":"item/tool/requestUserInput","params":{"threadId":"th_1","turnId":"turn_1","itemId":"call_3","questions":[
+                    {"id":"db","header":"Database","question":"Which database?","isOther":true,"isSecret":false,"options":[{"label":"Postgres","description":"SQL"},{"label":"Redis","description":"KV"}]},
+                    {"id":"name","header":"Name","question":"Project name?","isOther":false,"isSecret":false,"options":null}
+                ]}}),
+            ],
+        );
+        let [AgentEvent::PermissionRequest(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(request.tool, QUESTION_TOOL);
+        assert_eq!(
+            request.input["questions"][0]["options"][0]["id"],
+            "Postgres"
+        );
+        assert_eq!(request.input["questions"][1]["allowCustom"], true);
+        let mut answered = request.clone();
+        answered.input["selections"] = json!({
+            "db": { "selected": ["Postgres"] },
+            "name": { "custom": "atlas" },
+        });
+        let reply: Value = serde_json::from_str(&permission_response(&answered, true)).unwrap();
+        assert_eq!(
+            reply,
+            json!({ "id": 5, "result": { "answers": {
+                "db": { "answers": ["Postgres"] },
+                "name": { "answers": ["atlas"] },
+            }}})
+        );
+        let skipped: Value = serde_json::from_str(&permission_response(request, false)).unwrap();
+        assert_eq!(skipped["result"], json!({ "answers": {} }));
+    }
+
+    #[test]
+    fn an_mcp_tool_confirmation_is_a_yes_or_no() {
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"id":6,"method":"mcpServer/elicitation/request","params":{"serverName":"docs","threadId":"th_1","mode":"form","message":"Allow docs to search?","requestedSchema":{"type":"object","properties":{}}}}),
+                json!({"id":7,"method":"mcpServer/elicitation/request","params":{"serverName":"docs","threadId":"th_1","mode":"url","message":"Sign in","url":"https://example.com","elicitationId":"e"}}),
+                json!({"id":8,"method":"item/tool/call","params":{}}),
+            ],
+        );
+        let [AgentEvent::PermissionRequest(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(request.tool, "docs");
+        assert_eq!(request.description, "Allow docs to search?");
+        let allow: Value = serde_json::from_str(&permission_response(request, true)).unwrap();
+        assert_eq!(
+            allow["result"],
+            json!({ "action": "accept", "content": {} })
+        );
+        let sent = lines(parser.take_replies());
+        assert_eq!(
+            sent[0],
+            json!({ "id": 7, "result": { "action": "decline" } })
+        );
+        assert_eq!(sent[1]["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn a_follow_up_steers_the_running_turn() {
+        let mut parser = CodexParser::new(&request("hi"));
+        // Before the turn has an id, it waits.
+        parser.steer(1, "also this", &[]);
+        assert!(parser.take_replies().is_empty());
+        let (mut parser, _) = running(&request("hi"));
+        parser.steer(1, "also this", &[]);
+        let sent = lines(parser.take_replies());
+        assert_eq!(sent[0]["method"], "turn/steer");
+        assert_eq!(
+            sent[0]["params"],
+            json!({ "threadId": "th_1", "expectedTurnId": "turn_1", "input": [{ "type": "text", "text": "also this" }] })
+        );
+        parser.parse_line(
+            &json!({ "id": sent[0]["id"], "result": { "turnId": "turn_1" } }).to_string(),
+        );
+        assert_eq!(parser.take_steer_outcomes(), [(1, true)]);
+
+        // One the turn ended before taking goes back.
+        parser.steer(2, "late", &[]);
+        let sent = lines(parser.take_replies());
+        feed(
+            &mut parser,
+            &[
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"completed"}}}),
+            ],
+        );
+        assert_eq!(parser.take_steer_outcomes(), [(2, false)]);
+        parser.parse_line(&json!({ "id": sent[0]["id"], "result": {} }).to_string());
+        assert!(parser.take_steer_outcomes().is_empty());
+        parser.steer(3, "after", &[]);
+        assert_eq!(parser.take_steer_outcomes(), [(3, false)]);
+    }
+
+    #[test]
+    fn failed_and_interrupted_turns() {
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"error","params":{"error":{"message":"stream disconnected"},"willRetry":true}}),
+                json!({"method":"error","params":{"error":{"message":"quota"},"willRetry":false}}),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"failed","error":{"message":"quota"}}}}),
+            ],
+        );
+        assert_eq!(
+            events,
+            [
                 AgentEvent::Error("quota".into()),
                 AgentEvent::Done(DoneStatus::Failed)
             ]
         );
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"interrupted"}}}),
+            ],
+        );
+        assert_eq!(events, [AgentEvent::Done(DoneStatus::Cancelled)]);
     }
 
     #[test]
     fn a_usage_limit_is_reported_once_with_its_reset() {
         let message = "You\u{2019}ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 1:51 PM.";
-        let error = json!({ "type": "error", "message": message }).to_string();
-        let failed = json!({ "type": "turn.failed", "error": { "message": message } }).to_string();
-        let events = parse_all(&[error.as_str(), failed.as_str()]);
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"error","params":{"error":{"message":message},"willRetry":false}}),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"failed","error":{"message":message}}}}),
+            ],
+        );
         assert_eq!(
             events
                 .iter()
@@ -974,6 +1760,26 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn codex_flags_early_eof_until_turn_completes() {
+        let (mut parser, _) = running(&request("hi"));
+        assert!(parser.incomplete_eof_error().is_some());
+        feed(
+            &mut parser,
+            &[
+                json!({"method":"item/completed","params":{"item":{"type":"agentMessage","id":"m","text":"partial"}}}),
+            ],
+        );
+        assert!(parser.incomplete_eof_error().is_some());
+        feed(
+            &mut parser,
+            &[
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"completed"}}}),
+            ],
+        );
+        assert!(parser.incomplete_eof_error().is_none());
     }
 
     #[test]
@@ -1037,6 +1843,20 @@ mod tests {
             Some("rg --files -g AGENTS.md".into())
         );
 
+        // The app-server's launcher string.
+        let item9 = json!({ "command": "/bin/zsh -lc 'sleep 3'" });
+        assert_eq!(codex_command_text(&item9), Some("sleep 3".into()));
+        let item10 = json!({
+            "command": "/bin/zsh -lc \"sed -i '' 's/a/b/' x\"",
+            "commandActions": [{ "type": "unknown", "command": "sed -i '' 's/a/b/' x" }]
+        });
+        assert_eq!(
+            codex_command_text(&item10),
+            Some("sed -i '' 's/a/b/' x".into())
+        );
+        let item11 = json!({ "command": "/bin/zsh -lc \"echo $HOME\"" });
+        assert_eq!(codex_command_text(&item11), Some("\"echo $HOME\"".into()));
+
         let item8 = json!({
             "parsed_cmd": [
                 { "cmd": "find . -name Cargo.toml" }
@@ -1046,29 +1866,5 @@ mod tests {
             codex_command_text(&item8),
             Some("find . -name Cargo.toml".into())
         );
-    }
-
-    #[test]
-    fn codex_flags_early_eof_until_turn_completes() {
-        let mut parser = CodexParser::default();
-        let _ = parser.parse_line(r#"{"type":"thread.started","thread_id":"t1"}"#);
-        assert!(parser.incomplete_eof_error().is_some());
-
-        // Exiting after `item.started` or `item.completed` without a terminal
-        // turn event is still an incomplete turn.
-        let _ = parser.parse_line(
-            r#"{"type":"item.started","item":{"id":"c1","type":"command_execution","command":"cargo test"}}"#,
-        );
-        assert!(parser.incomplete_eof_error().is_some());
-
-        let _ = parser.parse_line(
-            r#"{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"partial"}}"#,
-        );
-        assert!(parser.incomplete_eof_error().is_some());
-
-        let _ = parser.parse_line(
-            r#"{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}"#,
-        );
-        assert!(parser.incomplete_eof_error().is_none());
     }
 }

@@ -1153,7 +1153,7 @@ pub(crate) fn permission_response(request: &PermissionRequest, allow: bool) -> S
 /// Converts an ACP `elicitation/create` `requestedSchema` into `QuestionForm`
 /// questions plus per-field metadata for encoding the elicitation response.
 /// Pairs `<key>_other` free-text string properties onto `<key>` as "Other".
-fn parse_elicitation_schema(params: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
+pub(crate) fn parse_elicitation_schema(params: &Value) -> Option<(Vec<Value>, Vec<Value>)> {
     let schema = params
         .get("requestedSchema")
         .or_else(|| params.get("requested_schema"))?;
@@ -1343,7 +1343,7 @@ fn elicitation_options(schema: &Value) -> Vec<(String, String, Option<String>)> 
 
 /// Encodes the user's `QuestionForm` picks back into ACP `elicitation/create`'s
 /// `{ "action": "accept", "content": { ... } }` or `{ "action": "decline" }`.
-fn elicitation_result(meta: &Value, input: &Value, allow: bool) -> Value {
+pub(crate) fn elicitation_result(meta: &Value, input: &Value, allow: bool) -> Value {
     if !allow {
         return json!({ "action": "decline" });
     }
