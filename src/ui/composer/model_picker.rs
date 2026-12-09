@@ -57,20 +57,18 @@ pub enum ModelsAnchor {
     BotSettings,
     /// The model of the automation being edited; it opens below.
     Automation,
-    /// The model Inbox translations run on, in Settings; it opens below.
+    /// The model Inbox translations run on, in Settings; opens above because
+    /// it sits near the bottom of Integrations.
     Translate,
     /// The model commit messages and pull request text are written on, in
-    /// Settings; it opens below.
+    /// Settings; opens above because it sits at the bottom of Integrations.
     GitText,
 }
 
 impl ModelsAnchor {
     /// Hung below its trigger rather than above.
     fn opens_below(self) -> bool {
-        matches!(
-            self,
-            Self::BotSettings | Self::Automation | Self::Translate | Self::GitText
-        )
+        matches!(self, Self::BotSettings | Self::Automation)
     }
 
     /// A model for text BenCode writes itself, picked in Settings: this

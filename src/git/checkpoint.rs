@@ -85,6 +85,10 @@ struct TurnBase {
     /// one): what they held is unknown.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     unknown: BTreeSet<String>,
+    /// Files this session had already edited whose worktree contents no
+    /// longer matched `after` when this turn began.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    diverged_before_turn: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -169,7 +173,14 @@ impl CheckpointStore {
                 }
             };
             // A turn without a base must not keep the last one's.
-            let turn = turn_base.then(|| read_turn_base(&dir, &root)).flatten();
+            let mut turn = turn_base.then(|| read_turn_base(&dir, &root)).flatten();
+            if let Some(turn) = turn.as_mut() {
+                for relative in manifest.touched.intersection(&manifest.prepared) {
+                    if !after_matches_worktree(&dir, &root, &manifest, relative) {
+                        turn.diverged_before_turn.insert(relative.clone());
+                    }
+                }
+            }
             if !fresh && turn.is_none() && manifest.turn.is_none() {
                 return Ok(());
             }
@@ -188,7 +199,7 @@ impl CheckpointStore {
 
     /// A structured edit of `paths` is starting: keeps their contents.
     pub fn prepare(&self, session_id: &str, cwd: &str, paths: &[String]) -> Result<(), String> {
-        self.prepare_with(session_id, cwd, paths, |dir, root, _, relative| {
+        self.prepare_with(session_id, cwd, paths, false, |dir, root, _, relative| {
             snapshot_file(dir, root, relative).map(Some)
         })
     }
@@ -207,6 +218,7 @@ impl CheckpointStore {
             session_id,
             cwd,
             paths,
+            true,
             |dir, root, manifest, relative| match &manifest.turn {
                 Some(turn) => turn_start_file(dir, root, turn, relative),
                 None => Ok(None),
@@ -221,6 +233,7 @@ impl CheckpointStore {
         session_id: &str,
         cwd: &str,
         paths: &[String],
+        from_turn_start: bool,
         before: impl Fn(&Path, &Path, &Manifest, &str) -> Result<Option<SnapshotKind>, String>,
     ) -> Result<(), String> {
         if paths.is_empty() {
@@ -246,9 +259,18 @@ impl CheckpointStore {
                 // this session. The first tool-start event owns the safe
                 // undo boundary.
                 if manifest.touched.contains(&relative) && manifest.prepared.contains(&relative) {
-                    if !after_matches_worktree(&dir, &root, &manifest, &relative)
-                        && manifest.diverged.insert(relative)
-                    {
+                    // When the edit is already on disk, the worktree holds the
+                    // new edit rather than the pre-edit state, so divergence
+                    // was checked at the turn's start instead.
+                    let diverged = if from_turn_start {
+                        manifest
+                            .turn
+                            .as_ref()
+                            .is_none_or(|turn| turn.diverged_before_turn.contains(&relative))
+                    } else {
+                        !after_matches_worktree(&dir, &root, &manifest, &relative)
+                    };
+                    if diverged && manifest.diverged.insert(relative) {
                         dirty = true;
                     }
                     continue;
@@ -660,6 +682,7 @@ fn read_turn_base(dir: &Path, root: &Path) -> Option<TurnBase> {
         head,
         dirty,
         unknown,
+        diverged_before_turn: BTreeSet::new(),
     })
 }
 
@@ -719,11 +742,22 @@ fn turn_start_file(
             return Ok(Some(SnapshotKind::Contents));
         }
     }
-    if run_git(&cwd, &["check-ignore", "-q", "--", relative]).is_ok() {
+    if !is_definitely_not_ignored(root, relative) {
         return Ok(None);
     }
     write_blob(&state_blob_path(&files, relative)?, &[])?;
     Ok(Some(SnapshotKind::Missing))
+}
+
+/// True only when Git confirmed `relative` is not ignored (exit code 1).
+/// Exit 0 means ignored; exit 128 (such as a path inside a submodule) or a
+/// spawn failure leaves the path unknown so Undo never deletes it.
+fn is_definitely_not_ignored(root: &Path, relative: &str) -> bool {
+    super::git_base_command()
+        .current_dir(root)
+        .args(["check-ignore", "-q", "--", relative])
+        .output()
+        .is_ok_and(|out| out.status.code() == Some(1))
 }
 
 /// Writes a snapshot blob, replacing one an earlier snapshot of a
@@ -1840,5 +1874,88 @@ mod tests {
         assert!(copies.exists());
         fx.store.ensure("s1", fx.cwd(), false).unwrap();
         assert!(!copies.exists());
+    }
+
+    #[test]
+    fn editing_the_same_file_twice_after_applying_stays_exact_and_undoable() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "one\nTWO\n");
+        edit_reported_after(&fx, "s1", "a.txt", "one\nTWO\nthree\n");
+
+        let files = fx.files("s1");
+        assert_eq!(files.len(), 1);
+        assert!(files[0].exact && files[0].undoable);
+        assert_eq!((files[0].additions, files[0].deletions), (2, 1));
+        assert!(fx.store.file_diff("s1", fx.cwd(), "a.txt").is_ok());
+
+        // A follow-up turn edits the same file again with no outside edit in between.
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "one\nTWO\nthree\nfour\n");
+
+        let files = fx.files("s1");
+        assert_eq!(files.len(), 1);
+        assert!(files[0].exact && files[0].undoable);
+        assert_eq!((files[0].additions, files[0].deletions), (3, 1));
+        assert!(fx.store.file_diff("s1", fx.cwd(), "a.txt").is_ok());
+
+        fx.store.undo("s1", fx.cwd(), None).unwrap();
+        assert_eq!(fx.read("a.txt"), "one\ntwo\n");
+    }
+
+    #[test]
+    fn an_outside_edit_between_turns_marks_later_after_edit_diverged() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "agent1\n");
+
+        // User modifies the file between turns.
+        fx.write("a.txt", "user\n");
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        let before_edit = fx.files("s1");
+        assert_eq!(before_edit.len(), 1);
+        assert!(before_edit[0].exact);
+        assert!(!before_edit[0].undoable);
+
+        // Next edit in the session overwrites the user's change: now diverged.
+        edit_reported_after(&fx, "s1", "a.txt", "agent2\n");
+        let after_edit = fx.files("s1");
+        assert_eq!(after_edit.len(), 1);
+        assert!(!after_edit[0].exact);
+        assert!(!after_edit[0].undoable);
+        assert!(fx.store.undo("s1", fx.cwd(), Some("a.txt")).is_err());
+        assert_eq!(fx.read("a.txt"), "agent2\n");
+    }
+
+    #[test]
+    fn a_file_inside_a_submodule_is_never_deleted_by_undo() {
+        let fx = Fixture::new();
+        let sub_src = fx.base.join("sub-src");
+        std::fs::create_dir_all(&sub_src).unwrap();
+        let sub_cwd = sub_src.to_str().unwrap();
+        run_git(sub_cwd, &["init", "-q"]).unwrap();
+        run_git(sub_cwd, &["config", "user.email", "test@bencode.local"]).unwrap();
+        run_git(sub_cwd, &["config", "user.name", "BenCode Test"]).unwrap();
+        std::fs::write(sub_src.join("s.txt"), "keep\n").unwrap();
+        run_git(sub_cwd, &["add", "."]).unwrap();
+        run_git(sub_cwd, &["commit", "-q", "-m", "sub"]).unwrap();
+
+        fx.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub_cwd,
+            "vendor/sub",
+        ]);
+        fx.git(&["commit", "-q", "-m", "add submodule"]);
+
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "vendor/sub/s.txt", "changed\n");
+
+        assert!(fx.files("s1").iter().all(|f| !f.undoable));
+        let _ = fx.store.undo("s1", fx.cwd(), Some("vendor/sub/s.txt"));
+        assert_eq!(fx.read("vendor/sub/s.txt"), "changed\n");
     }
 }

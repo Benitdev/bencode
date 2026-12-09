@@ -81,6 +81,7 @@ async fn cancelled(cancel: &AtomicBool) {
 async fn gather(events: &mut EventRx) -> Result<String, String> {
     let mut text = String::new();
     let mut error = None;
+    let mut completed = false;
     while let Some(event) = events.recv().await {
         match event {
             AgentEvent::TextDelta(delta) => text.push_str(&delta),
@@ -91,7 +92,10 @@ async fn gather(events: &mut EventRx) -> Result<String, String> {
                 return Err("The model's usage limit is reached; pick another in Settings.".into());
             }
             AgentEvent::Error(err) => error = Some(err),
-            AgentEvent::Done(DoneStatus::Completed) => break,
+            AgentEvent::Done(DoneStatus::Completed) => {
+                completed = true;
+                break;
+            }
             // Text cut off by a failure is not an answer: a half-written
             // commit message would be taken for a whole one.
             AgentEvent::Done(_) => {
@@ -99,6 +103,9 @@ async fn gather(events: &mut EventRx) -> Result<String, String> {
             }
             _ => {}
         }
+    }
+    if !completed {
+        return Err(error.unwrap_or_else(|| "The model stopped before answering.".into()));
     }
     match error {
         Some(err) if text.trim().is_empty() => Err(err),
@@ -158,6 +165,18 @@ mod tests {
             AgentEvent::Done(DoneStatus::Failed),
         ]);
         assert!(reply.is_err());
+    }
+
+    #[test]
+    fn a_closed_stream_without_done_is_not_an_answer() {
+        let reply = gathered(vec![
+            AgentEvent::TextDelta("{\"subject\": \"Add".into()),
+            AgentEvent::Error("process exited".into()),
+        ]);
+        assert_eq!(reply, Err("process exited".into()));
+
+        let silent = gathered(vec![AgentEvent::TextDelta("{\"subject\": \"Add".into())]);
+        assert!(silent.is_err());
     }
 
     #[test]
