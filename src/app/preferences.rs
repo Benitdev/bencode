@@ -145,6 +145,7 @@ impl BenCodeApp {
             inbox.translations.always = saved.inbox_translate_always;
             inbox.list_prefs = saved.inbox_list.clone();
         });
+        self.changes_ui.text_model = saved.git_text_model.clone();
         self.backlog.hidden_projects = saved.backlog_hidden_projects.clone();
         self.backlog.project_folders = saved.backlog_project_folders.clone();
         self.backlog.mcp_git = saved.backlog_mcp_git;
@@ -215,6 +216,7 @@ impl BenCodeApp {
             inbox_translate_language: self.inbox(cx).translations.language,
             inbox_translate_model: self.inbox(cx).translations.model.clone(),
             inbox_translate_always: self.inbox(cx).translations.always,
+            git_text_model: self.changes_ui.text_model.clone(),
             inbox_list: self.inbox(cx).list_prefs.clone(),
             backlog_hidden_projects: self.backlog.hidden_projects.clone(),
             backlog_project_folders: self.backlog.project_folders.clone(),

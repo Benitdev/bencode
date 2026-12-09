@@ -1,9 +1,7 @@
 //! An item's title and description, or one comment, in another language,
 //! written by the model picked in Settings (any harness's, `harness:model`)
-//! in one turn: the user reads a ticket written in a language they do
-//! not, without leaving BenCode for a translator. Claude answers through
-//! the Changes panel's isolated `claude -p`; another harness through
-//! `harness::spawn`, its text gathered until the turn ends.
+//! in one turn (`helper_turn`): the user reads a ticket written in a
+//! language they do not, without leaving BenCode for a translator.
 //!
 //! Runs a process and blocks; use the background executor.
 
@@ -12,9 +10,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::git::text::{limit, parse_object, parse_pr_content, run_claude_on};
-use crate::harness::events::{AgentEvent, DoneStatus};
-use crate::harness::{self, EventRx, HarnessKind, PermissionPolicy, SpawnRequest, catalog};
+use crate::git::text::{limit, parse_object, parse_pr_content};
+use crate::helper_turn;
 
 pub mod cache;
 pub mod script;
@@ -89,86 +86,15 @@ pub fn prompt(language: Language, title: Option<&str>, body: &str) -> String {
     )
 }
 
-/// One turn of `model` (`harness:model`) on `prompt`: its text.
+/// One turn of `model` (`harness:model`) on `prompt`, in a neutral
+/// folder: no project's instructions go along.
 fn ask(model: &str, prompt: &str) -> Result<String, String> {
-    // A neutral folder: no project's instructions go along.
     let cwd = std::env::temp_dir().to_string_lossy().into_owned();
-    let kind = (model.split_once(':'))
-        .and_then(|(id, _)| HarnessKind::from_id(id))
-        .ok_or_else(|| format!("BenCode cannot translate with `{model}`."))?;
-    let cli_model = catalog::cli_model_id(model);
-    if kind == HarnessKind::Claude {
-        let model = cli_model.as_deref().unwrap_or("haiku");
-        return run_claude_on(model, &cwd, prompt, &AtomicBool::new(false));
-    }
-    let request = SpawnRequest {
-        harness: kind,
-        cwd,
-        prompt: prompt.to_string(),
-        model: cli_model,
-        // The harness's sandboxed default; a tool it asks for is refused.
-        permission: PermissionPolicy::Ask,
-        resume_id: None,
-        disable_hooks: true,
-        attachments: Vec::new(),
-        plan: false,
-        compact: false,
-        settings: catalog::resolved_settings(model, None),
-        account: None,
-        computer_turn: None,
-        browser_turn: None,
-        mcp_servers: Vec::new(),
-        app: None,
-        system_prompt: None,
-    };
-    let label = kind.label();
-    let (handle, mut events) =
-        harness::spawn(&request).map_err(|err| format!("Could not start {label}: {err:#}"))?;
-    let reply = harness::runtime::runtime()
-        .block_on(async { tokio::time::timeout(TIMEOUT, gather(&mut events)).await });
-    let reply = reply.unwrap_or_else(|_| Err(format!("{label} took too long to answer.")));
-    if reply.is_err() {
-        handle.cancel();
-    }
-    reply
-}
-
-/// A turn's text, until it ends.
-async fn gather(events: &mut EventRx) -> Result<String, String> {
-    let mut text = String::new();
-    let mut error = None;
-    while let Some(event) = events.recv().await {
-        match event {
-            AgentEvent::TextDelta(delta) => text.push_str(&delta),
-            AgentEvent::PermissionRequest(_) => {
-                return Err("The model asked to use a tool; a translation needs none.".into());
-            }
-            AgentEvent::UsageLimited { .. } => {
-                return Err("The model's usage limit is reached; pick another in Settings.".into());
-            }
-            AgentEvent::Error(err) => error = Some(err),
-            AgentEvent::Done(DoneStatus::Completed) => break,
-            AgentEvent::Done(_) if text.trim().is_empty() => {
-                return Err(error.unwrap_or_else(|| "The translation stopped.".into()));
-            }
-            AgentEvent::Done(_) => break,
-            _ => {}
-        }
-    }
-    match error {
-        Some(err) if text.trim().is_empty() => Err(err),
-        _ => Ok(text),
-    }
+    helper_turn::ask(model, &cwd, prompt, TIMEOUT, &AtomicBool::new(false))
 }
 
 fn unreadable(output: &str) -> String {
-    let snippet: String = output.split_whitespace().collect::<Vec<_>>().join(" ");
-    let snippet: String = snippet.chars().take(240).collect();
-    if snippet.is_empty() {
-        "Could not translate. Claude Code returned no text.".into()
-    } else {
-        format!("Could not translate. Model replied: {snippet}")
-    }
+    helper_turn::unreadable("translate", output)
 }
 
 /// (title, body) in `language`.
@@ -223,50 +149,6 @@ mod tests {
         let raw = "```json\n{\"body\": \"Confirmed.\"}\n```";
         assert_eq!(parse_body(raw).as_deref(), Some("Confirmed."));
         assert_eq!(parse_body("{\"body\": \"  \"}"), None);
-    }
-
-    fn gathered(events: Vec<AgentEvent>) -> Result<String, String> {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        for event in events {
-            tx.send(event).unwrap();
-        }
-        drop(tx);
-        harness::runtime::runtime().block_on(gather(&mut rx))
-    }
-
-    #[test]
-    fn another_harness_s_text_is_gathered_until_done() {
-        let reply = gathered(vec![
-            AgentEvent::TextDelta("{\"body\": ".into()),
-            AgentEvent::TextDelta("\"Xong.\"}".into()),
-            AgentEvent::Done(DoneStatus::Completed),
-            AgentEvent::TextDelta("after".into()),
-        ]);
-        assert_eq!(reply.as_deref(), Ok("{\"body\": \"Xong.\"}"));
-    }
-
-    #[test]
-    fn a_failed_turn_without_text_says_why() {
-        let reply = gathered(vec![
-            AgentEvent::Error("not signed in".into()),
-            AgentEvent::Done(DoneStatus::Failed),
-        ]);
-        assert_eq!(reply, Err("not signed in".into()));
-    }
-
-    #[test]
-    fn a_tool_request_ends_the_translation() {
-        let request = crate::harness::events::PermissionRequest {
-            request_id: "1".into(),
-            tool: "Bash".into(),
-            description: String::new(),
-            input: serde_json::Value::Null,
-        };
-        let reply = gathered(vec![
-            AgentEvent::PermissionRequest(request),
-            AgentEvent::TextDelta("late".into()),
-        ]);
-        assert!(reply.is_err());
     }
 
     /// Live: one Codex turn on its default model.

@@ -41,7 +41,7 @@ impl BenCodeApp {
         if !supports_accounts(kind.id()) {
             return DEFAULT_ACCOUNT_ID.into();
         }
-        if self.models_for_translation() {
+        if self.models_for_helper_text() {
             return DEFAULT_ACCOUNT_ID.into();
         }
         if self.models_for_automation()

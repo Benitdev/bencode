@@ -59,12 +59,24 @@ pub enum ModelsAnchor {
     Automation,
     /// The model Inbox translations run on, in Settings; it opens below.
     Translate,
+    /// The model commit messages and pull request text are written on, in
+    /// Settings; it opens below.
+    GitText,
 }
 
 impl ModelsAnchor {
     /// Hung below its trigger rather than above.
     fn opens_below(self) -> bool {
-        matches!(self, Self::BotSettings | Self::Automation | Self::Translate)
+        matches!(
+            self,
+            Self::BotSettings | Self::Automation | Self::Translate | Self::GitText
+        )
+    }
+
+    /// A model for text BenCode writes itself, picked in Settings: this
+    /// computer's, on the default account.
+    fn is_helper_text(self) -> bool {
+        matches!(self, Self::Translate | Self::GitText)
     }
 }
 
@@ -202,9 +214,12 @@ impl BenCodeApp {
         self.model_search_input.read(cx).text().to_string()
     }
 
-    /// The models are open for Inbox translations: this computer's.
-    pub(crate) fn models_for_translation(&self) -> bool {
-        self.composer_menus.models_only == Some(ModelsAnchor::Translate)
+    /// The models are open in Settings, for Inbox translations or commit
+    /// and pull request text: this computer's.
+    pub(crate) fn models_for_helper_text(&self) -> bool {
+        self.composer_menus
+            .models_only
+            .is_some_and(ModelsAnchor::is_helper_text)
     }
 
     /// The models are open for the automation being edited.
@@ -222,8 +237,12 @@ impl BenCodeApp {
 
     /// The model the open picker marks as current.
     pub(super) fn current_model_key(&self, cx: &gpui::App) -> String {
-        if self.models_for_translation() {
-            return self.inbox(cx).translations.model_key().to_string();
+        match self.composer_menus.models_only {
+            Some(ModelsAnchor::Translate) => {
+                return self.inbox(cx).translations.model_key().to_string();
+            }
+            Some(ModelsAnchor::GitText) => return self.changes_ui.text_model_key().to_string(),
+            _ => {}
         }
         if self.composer_menus.models_only == Some(ModelsAnchor::BotSettings)
             && let Some(session) = self.bot_home_session()
@@ -400,7 +419,7 @@ impl BenCodeApp {
         // The composer is not on screen beside an automation or Settings.
         let automation = matches!(
             self.composer_menus.models_only,
-            Some(ModelsAnchor::Automation | ModelsAnchor::Translate)
+            Some(ModelsAnchor::Automation | ModelsAnchor::Translate | ModelsAnchor::GitText)
         );
         self.composer_menus.models_only = None;
         self.composer_menus.recent_open = false;
@@ -431,6 +450,11 @@ impl BenCodeApp {
         }
         if self.composer_menus.models_only == Some(ModelsAnchor::Translate) {
             self.set_translate_model(key, cx);
+            self.close_model_picker(cx);
+            return;
+        }
+        if self.composer_menus.models_only == Some(ModelsAnchor::GitText) {
+            self.set_git_text_model(key, cx);
             self.close_model_picker(cx);
             return;
         }
@@ -884,6 +908,22 @@ impl BenCodeApp {
         )
     }
 
+    /// The model commit messages and pull request text are written on, for
+    /// Settings.
+    pub(crate) fn render_git_text_model(&self, cx: &Context<Self>) -> AnyElement {
+        let model = self.changes_ui.text_model_key().to_string();
+        let harness = model.split_once(':').map_or("", |(harness, _)| harness);
+        self.models_chip("git-text-model", ModelsAnchor::GitText, harness, &model, cx)
+    }
+
+    /// The model later commit messages and pull requests are written on.
+    fn set_git_text_model(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.changes_ui.text_model =
+            Some(key.to_string()).filter(|key| key != crate::git::text::DEFAULT_MODEL);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// The composer's chip for `model`, opening the models below it.
     fn models_chip(
         &self,
@@ -907,13 +947,13 @@ impl BenCodeApp {
             cx,
         )
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_models_only(anchor, cx)));
-        let right = anchor == ModelsAnchor::Translate;
+        let right = anchor.is_helper_text();
         let popover = self.render_models_only(anchor, right, cx).map(|flyout| {
             match anchor {
                 // Inside the Settings dialog's layer: raised in it, never
                 // deferred (GPUI draws no deferred element inside another).
-                ModelsAnchor::Translate => {
-                    bencode_ui::primitives::raise("translate-models", flyout)
+                ModelsAnchor::Translate | ModelsAnchor::GitText => {
+                    bencode_ui::primitives::raise("settings-models", flyout)
                         .with_priority(2)
                         .into_any_element()
                 }

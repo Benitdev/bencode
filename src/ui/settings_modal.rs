@@ -172,7 +172,7 @@ impl BenCodeApp {
         if self.accent_picker == Some(ColorScope::App) {
             self.accent_picker = None;
         }
-        if self.models_for_translation() {
+        if self.models_for_helper_text() {
             self.close_model_picker(cx);
         }
         cx.notify();
@@ -190,7 +190,7 @@ impl BenCodeApp {
             cx.notify();
             return true;
         }
-        if self.models_for_translation() {
+        if self.models_for_helper_text() {
             self.close_model_picker(cx);
             return true;
         }
@@ -202,7 +202,7 @@ impl BenCodeApp {
         if self.accent_picker == Some(ColorScope::App) {
             self.accent_picker = None;
         }
-        if self.models_for_translation() {
+        if self.models_for_helper_text() {
             self.close_model_picker(cx);
         }
         self.load_settings_tab(tab, cx);

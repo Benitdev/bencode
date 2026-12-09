@@ -150,6 +150,10 @@ pub struct ChangesUi {
     panel_height: Rc<Cell<f32>>,
     /// ✨ writing a message, by checkout; a second press there cancels it.
     pub(crate) generate_cancel: HashMap<String, Arc<AtomicBool>>,
+    /// The model commit messages and pull request text are written on
+    /// (`harness:model`), picked in Settings; `None` is
+    /// `git::text::DEFAULT_MODEL`. Saved.
+    pub text_model: Option<String>,
     pub pr: Option<BranchPr>,
     /// `cwd` + branch the pull request was read for.
     pub(crate) pr_key: Option<String>,
@@ -183,6 +187,13 @@ pub struct ChangesUi {
 type Anchor = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 impl ChangesUi {
+    /// The model commit messages and pull request text are written on.
+    pub(crate) fn text_model_key(&self) -> &str {
+        self.text_model
+            .as_deref()
+            .unwrap_or(crate::git::text::DEFAULT_MODEL)
+    }
+
     /// Drops the cached graph layout; called when the history changes.
     pub(crate) fn invalidate_graph(&mut self) {
         self.graph_rows = RefCell::new(None);
@@ -223,6 +234,7 @@ impl Default for ChangesUi {
             graph_drag: None,
             panel_height: Rc::new(Cell::new(0.0)),
             generate_cancel: HashMap::new(),
+            text_model: None,
             pr: None,
             pr_key: None,
             pr_read_at: None,

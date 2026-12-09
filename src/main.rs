@@ -12,6 +12,7 @@ mod git;
 mod github;
 mod github_accounts;
 mod gpu_trim;
+mod helper_turn;
 mod hotkey;
 mod jira;
 mod launch;

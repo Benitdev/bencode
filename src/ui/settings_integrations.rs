@@ -53,6 +53,20 @@ impl BenCodeApp {
             None => page.group(self.render_jira_form(cx)),
         };
         page.group(self.render_inbox_translation(cx))
+            .group(self.render_git_text(cx))
+    }
+
+    /// The model the Changes panel's ✨ and Create PR write on.
+    fn render_git_text(&self, cx: &Context<Self>) -> SettingsGroup {
+        SettingsGroup::new("Source control").row(
+            SettingsRow::new("Commit and pull request model")
+                .description(
+                    "The model ✨ in Changes writes commit messages on, and Create PR its title \
+                     and description: one turn on your own sign-in, from any installed agent. \
+                     A small model answers in seconds.",
+                )
+                .control(self.render_git_text_model(cx)),
+        )
     }
 
     /// The model Translate runs on, from any installed harness, and

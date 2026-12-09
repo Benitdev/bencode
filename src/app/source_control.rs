@@ -513,17 +513,18 @@ impl BenCodeApp {
         );
     }
 
-    /// MonoCode `openCreatedPr`: Claude writes the PR, `gh` opens it.
+    /// MonoCode `openCreatedPr`: the text model writes the PR, `gh` opens it.
     pub(crate) fn open_created_pr(&mut self, target: GitTarget, cx: &mut Context<Self>) {
         // Opened from the UI thread with GPUI's `open_url` once the PR exists.
         let created: Arc<std::sync::Mutex<Option<String>>> = Default::default();
         let slot = created.clone();
+        let model = self.changes_ui.text_model_key().to_string();
         self.run_changes_in(
             target,
             Busy::Pr,
             None,
             move |cwd| {
-                let content = crate::git::text::generate_pr_content(cwd)?;
+                let content = crate::git::text::generate_pr_content(&model, cwd)?;
                 let url = git_sync::pr_create(
                     cwd,
                     &content.title,
@@ -726,9 +727,10 @@ impl BenCodeApp {
             .insert(key.clone(), cancel.clone());
         self.set_running(&key, Some(Busy::Generate));
         let flag = cancel.clone();
+        let model = self.changes_ui.text_model_key().to_string();
         let task = cx
             .background_executor()
-            .spawn(async move { crate::git::text::generate_commit_message(&cwd, flag) });
+            .spawn(async move { crate::git::text::generate_commit_message(&model, &cwd, flag) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let updated = this.update(cx, |app, cx| {

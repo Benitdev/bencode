@@ -1,6 +1,8 @@
 //! MonoCode `gitText.ts` and `claudeGit.ts`: commit messages and pull
-//! request text written by Claude (Haiku, as MonoCode's text model) from
-//! the staged diff or the branch's range. One `claude -p` per request.
+//! request text written from the staged diff or the branch's range, in one
+//! tool-less turn (`helper_turn`) on the model picked in Settings ›
+//! Integrations (any harness's; Claude Haiku, MonoCode's text model, until
+//! then). Claude answers through the isolated `claude -p` here.
 //!
 //! Runs a process and blocks; use the background executor.
 
@@ -13,9 +15,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use super::sync::{range_context, staged_context};
+use crate::helper_turn;
 
-/// MonoCode `TEXT_MODEL` and `GIT_TIMEOUT_MS`.
-const TEXT_MODEL: &str = "claude-haiku-4-5";
+/// MonoCode `TEXT_MODEL` (`harness:model`), until the user picks another.
+pub const DEFAULT_MODEL: &str = "claude:haiku";
+/// MonoCode `GIT_TIMEOUT_MS`.
 const TIMEOUT: Duration = Duration::from_secs(90);
 
 /// MonoCode `limitSection`.
@@ -222,20 +226,19 @@ fn claude_text_args(model: &str) -> Vec<String> {
     .to_vec()
 }
 
-fn run_claude(cwd: &str, prompt: &str, cancel: &AtomicBool) -> Result<String, String> {
-    run_claude_on(TEXT_MODEL, cwd, prompt, cancel)
-}
-
 /// Runs `claude -p` on `model` in `cwd` until it answers, `cancel` is
-/// set, or the timeout passes.
+/// set, or `timeout` passes.
 pub(crate) fn run_claude_on(
     model: &str,
     cwd: &str,
     prompt: &str,
+    timeout: Duration,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    let claude = crate::harness::resolver::HarnessResolver::resolve_claude()
-        .ok_or_else(|| "Claude Code CLI not found. Install it to generate text.".to_string())?;
+    let claude = crate::harness::resolver::HarnessResolver::resolve_claude().ok_or_else(|| {
+        "Claude Code CLI not found. Install it, or pick another model in Settings › Integrations."
+            .to_string()
+    })?;
     // Not per-thread (the Changes panel), so the default account, as in
     // MonoCode's `generateCommitMessage`.
     let mut child = Command::new(&claude)
@@ -265,7 +268,7 @@ pub(crate) fn run_claude_on(
             let _ = child.wait();
             return Err("Cancelled".into());
         }
-        if started.elapsed() > TIMEOUT {
+        if started.elapsed() > timeout {
             child.kill().map_err(|err| err.to_string())?;
             let _ = child.wait();
             return Err("Claude Code took too long to answer.".into());
@@ -301,29 +304,21 @@ pub(crate) fn run_claude_on(
     }
 }
 
-/// MonoCode `generateCommitMessage`.
-pub fn generate_commit_message(cwd: &str, cancel: Arc<AtomicBool>) -> Result<String, String> {
+/// MonoCode `generateCommitMessage`, on `model` (`harness:model`).
+pub fn generate_commit_message(
+    model: &str,
+    cwd: &str,
+    cancel: Arc<AtomicBool>,
+) -> Result<String, String> {
     let context = staged_context(cwd)?;
     let prompt = commit_prompt(context.branch.as_deref(), &context.summary, &context.patch);
-    let output = run_claude(cwd, &prompt, &cancel)?;
-    parse_commit_message(&output).ok_or_else(|| {
-        let snippet: String = output
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(240)
-            .collect();
-        if snippet.is_empty() {
-            "Could not generate a commit message. Claude Code returned no text.".into()
-        } else {
-            format!("Could not generate a commit message. Model replied: {snippet}")
-        }
-    })
+    let output = helper_turn::ask(model, cwd, &prompt, TIMEOUT, &cancel)?;
+    parse_commit_message(&output)
+        .ok_or_else(|| helper_turn::unreadable("generate a commit message", &output))
 }
 
 /// MonoCode `generatePrContent`: title, body, base and head; the commits
-/// stand in when Claude cannot write them.
+/// stand in when the model cannot write them.
 pub struct PrContent {
     pub title: String,
     pub body: String,
@@ -331,7 +326,8 @@ pub struct PrContent {
     pub head: String,
 }
 
-pub fn generate_pr_content(cwd: &str) -> Result<PrContent, String> {
+/// On `model` (`harness:model`).
+pub fn generate_pr_content(model: &str, cwd: &str) -> Result<PrContent, String> {
     let range = range_context(cwd)?;
     let prompt = pr_prompt(
         &range.base,
@@ -340,7 +336,7 @@ pub fn generate_pr_content(cwd: &str) -> Result<PrContent, String> {
         &range.diff_summary,
         &range.diff_patch,
     );
-    let parsed = match run_claude(cwd, &prompt, &AtomicBool::new(false)) {
+    let parsed = match helper_turn::ask(model, cwd, &prompt, TIMEOUT, &AtomicBool::new(false)) {
         Ok(output) => parse_pr_content(&output),
         Err(err) => {
             log::debug!("pr content: {err}");
@@ -377,20 +373,20 @@ mod tests {
 
     #[test]
     fn the_prompt_is_not_on_argv() {
-        let args = claude_text_args(TEXT_MODEL);
+        let args = claude_text_args("haiku");
         assert!(args.contains(&"-p".to_string()));
         assert!(args.iter().all(|arg| arg.len() <= 200));
     }
 
     #[test]
     fn helper_calls_run_no_hooks() {
-        let settings = value_after(&claude_text_args(TEXT_MODEL), "--settings");
+        let settings = value_after(&claude_text_args("haiku"), "--settings");
         assert_eq!(settings["disableAllHooks"], true);
     }
 
     #[test]
     fn helper_calls_load_no_mcp_servers() {
-        let args = claude_text_args(TEXT_MODEL);
+        let args = claude_text_args("haiku");
         assert_eq!(
             value_after(&args, "--mcp-config"),
             serde_json::json!({ "mcpServers": {} })
@@ -400,7 +396,7 @@ mod tests {
 
     #[test]
     fn helper_calls_save_no_session() {
-        assert!(claude_text_args(TEXT_MODEL).contains(&"--no-session-persistence".to_string()));
+        assert!(claude_text_args("haiku").contains(&"--no-session-persistence".to_string()));
     }
 
     #[test]

@@ -97,6 +97,9 @@ pub struct AppSettings {
     /// Opening an Inbox item translates it into that language (a turn
     /// each). Off until the user opts in.
     pub inbox_translate_always: bool,
+    /// The model commit messages and pull request text are written on,
+    /// `harness:model`; `None` is `git::text::DEFAULT_MODEL`.
+    pub git_text_model: Option<String>,
     /// Backlog project ids left out of the Inbox.
     pub backlog_hidden_projects: Vec<String>,
     /// The folder "Send to agent" starts in, by Backlog project key.
@@ -333,6 +336,7 @@ mod tests {
             inbox_translate_language: crate::work_items::translate::Language::Japanese,
             inbox_translate_model: Some("codex:gpt-5.5".into()),
             inbox_translate_always: true,
+            git_text_model: Some("codex:gpt-5.5".into()),
             backlog_hidden_projects: vec!["12".to_string()],
             backlog_project_folders: std::collections::BTreeMap::from([(
                 "WEB".to_string(),
