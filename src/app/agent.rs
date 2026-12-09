@@ -138,6 +138,9 @@ pub struct AgentRun {
     pub compacted: Option<Option<u64>>,
     /// The files of each edit tool still running, by call id.
     pub edit_paths: HashMap<String, Vec<String>>,
+    /// The harness reports an edit once it is on disk, so its pre-edit
+    /// state is the turn's start (`HarnessKind::reports_edits_after_applying`).
+    pub edits_after_applying: bool,
     /// When this run last saved its thread (see `save_due`).
     pub last_saved: Instant,
     /// What the turn waits on after the agent yielded with tasks still
@@ -1278,6 +1281,9 @@ impl BenCodeApp {
                 system_prompt,
                 ..spawn
             });
+        let edits_after_applying = spawn
+            .as_ref()
+            .is_ok_and(|spawn| spawn.harness.reports_edits_after_applying());
         // The baseline is queued before the agent can edit anything. A
         // machine's checkout is not snapshotted here (MonoCode's remote
         // sessions have no review either).
@@ -1286,7 +1292,8 @@ impl BenCodeApp {
             && !self.is_habit_run(session_id)
             && !remote
         {
-            self.checkpoints.begin_turn(session_id, session.work_dir());
+            self.checkpoints
+                .begin_turn(session_id, session.work_dir(), edits_after_applying);
         }
         let blocks_before = session.blocks.len();
         let started = spawn.and_then(|spawn| {
@@ -1315,6 +1322,7 @@ impl BenCodeApp {
                     run.browser_turn = browser_turn;
                     run.unattended = request.unattended;
                     run.can_steer = steers && request.purpose == RunPurpose::Turn;
+                    run.edits_after_applying = edits_after_applying;
                     run.purpose = request.purpose;
                     run.remote = remote.clone();
                     run.room_speaker = request.room_override.as_ref().map(|o| RoomSpeakerInfo {
@@ -1386,6 +1394,7 @@ impl BenCodeApp {
                 purpose: RunPurpose::Turn,
                 compacted: None,
                 edit_paths: HashMap::new(),
+                edits_after_applying: false,
                 last_saved: Instant::now(),
                 background: Vec::new(),
                 answered: false,
@@ -1480,6 +1489,7 @@ impl BenCodeApp {
         let bot = self.is_bot_session(session_id);
         let run = self.current_run(session_id, run_id)?;
         let tracked = !bot && run.remote.is_none();
+        let from_turn_start = run.edits_after_applying;
         let save = save_due(&event, run.last_saved.elapsed());
         run.answered |= matches!(
             event,
@@ -1565,7 +1575,8 @@ impl BenCodeApp {
                         if completed {
                             self.checkpoints.capture(session_id, cwd, paths);
                         } else {
-                            self.checkpoints.prepare(session_id, cwd, paths);
+                            self.checkpoints
+                                .prepare(session_id, cwd, paths, from_turn_start);
                         }
                     }
                     let before = session.blocks.len();

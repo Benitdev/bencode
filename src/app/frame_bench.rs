@@ -235,6 +235,7 @@ pub(crate) fn staged_run(id: u64, pending: Option<PermissionRequest>) -> AgentRu
         purpose: Default::default(),
         compacted: None,
         edit_paths: Default::default(),
+        edits_after_applying: false,
         last_saved: std::time::Instant::now(),
         background: Vec::new(),
         answered: true,

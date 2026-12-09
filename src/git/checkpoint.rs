@@ -68,6 +68,19 @@ struct Manifest {
     /// Paths whose contents changed between two edits by this session.
     #[serde(default)]
     diverged: BTreeSet<String>,
+    /// Where the running turn began, for a harness that reports an edit
+    /// only once it is on disk (`prepare_from_turn_start`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn: Option<TurnBase>,
+}
+
+/// The checkout as a turn began: HEAD, and every file that differed from
+/// it (kept under `turn/`). A file in neither was HEAD's, or absent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct TurnBase {
+    head: Option<String>,
+    dirty: BTreeMap<String, SnapshotKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -134,53 +147,70 @@ impl CheckpointStore {
     }
 
     /// Before a turn: snapshots the files that are already dirty, so they
-    /// are not mistaken for the session's work.
-    pub fn ensure(&self, session_id: &str, cwd: &str) -> Result<(), String> {
+    /// are not mistaken for the session's work. With `turn_base`, also
+    /// where this turn begins, for `prepare_from_turn_start`.
+    pub fn ensure(&self, session_id: &str, cwd: &str, turn_base: bool) -> Result<(), String> {
         self.exclusive(session_id, |store| {
             let root = project_root(cwd)?;
             let dir = store.session_dir(session_id);
-            if let Some(manifest) = read_manifest(&dir)? {
-                if same_cwd(&manifest.cwd, cwd) {
-                    return Ok(());
+            let (mut manifest, fresh) = match read_manifest(&dir)? {
+                Some(manifest) if same_cwd(&manifest.cwd, cwd) => (manifest, false),
+                stale => {
+                    if stale.is_some()
+                        && let Err(err) = std::fs::remove_dir_all(&dir)
+                    {
+                        log::warn!("could not reset checkpoint {}: {err}", dir.display());
+                    }
+                    (baseline(&dir, &root)?, true)
                 }
-                if let Err(err) = std::fs::remove_dir_all(&dir) {
-                    log::warn!("could not reset checkpoint {}: {err}", dir.display());
-                }
+            };
+            // A turn without a base must not keep the last one's.
+            let turn = turn_base.then(|| read_turn_base(&dir, &root)).flatten();
+            if !fresh && turn.is_none() && manifest.turn.is_none() {
+                return Ok(());
             }
-            std::fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
-
-            let mut files = BTreeMap::new();
-            let mut tracked = BTreeSet::new();
-            for file in dirty_files(&root) {
-                if files.len() >= MAX_SNAPSHOT_FILES {
-                    break;
-                }
-                let Ok(relative) = resolve_repo_path(&root, &file.path) else {
-                    continue;
-                };
-                if in_head(&root, &relative) {
-                    tracked.insert(relative.clone());
-                }
-                files.insert(relative.clone(), snapshot_file(&dir, &root, &relative)?);
-            }
-            write_manifest(
-                &dir,
-                &Manifest {
-                    cwd: root.to_string_lossy().into_owned(),
-                    files,
-                    touched: BTreeSet::new(),
-                    tracked,
-                    prepared: BTreeSet::new(),
-                    after: BTreeMap::new(),
-                    stats: BTreeMap::new(),
-                    diverged: BTreeSet::new(),
-                },
-            )
+            manifest.turn = turn;
+            write_manifest(&dir, &manifest)
         })
     }
 
     /// A structured edit of `paths` is starting: keeps their contents.
     pub fn prepare(&self, session_id: &str, cwd: &str, paths: &[String]) -> Result<(), String> {
+        self.prepare_with(session_id, cwd, paths, |dir, root, _, relative| {
+            snapshot_file(dir, root, relative).map(Some)
+        })
+    }
+
+    /// A structured edit of `paths` was reported once it was on disk (Codex,
+    /// OpenCode): keeps what they held as the turn began, from `ensure`'s
+    /// turn base. A path whose start is unknown (no base, or a file Git
+    /// ignores and did not list) is left to `capture`, not undoable.
+    pub fn prepare_from_turn_start(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        paths: &[String],
+    ) -> Result<(), String> {
+        self.prepare_with(
+            session_id,
+            cwd,
+            paths,
+            |dir, root, manifest, relative| match &manifest.turn {
+                Some(turn) => turn_start_file(dir, root, turn, relative),
+                None => Ok(None),
+            },
+        )
+    }
+
+    /// `prepare`, keeping as each path's pre-edit state what `before`
+    /// snapshots under `files/`; `None` leaves the path unprepared.
+    fn prepare_with(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        paths: &[String],
+        before: impl Fn(&Path, &Path, &Manifest, &str) -> Result<Option<SnapshotKind>, String>,
+    ) -> Result<(), String> {
         if paths.is_empty() {
             return Ok(());
         }
@@ -214,14 +244,16 @@ impl CheckpointStore {
                 if manifest.prepared.contains(&relative) {
                     continue;
                 }
+                let Some(state) = before(&dir, &root, &manifest, &relative)? else {
+                    continue;
+                };
                 if manifest.touched.contains(&relative) {
                     // Upgrade a completion-only claim by dropping its
                     // untrusted state and starting at this tool boundary.
                     release_path(&mut manifest, &relative);
                     dirty = true;
                 }
-                let before = snapshot_file(&dir, &root, &relative)?;
-                if manifest.files.insert(relative.clone(), before) != Some(before) {
+                if manifest.files.insert(relative.clone(), state) != Some(state) {
                     dirty = true;
                 }
                 if manifest.prepared.insert(relative.clone()) {
@@ -512,6 +544,147 @@ impl CheckpointStore {
         }
         paths
     }
+}
+
+/// A new session's manifest: the files already dirty, snapshotted so they
+/// are not mistaken for its work.
+fn baseline(dir: &Path, root: &Path) -> Result<Manifest, String> {
+    std::fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
+    let mut files = BTreeMap::new();
+    let mut tracked = BTreeSet::new();
+    for file in dirty_files(root) {
+        if files.len() >= MAX_SNAPSHOT_FILES {
+            break;
+        }
+        let Ok(relative) = resolve_repo_path(root, &file.path) else {
+            continue;
+        };
+        if in_head(root, &relative) {
+            tracked.insert(relative.clone());
+        }
+        files.insert(relative.clone(), snapshot_file(dir, root, &relative)?);
+    }
+    Ok(Manifest {
+        cwd: root.to_string_lossy().into_owned(),
+        files,
+        touched: BTreeSet::new(),
+        tracked,
+        prepared: BTreeSet::new(),
+        after: BTreeMap::new(),
+        stats: BTreeMap::new(),
+        diverged: BTreeSet::new(),
+        turn: None,
+    })
+}
+
+/// HEAD and the files that differ from it, kept under `turn/`; `None` when
+/// Git cannot say or too many differ, so no start is guessed.
+fn read_turn_base(dir: &Path, root: &Path) -> Option<TurnBase> {
+    let blob_root = dir.join("turn");
+    if let Err(err) = std::fs::remove_dir_all(&blob_root)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        log::warn!("could not clear the turn snapshot: {err}");
+        return None;
+    }
+    let cwd = root.to_string_lossy();
+    // Without renames, a moved file is its old path deleted and its new
+    // one added: both are dirty, neither is taken from HEAD.
+    let status = run_git(
+        &cwd,
+        &["status", "--porcelain=v1", "-z", "-uall", "--no-renames"],
+    )
+    .map_err(|err| log::debug!("no turn base for {cwd}: {err:#}"))
+    .ok()?;
+    let head = run_git(&cwd, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out).trim().to_string())
+        .filter(|head| !head.is_empty());
+    let paths: Vec<String> = status
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| entry.get(3..))
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    if paths.len() > MAX_SNAPSHOT_FILES {
+        return None;
+    }
+    let mut dirty = BTreeMap::new();
+    for path in paths {
+        let relative = resolve_repo_path(root, &path).ok()?;
+        let kind = snapshot_file_at(&blob_root, root, &relative)
+            .map_err(|err| log::warn!("could not snapshot {relative}: {err}"))
+            .ok()?;
+        dirty.insert(relative, kind);
+    }
+    Some(TurnBase { head, dirty })
+}
+
+/// What `relative` held as the turn began, kept under `files/`; `None`
+/// when that is unknown: a file Git ignores is in neither HEAD nor the
+/// dirty list, yet may have been there.
+fn turn_start_file(
+    dir: &Path,
+    root: &Path,
+    turn: &TurnBase,
+    relative: &str,
+) -> Result<Option<SnapshotKind>, String> {
+    let files = dir.join("files");
+    if let Some(&kind) = turn.dirty.get(relative) {
+        if kind != SnapshotKind::Skipped {
+            let from = state_blob_path(&dir.join("turn"), relative)?;
+            let to = state_blob_path(&files, relative)?;
+            write_blob(&to, &std::fs::read(&from).map_err(|e| e.to_string())?)?;
+            set_file_mode(&to, file_mode(&from))?;
+        }
+        return Ok(Some(kind));
+    }
+    let cwd = root.to_string_lossy();
+    if let Some(head) = &turn.head {
+        let listed = run_git(&cwd, &["ls-tree", "-z", head, "--", relative])
+            .map_err(|err| format!("{err:#}"))?;
+        // `<mode> <type> <object>\t<path>`
+        let entry = String::from_utf8_lossy(&listed);
+        let mut fields = entry.split(['\t', ' ']);
+        if let (Some(mode), Some(_), Some(object)) = (fields.next(), fields.next(), fields.next())
+            && !mode.is_empty()
+        {
+            if !matches!(mode, "100644" | "100755") {
+                return Ok(Some(SnapshotKind::Skipped));
+            }
+            let size = run_git(&cwd, &["cat-file", "-s", object]).map_err(|e| format!("{e:#}"))?;
+            let size: u64 = String::from_utf8_lossy(&size)
+                .trim()
+                .parse()
+                .unwrap_or(u64::MAX);
+            if size > MAX_TEXT_FILE_BYTES {
+                return Ok(Some(SnapshotKind::Skipped));
+            }
+            let bytes =
+                run_git(&cwd, &["cat-file", "blob", object]).map_err(|e| format!("{e:#}"))?;
+            let to = state_blob_path(&files, relative)?;
+            write_blob(&to, &bytes)?;
+            set_file_mode(&to, Some(if mode == "100755" { 0o755 } else { 0o644 }))?;
+            return Ok(Some(SnapshotKind::Contents));
+        }
+    }
+    if run_git(&cwd, &["check-ignore", "-q", "--", relative]).is_ok() {
+        return Ok(None);
+    }
+    write_blob(&state_blob_path(&files, relative)?, &[])?;
+    Ok(Some(SnapshotKind::Missing))
+}
+
+/// Writes a snapshot blob, replacing one an earlier snapshot of a
+/// read-only (0o444) file left read-only.
+fn write_blob(blob: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = blob.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    if blob.exists() {
+        let _ = std::fs::remove_file(blob);
+    }
+    std::fs::write(blob, bytes).map_err(|e| e.to_string())
 }
 
 /// Files that differ from HEAD, untracked ones included.
@@ -871,17 +1044,7 @@ fn snapshot_file_at(blob_root: &Path, root: &Path, relative: &str) -> Result<Sna
     }
     let abs = root.join(relative);
     let blob = state_blob_path(blob_root, relative)?;
-    let write_blob = |bytes: &[u8]| -> Result<(), String> {
-        if let Some(parent) = blob.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        // An earlier snapshot of a read-only (0o444) worktree file made the
-        // existing blob read-only; remove it first so updating `after` succeeds.
-        if blob.exists() {
-            let _ = std::fs::remove_file(&blob);
-        }
-        std::fs::write(&blob, bytes).map_err(|e| e.to_string())
-    };
+    let write_blob = |bytes: &[u8]| write_blob(&blob, bytes);
     let meta = match std::fs::symlink_metadata(&abs) {
         Ok(meta) => meta,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1207,7 +1370,7 @@ mod tests {
     #[test]
     fn a_session_edit_is_reviewed_and_undone() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "one\nTWO\nthree\n");
         fx.edit("s1", "new.txt", "hello\n");
 
@@ -1246,7 +1409,7 @@ mod tests {
         let fx = Fixture::new();
         fx.write("a.txt", "mine\n");
         fx.write("other.txt", "untouched\n");
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         assert!(fx.files("s1").is_empty());
 
         // The session edits the already dirty file; Undo returns to the
@@ -1261,7 +1424,7 @@ mod tests {
     #[test]
     fn a_later_outside_edit_blocks_undo() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "agent\n");
         fx.write("a.txt", "agent\nand me\n");
 
@@ -1280,8 +1443,8 @@ mod tests {
     #[test]
     fn another_sessions_claim_blocks_undo() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
-        fx.store.ensure("s2", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
+        fx.store.ensure("s2", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "first\n");
         fx.edit("s2", "a.txt", "second\n");
         assert!(!fx.files("s1")[0].undoable);
@@ -1291,7 +1454,7 @@ mod tests {
     #[test]
     fn keep_and_commit_end_the_review() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "agent\n");
         fx.edit("s1", "b.txt", "new\n");
         let left = fx.store.keep("s1", fx.cwd(), Some("b.txt")).unwrap();
@@ -1316,7 +1479,7 @@ mod tests {
     #[test]
     fn a_change_without_a_tool_start_is_not_claimed() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.write("a.txt", "shell edit\n");
         fx.store
             .capture("s1", fx.cwd(), &["a.txt".to_string()])
@@ -1327,8 +1490,8 @@ mod tests {
     #[test]
     fn ids_and_paths_cannot_escape() {
         let fx = Fixture::new();
-        assert!(fx.store.ensure("../x", fx.cwd()).is_err());
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        assert!(fx.store.ensure("../x", fx.cwd(), false).is_err());
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         let outside = ["../outside.txt".to_string(), "/etc/hosts".to_string()];
         fx.store.prepare("s1", fx.cwd(), &outside).unwrap();
         fx.store.capture("s1", fx.cwd(), &outside).unwrap();
@@ -1343,7 +1506,7 @@ mod tests {
     #[test]
     fn a_deleted_file_comes_back() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         let paths = ["a.txt".to_string()];
         fx.store.prepare("s1", fx.cwd(), &paths).unwrap();
         std::fs::remove_file(fx.repo.join("a.txt")).unwrap();
@@ -1362,7 +1525,7 @@ mod tests {
     fn readonly_file_snapshots_and_undoes() {
         use std::os::unix::fs::PermissionsExt;
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         let target = fx.repo.join("ro.txt");
         std::fs::write(&target, "v1\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -1387,7 +1550,7 @@ mod tests {
     #[test]
     fn missing_snapshot_blob_fails_undo() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "changed\n");
         let blob = state_blob_path(&fx.store.root.join("s1").join("files"), "a.txt").unwrap();
         std::fs::remove_file(&blob).unwrap();
@@ -1404,7 +1567,7 @@ mod tests {
         std::fs::write(&secret, "keep\n").unwrap();
         std::os::unix::fs::symlink(&outside, fx.repo.join("linkdir")).unwrap();
 
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         let paths = ["linkdir/secret.txt".to_string()];
         fx.store.prepare("s1", fx.cwd(), &paths).unwrap();
         assert!(write_worktree(&fx.repo, "linkdir/secret.txt", b"pwned").is_err());
@@ -1418,7 +1581,7 @@ mod tests {
         fx.write("b.txt", "orig-b\n");
         fx.git(&["add", "b.txt"]);
         fx.git(&["commit", "-qm", "add b"]);
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "edited-a\n");
 
         // Prepare b.txt while it is a regular file, then replace it with a symlink
@@ -1439,7 +1602,7 @@ mod tests {
     #[test]
     fn missing_after_blob_blocks_undo_when_user_deleted_file() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "agent-edit\n");
 
         // Lose the saved `after` blob, then the user deletes a.txt outside the session.
@@ -1456,7 +1619,7 @@ mod tests {
     #[test]
     fn undo_all_still_restores_large_regular_file_created_in_session() {
         let fx = Fixture::new();
-        fx.store.ensure("s1", fx.cwd()).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
         fx.edit("s1", "a.txt", "edited-a\n");
 
         let big_paths = ["big.lock".to_string()];
@@ -1471,5 +1634,87 @@ mod tests {
         fx.store.undo("s1", fx.cwd(), None).unwrap();
         assert_eq!(fx.read("a.txt"), "one\ntwo\n");
         assert!(!fx.repo.join("big.lock").exists());
+    }
+
+    /// One edit reported once it is on disk (Codex, OpenCode): write, then
+    /// prepare from the turn's start and capture.
+    fn edit_reported_after(fx: &Fixture, session: &str, relative: &str, text: &str) {
+        let paths = [relative.to_string()];
+        fx.write(relative, text);
+        fx.store
+            .prepare_from_turn_start(session, fx.cwd(), &paths)
+            .unwrap();
+        fx.store.capture(session, fx.cwd(), &paths).unwrap();
+    }
+
+    #[test]
+    fn an_edit_reported_after_it_landed_diffs_from_the_turn_start() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "one\nTWO\n");
+        edit_reported_after(&fx, "s1", "new.txt", "hello\n");
+
+        let files = fx.files("s1");
+        let summary: Vec<_> = files
+            .iter()
+            .map(|f| {
+                (
+                    f.relative.as_str(),
+                    f.status.as_str(),
+                    f.additions,
+                    f.deletions,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [("a.txt", "modified", 1, 1), ("new.txt", "added", 1, 0)]
+        );
+        assert!(files.iter().all(|f| f.exact && f.undoable));
+
+        fx.store.undo("s1", fx.cwd(), None).unwrap();
+        assert_eq!(fx.read("a.txt"), "one\ntwo\n");
+        assert!(!fx.repo.join("new.txt").exists());
+    }
+
+    #[test]
+    fn a_file_dirty_as_the_turn_began_undoes_to_that_state() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        // Between turns the user edits the file; the next turn starts there.
+        fx.write("a.txt", "mine\n");
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "agent\n");
+
+        assert_eq!(fx.files("s1").len(), 1);
+        fx.store.undo("s1", fx.cwd(), Some("a.txt")).unwrap();
+        assert_eq!(fx.read("a.txt"), "mine\n");
+    }
+
+    #[test]
+    fn an_ignored_file_s_start_is_not_guessed() {
+        let fx = Fixture::new();
+        fx.write(".gitignore", "*.log\n");
+        fx.git(&["add", ".gitignore"]);
+        fx.git(&["commit", "-q", "-m", "ignore"]);
+        fx.write("run.log", "old\n");
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "run.log", "new\n");
+
+        // Neither HEAD nor the dirty list knew it: never deleted by Undo.
+        assert!(fx.files("s1").iter().all(|f| !f.undoable));
+        // Whatever Undo answers, the file is neither deleted nor rewound.
+        let _ = fx.store.undo("s1", fx.cwd(), Some("run.log"));
+        assert_eq!(fx.read("run.log"), "new\n");
+    }
+
+    #[test]
+    fn a_turn_without_a_base_drops_the_last_one() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "changed\n");
+        // No start is known, so nothing is undoable.
+        assert!(fx.files("s1").iter().all(|f| !f.undoable));
     }
 }

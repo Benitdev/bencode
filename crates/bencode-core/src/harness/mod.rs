@@ -72,6 +72,13 @@ impl HarnessKind {
         }
     }
 
+    /// Its file edits arrive once they are on disk (Codex's `file_change`
+    /// items, OpenCode's completed tool parts), so an edit's start cannot
+    /// snapshot the file before it: the turn's start stands in.
+    pub fn reports_edits_after_applying(self) -> bool {
+        matches!(self, Self::Codex | Self::OpenCode)
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Claude => "claude",
