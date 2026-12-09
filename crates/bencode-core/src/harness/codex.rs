@@ -215,16 +215,20 @@ pub struct CodexParser {
     tools: HashSet<String>,
     /// A `fileChange` item's changes, for its approval.
     file_changes: HashMap<String, Value>,
-    /// Message and reasoning items that streamed deltas.
+    /// Message, plan and reasoning items that streamed deltas.
     streamed: HashSet<String>,
+    /// Reasoning items that streamed summary deltas, preferred over raw text.
+    summary_streamed: HashSet<String>,
     /// Text went out, and which message item it came from.
     wrote_text: bool,
     text_item: Option<String>,
-    /// The reasoning summary part thinking last came from.
+    /// The reasoning part thinking last came from.
     thought_part: Option<(String, i64)>,
     /// Requests the user is asked: JSON-RPC id (as JSON) to `request_id`.
     pending: HashMap<String, String>,
     spent: Spent,
+    /// Last cumulative `tokenUsage.total` seen, to skip duplicate notifications.
+    last_usage_total: Option<(u64, u64, u64, u64)>,
     /// What the last error said: `turn/completed` repeats it.
     last_error: Option<String>,
     /// `UsageLimited` was sent for this turn.
@@ -256,11 +260,13 @@ impl CodexParser {
             tools: HashSet::new(),
             file_changes: HashMap::new(),
             streamed: HashSet::new(),
+            summary_streamed: HashSet::new(),
             wrote_text: false,
             text_item: None,
             thought_part: None,
             pending: HashMap::new(),
             spent: Spent::default(),
+            last_usage_total: None,
             last_error: None,
             limited: false,
             replies: Vec::new(),
@@ -481,7 +487,7 @@ impl CodexParser {
                     self.on_item_completed(item, events);
                 }
             }
-            "item/agentMessage/delta" => {
+            "item/agentMessage/delta" | "item/plan/delta" => {
                 if let (Some(id), Some(delta)) =
                     (str_field(params, "itemId"), str_field(params, "delta"))
                 {
@@ -494,8 +500,22 @@ impl CodexParser {
                     (str_field(params, "itemId"), str_field(params, "delta"))
                 {
                     self.streamed.insert(id.to_string());
+                    self.summary_streamed.insert(id.to_string());
                     let part = params
                         .get("summaryIndex")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    self.push_thought(id, part, delta, events);
+                }
+            }
+            "item/reasoning/textDelta" => {
+                if let (Some(id), Some(delta)) =
+                    (str_field(params, "itemId"), str_field(params, "delta"))
+                    && !self.summary_streamed.contains(id)
+                {
+                    self.streamed.insert(id.to_string());
+                    let part = params
+                        .get("contentIndex")
                         .and_then(Value::as_i64)
                         .unwrap_or(0);
                     self.push_thought(id, part, delta, events);
@@ -593,22 +613,37 @@ impl CodexParser {
         let Some(usage) = params.get("tokenUsage") else {
             return;
         };
+        let total_key = usage.get("total").map(|total| {
+            let field = |name: &str| total.get(name).and_then(Value::as_u64).unwrap_or(0);
+            (
+                field("inputTokens"),
+                field("cachedInputTokens"),
+                field("outputTokens"),
+                field("totalTokens"),
+            )
+        });
         let Some(last) = usage.get("last") else {
             return;
         };
         let field = |name: &str| last.get(name).and_then(Value::as_u64).unwrap_or(0);
         let (input, output) = (field("inputTokens"), field("outputTokens"));
-        // Codex counts cached input inside `inputTokens` (MonoCode
-        // `mapTokenUsage`).
-        self.spent.input += input;
-        self.spent.output += output;
-        self.spent.cached += field("cachedInputTokens");
-        self.spent.reported |= last.get("cachedInputTokens").is_some();
+        let duplicate = total_key.is_some() && self.last_usage_total == total_key;
+        if self.turn_id.is_some() && !duplicate {
+            // Codex counts cached input inside `inputTokens` (MonoCode
+            // `mapTokenUsage`).
+            self.spent.input += input;
+            self.spent.output += output;
+            self.spent.cached += field("cachedInputTokens");
+            self.spent.reported |= last.get("cachedInputTokens").is_some();
+        }
+        if total_key.is_some() {
+            self.last_usage_total = total_key;
+        }
         let total = match field("totalTokens") {
             0 => input + output,
             total => total,
         };
-        if total > 0 {
+        if total > 0 && !duplicate {
             // The last request's size is the context in use.
             events.push(AgentEvent::Usage {
                 input_tokens: input,
@@ -637,7 +672,7 @@ impl CodexParser {
             return;
         };
         match str_field(item, "type") {
-            Some("agentMessage") => {
+            Some("agentMessage" | "plan") => {
                 if !self.streamed.contains(id)
                     && let Some(text) = str_field(item, "text")
                 {
@@ -1920,6 +1955,86 @@ mod tests {
         assert!(
             events.contains(&AgentEvent::Done(DoneStatus::Completed)),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn token_usage_ignores_pre_turn_and_duplicate_notifications() {
+        let mut req = request("again");
+        req.resume_id = Some("th_old".into());
+        let mut parser = CodexParser::new(&req);
+        let init: Value = serde_json::from_str(&parser.initialize()).unwrap();
+        parser.parse_line(&json!({ "id": init["id"], "result": {} }).to_string());
+        let sent = lines(parser.take_replies());
+        // Pre-turn usage emitted during `thread/resume` does not count as this turn's spend.
+        let prior = json!({
+            "method": "thread/tokenUsage/updated",
+            "params": { "tokenUsage": {
+                "total": { "inputTokens": 4000, "cachedInputTokens": 1000, "outputTokens": 20, "totalTokens": 4020 },
+                "last": { "inputTokens": 4000, "cachedInputTokens": 1000, "outputTokens": 20, "totalTokens": 4020 },
+                "modelContextWindow": 258400
+            }}
+        });
+        feed(&mut parser, std::slice::from_ref(&prior));
+        parser.parse_line(
+            &json!({ "id": sent[1]["id"], "result": { "thread": { "id": "th_old" } } }).to_string(),
+        );
+        let turn = lines(parser.take_replies()).remove(0);
+        parser.parse_line(
+            &json!({ "id": turn["id"], "result": { "turn": { "id": "turn_2", "status": "inProgress" } } })
+                .to_string(),
+        );
+
+        let current = json!({
+            "method": "thread/tokenUsage/updated",
+            "params": { "tokenUsage": {
+                "total": { "inputTokens": 9000, "cachedInputTokens": 4000, "outputTokens": 60, "totalTokens": 9060 },
+                "last": { "inputTokens": 5000, "cachedInputTokens": 3000, "outputTokens": 40, "totalTokens": 5040 },
+                "modelContextWindow": 258400
+            }}
+        });
+        let events = feed(
+            &mut parser,
+            &[
+                prior,
+                current.clone(),
+                current,
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_2","status":"completed"}}}),
+            ],
+        );
+        let metrics = events
+            .iter()
+            .find_map(|e| match e {
+                AgentEvent::TurnMetrics(m) => Some(m),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            *metrics,
+            TurnMetrics::from_counts(5000, 40, 3000, 0, Some(5000)).unwrap()
+        );
+    }
+
+    #[test]
+    fn plan_items_and_reasoning_text_deltas_reach_the_transcript() {
+        let (mut parser, _) = running(&request("plan it"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"item/reasoning/textDelta","params":{"itemId":"rs_1","delta":"Step 1","contentIndex":0}}),
+                json!({"method":"item/completed","params":{"item":{"type":"reasoning","id":"rs_1","summary":[],"content":["Step 1"]}}}),
+                json!({"method":"item/plan/delta","params":{"itemId":"pl_1","delta":"## Plan\n- A"}}),
+                json!({"method":"item/completed","params":{"item":{"type":"plan","id":"pl_1","text":"## Plan\n- A"}}}),
+                json!({"method":"item/completed","params":{"item":{"type":"plan","id":"pl_2","text":"Done."}}}),
+            ],
+        );
+        assert_eq!(
+            events,
+            vec![
+                AgentEvent::ThinkingDelta("Step 1".into()),
+                AgentEvent::TextDelta("## Plan\n- A".into()),
+                AgentEvent::TextDelta("\n\nDone.".into()),
+            ]
         );
     }
 }

@@ -172,6 +172,14 @@ impl CheckpointStore {
                     (baseline(&dir, &root)?, true)
                 }
             };
+            // A declined or failed edit from an earlier turn left `prepared`
+            // set without `touched`; drop it so a later turn captures the
+            // user's edits made in between instead of restoring a stale copy.
+            let prepared_before = manifest.prepared.len();
+            manifest
+                .prepared
+                .retain(|path| manifest.touched.contains(path));
+            let pruned = manifest.prepared.len() != prepared_before;
             // A turn without a base must not keep the last one's.
             let mut turn = turn_base.then(|| read_turn_base(&dir, &root)).flatten();
             if let Some(turn) = turn.as_mut() {
@@ -181,7 +189,7 @@ impl CheckpointStore {
                     }
                 }
             }
-            if !fresh && turn.is_none() && manifest.turn.is_none() {
+            if !fresh && !pruned && turn.is_none() && manifest.turn.is_none() {
                 return Ok(());
             }
             // Copies of the user's uncommitted files are kept no longer
@@ -1957,5 +1965,30 @@ mod tests {
         assert!(fx.files("s1").iter().all(|f| !f.undoable));
         let _ = fx.store.undo("s1", fx.cwd(), Some("vendor/sub/s.txt"));
         assert_eq!(fx.read("vendor/sub/s.txt"), "changed\n");
+    }
+
+    #[test]
+    fn a_declined_edit_does_not_pin_a_stale_snapshot_across_turns() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        // Turn 1 proposes an edit, then the user declines it (no capture).
+        fx.store
+            .prepare_from_turn_start("s1", fx.cwd(), &["a.txt".to_string()])
+            .unwrap();
+
+        // Between turns the user edits the file manually.
+        fx.write("a.txt", "my-work\n");
+
+        // Turn 2 edits the file and the user approves it.
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "agent\n");
+
+        let files = fx.files("s1");
+        assert_eq!(files.len(), 1);
+        assert!(files[0].exact && files[0].undoable);
+        assert_eq!((files[0].additions, files[0].deletions), (1, 1));
+
+        fx.store.undo("s1", fx.cwd(), Some("a.txt")).unwrap();
+        assert_eq!(fx.read("a.txt"), "my-work\n");
     }
 }

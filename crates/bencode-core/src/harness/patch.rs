@@ -68,24 +68,26 @@ impl EditPatch {
     /// added when `created`, else all removed.
     pub fn from_unified_diff(diff: &str, created: bool) -> Option<Self> {
         let mut hunks: Vec<PatchHunk> = Vec::new();
-        for line in diff.lines() {
-            if let Some(header) = line.strip_prefix("@@ ") {
-                let mut starts = header.split_whitespace().take(2).map(|range| {
-                    range[1..]
-                        .split(',')
-                        .next()
-                        .and_then(|n| n.parse::<u32>().ok())
-                        .unwrap_or(0)
-                });
-                hunks.push(PatchHunk {
-                    old_start: starts.next().unwrap_or(0),
-                    new_start: starts.next().unwrap_or(0),
-                    lines: Vec::new(),
-                });
-            } else if let Some(hunk) = hunks.last_mut()
-                && line.starts_with([' ', '-', '+'])
-            {
-                hunk.lines.push(line.to_string());
+        let starts_like_diff = diff.lines().next().is_some_and(|first| {
+            parse_hunk_header(first).is_some()
+                || first.starts_with("--- ")
+                || first.starts_with("+++ ")
+                || first.starts_with("diff --git ")
+                || first.starts_with("index ")
+        });
+        if starts_like_diff {
+            for line in diff.lines() {
+                if let Some((old_start, new_start)) = parse_hunk_header(line) {
+                    hunks.push(PatchHunk {
+                        old_start,
+                        new_start,
+                        lines: Vec::new(),
+                    });
+                } else if let Some(hunk) = hunks.last_mut()
+                    && line.starts_with([' ', '-', '+'])
+                {
+                    hunk.lines.push(line.to_string());
+                }
             }
         }
         if hunks.is_empty() {
@@ -158,6 +160,29 @@ fn claude_hunk(hunk: &Value) -> Option<PatchHunk> {
     })
 }
 
+/// Parses `@@ -a[,b] +c[,d] @@[ context]` without slicing into UTF-8 text.
+fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
+    let rest = line.strip_prefix("@@ ")?;
+    let (ranges, _) = rest.split_once(" @@")?;
+    let mut parts = ranges.split_whitespace();
+    let old = parts.next()?.strip_prefix('-')?;
+    let new = parts.next()?.strip_prefix('+')?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let parse_range = |range: &str| -> Option<u32> {
+        let (start, count) = match range.split_once(',') {
+            Some((start, count)) => (start, Some(count)),
+            None => (range, None),
+        };
+        if let Some(count) = count {
+            count.parse::<u32>().ok()?;
+        }
+        start.parse::<u32>().ok()
+    };
+    Some((parse_range(old)?, parse_range(new)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +237,18 @@ mod tests {
         assert!(added.created);
         assert_eq!(added.hunks[0].lines, ["+one", "+two"]);
         assert_eq!(EditPatch::from_unified_diff("", false), None);
+    }
+
+    #[test]
+    fn raw_file_with_utf8_at_lines_does_not_panic_or_drop_lines() {
+        let utf8 = EditPatch::from_unified_diff("@@ — ghi chú\n@@ Ảnh\nline 2\n", true).unwrap();
+        assert!(utf8.created);
+        assert_eq!(utf8.added, 3);
+        assert_eq!(utf8.hunks[0].lines, ["+@@ — ghi chú", "+@@ Ảnh", "+line 2"]);
+
+        let doc = EditPatch::from_unified_diff("header\n@@ -1 +1 @@\nbody\n", true).unwrap();
+        assert_eq!(doc.added, 3);
+        assert_eq!(doc.hunks[0].lines, ["+header", "+@@ -1 +1 @@", "+body"]);
     }
 
     #[test]

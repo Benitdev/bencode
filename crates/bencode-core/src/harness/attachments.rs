@@ -30,6 +30,11 @@ impl Attachment {
         self.mime_type.starts_with("image/")
     }
 
+    /// Raster image formats that vision APIs decode directly (excludes SVG).
+    pub fn is_vision_image(&self) -> bool {
+        is_vision_mime(&self.mime_type)
+    }
+
     /// Back from `to_block_json` (a saved draft); images travel by path.
     pub fn from_block_json(value: &Value) -> Option<Self> {
         let text = |key: &str| value.get(key).and_then(Value::as_str).map(String::from);
@@ -77,6 +82,13 @@ pub fn mime_for(path: &Path) -> &'static str {
     }
 }
 
+fn is_vision_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
 /// Reads `path` into an attachment; vision images get their data inline.
 /// Blocking: call on the background executor.
 pub fn load(path: &Path, id: String) -> std::io::Result<Attachment> {
@@ -87,11 +99,7 @@ pub fn load(path: &Path, id: String) -> std::io::Result<Attachment> {
     } else {
         mime_for(path)
     };
-    let vision = matches!(
-        mime,
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-    );
-    let data = if vision && meta.len() <= MAX_INLINE_IMAGE_BYTES {
+    let data = if is_vision_mime(mime) && meta.len() <= MAX_INLINE_IMAGE_BYTES {
         Some(base64::engine::general_purpose::STANDARD.encode(std::fs::read(path)?))
     } else {
         None
@@ -175,7 +183,7 @@ pub fn codex_input(text: &str, files: &[Attachment]) -> Vec<Value> {
         input.push(json!({ "type": "text", "text": text }));
     }
     for file in files {
-        input.push(if file.is_image() && !file.path.is_empty() {
+        input.push(if file.is_vision_image() && !file.path.is_empty() {
             json!({ "type": "localImage", "path": file.path })
         } else {
             json!({ "type": "text", "text": path_text(file) })
@@ -254,6 +262,7 @@ mod tests {
     fn codex_reads_images_from_disk_and_gets_paths_for_files() {
         let files = [
             file("a.png", "image/png", Some("YWJj")),
+            file("icon.svg", "image/svg+xml", None),
             file("b.pdf", "application/pdf", None),
         ];
         assert_eq!(
@@ -261,6 +270,7 @@ mod tests {
             vec![
                 json!({ "type": "text", "text": "look" }),
                 json!({ "type": "localImage", "path": "/tmp/a.png" }),
+                json!({ "type": "text", "text": "Attached file (read from disk): \"/tmp/icon.svg\"" }),
                 json!({ "type": "text", "text": "Attached file (read from disk): \"/tmp/b.pdf\"" }),
             ]
         );
