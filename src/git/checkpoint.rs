@@ -81,6 +81,10 @@ struct Manifest {
 struct TurnBase {
     head: Option<String>,
     dirty: BTreeMap<String, SnapshotKind>,
+    /// Untracked folders Git listed whole (another repository inside this
+    /// one): what they held is unknown.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unknown: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,6 +172,14 @@ impl CheckpointStore {
             let turn = turn_base.then(|| read_turn_base(&dir, &root)).flatten();
             if !fresh && turn.is_none() && manifest.turn.is_none() {
                 return Ok(());
+            }
+            // Copies of the user's uncommitted files are kept no longer
+            // than the turn that needs them.
+            if turn.is_none()
+                && let Err(err) = std::fs::remove_dir_all(dir.join("turn"))
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("could not clear the turn snapshot: {err}");
             }
             manifest.turn = turn;
             write_manifest(&dir, &manifest)
@@ -588,11 +600,27 @@ fn read_turn_base(dir: &Path, root: &Path) -> Option<TurnBase> {
         return None;
     }
     let cwd = root.to_string_lossy();
+    // Status names paths from the top of the checkout; the session's folder
+    // may sit below it, and its paths are relative to that folder.
+    let prefix = run_git(&cwd, &["rev-parse", "--show-prefix"])
+        .map_err(|err| log::debug!("no turn base for {cwd}: {err:#}"))
+        .ok()?;
+    let prefix = String::from_utf8_lossy(&prefix)
+        .trim_end_matches('\n')
+        .to_string();
     // Without renames, a moved file is its old path deleted and its new
     // one added: both are dirty, neither is taken from HEAD.
     let status = run_git(
         &cwd,
-        &["status", "--porcelain=v1", "-z", "-uall", "--no-renames"],
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "-uall",
+            "--no-renames",
+            "--",
+            ".",
+        ],
     )
     .map_err(|err| log::debug!("no turn base for {cwd}: {err:#}"))
     .ok()?;
@@ -603,21 +631,36 @@ fn read_turn_base(dir: &Path, root: &Path) -> Option<TurnBase> {
     let paths: Vec<String> = status
         .split(|byte| *byte == 0)
         .filter_map(|entry| entry.get(3..))
-        .filter(|path| !path.is_empty())
         .map(|path| String::from_utf8_lossy(path).into_owned())
+        .filter_map(|path| path.strip_prefix(prefix.as_str()).map(str::to_string))
+        .filter(|path| !path.is_empty())
         .collect();
     if paths.len() > MAX_SNAPSHOT_FILES {
         return None;
     }
     let mut dirty = BTreeMap::new();
+    let mut unknown = BTreeSet::new();
     for path in paths {
-        let relative = resolve_repo_path(root, &path).ok()?;
-        let kind = snapshot_file_at(&blob_root, root, &relative)
-            .map_err(|err| log::warn!("could not snapshot {relative}: {err}"))
-            .ok()?;
+        if let Some(folder) = path.strip_suffix('/') {
+            unknown.insert(folder.to_string());
+            continue;
+        }
+        let Ok(relative) = resolve_repo_path(root, &path) else {
+            log::debug!("turn base skips {path:?}");
+            continue;
+        };
+        // An unreadable file is known to be dirty, not what it held.
+        let kind = snapshot_file_at(&blob_root, root, &relative).unwrap_or_else(|err| {
+            log::warn!("could not snapshot {relative}: {err}");
+            SnapshotKind::Skipped
+        });
         dirty.insert(relative, kind);
     }
-    Some(TurnBase { head, dirty })
+    Some(TurnBase {
+        head,
+        dirty,
+        unknown,
+    })
 }
 
 /// What `relative` held as the turn began, kept under `files/`; `None`
@@ -638,6 +681,14 @@ fn turn_start_file(
             set_file_mode(&to, file_mode(&from))?;
         }
         return Ok(Some(kind));
+    }
+    let inside_unknown = turn.unknown.iter().any(|folder| {
+        relative
+            .strip_prefix(folder.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
+    });
+    if inside_unknown {
+        return Ok(None);
     }
     let cwd = root.to_string_lossy();
     if let Some(head) = &turn.head {
@@ -687,9 +738,28 @@ fn write_blob(blob: &Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(blob, bytes).map_err(|e| e.to_string())
 }
 
-/// Files that differ from HEAD, untracked ones included.
+/// Files that differ from HEAD, untracked ones included, by their path
+/// below `root`: Git names them from the top of the checkout, which a
+/// project folder may sit below.
 fn dirty_files(root: &Path) -> Vec<GitFileChange> {
-    super::status_pass::read_changes(&root.to_string_lossy())
+    let cwd = root.to_string_lossy();
+    let changes = super::status_pass::read_changes(&cwd);
+    let prefix = match run_git(&cwd, &["rev-parse", "--show-prefix"]) {
+        Ok(out) => String::from_utf8_lossy(&out)
+            .trim_end_matches('\n')
+            .to_string(),
+        Err(_) => return changes,
+    };
+    if prefix.is_empty() {
+        return changes;
+    }
+    changes
+        .into_iter()
+        .filter_map(|mut change| {
+            change.path = change.path.strip_prefix(prefix.as_str())?.to_string();
+            Some(change)
+        })
+        .collect()
 }
 
 fn status_name(status: &GitFileStatus) -> &'static str {
@@ -993,8 +1063,9 @@ fn revert_new_change(root: &Path, relative: &str) -> Result<(), String> {
     remove_worktree(root, relative)
 }
 
+/// `./` reads `relative` from `root`, not from the top of the checkout.
 fn in_head(root: &Path, relative: &str) -> bool {
-    git_checked(root, &["cat-file", "-e", &format!("HEAD:{relative}")]).is_ok()
+    git_checked(root, &["cat-file", "-e", &format!("HEAD:./{relative}")]).is_ok()
 }
 
 fn path_contains_symlink(root: &Path, relative: &str) -> bool {
@@ -1716,5 +1787,58 @@ mod tests {
         edit_reported_after(&fx, "s1", "a.txt", "changed\n");
         // No start is known, so nothing is undoable.
         assert!(fx.files("s1").iter().all(|f| !f.undoable));
+    }
+
+    #[test]
+    fn a_session_in_a_subfolder_keeps_the_users_work() {
+        let fx = Fixture::new();
+        std::fs::create_dir_all(fx.repo.join("app")).unwrap();
+        fx.write("app/b.txt", "committed\n");
+        fx.git(&["add", "."]);
+        fx.git(&["commit", "-q", "-m", "app"]);
+        // Uncommitted work the user had before the turn.
+        fx.write("app/b.txt", "mine\n");
+        fx.write("app/notes.txt", "untracked\n");
+        let app = fx.repo.join("app");
+        let cwd = app.to_str().unwrap();
+        fx.store.ensure("s1", cwd, true).unwrap();
+        for (path, text) in [("b.txt", "agent\n"), ("notes.txt", "agent\n")] {
+            std::fs::write(app.join(path), text).unwrap();
+            let paths = [path.to_string()];
+            fx.store.prepare_from_turn_start("s1", cwd, &paths).unwrap();
+            fx.store.capture("s1", cwd, &paths).unwrap();
+        }
+
+        fx.store.undo("s1", cwd, None).unwrap();
+        assert_eq!(fx.read("app/b.txt"), "mine\n");
+        assert_eq!(fx.read("app/notes.txt"), "untracked\n");
+    }
+
+    #[test]
+    fn an_untracked_repository_inside_leaves_the_rest_of_the_base() {
+        let fx = Fixture::new();
+        let nested = fx.repo.join("vendor/lib");
+        std::fs::create_dir_all(&nested).unwrap();
+        run_git(nested.to_str().unwrap(), &["init", "-q"]).unwrap();
+        std::fs::write(nested.join("x.txt"), "theirs\n").unwrap();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "agent\n");
+        edit_reported_after(&fx, "s1", "vendor/lib/x.txt", "agent\n");
+
+        let files = fx.files("s1");
+        let undoable = |path: &str| files.iter().any(|f| f.relative == path && f.undoable);
+        assert!(undoable("a.txt"));
+        assert!(!undoable("vendor/lib/x.txt"));
+    }
+
+    #[test]
+    fn a_turn_without_a_base_clears_the_last_ones_copies() {
+        let fx = Fixture::new();
+        fx.write("a.txt", "secret\n");
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        let copies = fx.base.join("store/s1/turn");
+        assert!(copies.exists());
+        fx.store.ensure("s1", fx.cwd(), false).unwrap();
+        assert!(!copies.exists());
     }
 }

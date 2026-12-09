@@ -92,10 +92,11 @@ async fn gather(events: &mut EventRx) -> Result<String, String> {
             }
             AgentEvent::Error(err) => error = Some(err),
             AgentEvent::Done(DoneStatus::Completed) => break,
-            AgentEvent::Done(_) if text.trim().is_empty() => {
+            // Text cut off by a failure is not an answer: a half-written
+            // commit message would be taken for a whole one.
+            AgentEvent::Done(_) => {
                 return Err(error.unwrap_or_else(|| "The model stopped before answering.".into()));
             }
-            AgentEvent::Done(_) => break,
             _ => {}
         }
     }
@@ -148,6 +149,15 @@ mod tests {
             AgentEvent::Done(DoneStatus::Failed),
         ]);
         assert_eq!(reply, Err("not signed in".into()));
+    }
+
+    #[test]
+    fn text_cut_off_by_a_failure_is_not_an_answer() {
+        let reply = gathered(vec![
+            AgentEvent::TextDelta("{\"subject\": \"Add".into()),
+            AgentEvent::Done(DoneStatus::Failed),
+        ]);
+        assert!(reply.is_err());
     }
 
     #[test]
