@@ -4,6 +4,26 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.24] - 2026-12-09
+
+- **Commit and PR text on any model:** Settings › Integrations › Source
+  control picks the model that writes ✨ commit messages and Create PR text,
+  from any installed agent (Claude Haiku by default), so Codex- or Grok-only
+  setups no longer need Claude Code. A running generation can be cancelled
+  on every harness.
+- **Review and Undo for Codex and OpenCode:** these agents report an edit
+  only once it is on disk, so their turns showed no "Changed N files" card.
+  A turn now records where it began, and their edits are reviewed and undone
+  against that start. Files Git ignores are never guessed and stay not
+  undoable.
+- **Git ref and sync fixes:** same-named tags no longer hijack branch or
+  worktree base reads, pruned upstreams no longer block Publish Branch and PR
+  push, upstreams under custom fetch refspecs are recognized, and commit
+  history still loads when `git status` fails.
+- **Transcript fixes:** row rails are computed in one pass, ⌘A/⌘C copies
+  off-screen subagent reports, the subagent shimmer stays on the last active
+  phase, and the collapsed sidebar's icons are centered.
+
 ## [0.2.23] - 2026-12-08
 
 - **Curved transcript rails & rotating disclosures:** replaced straight border
