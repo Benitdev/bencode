@@ -1122,22 +1122,25 @@ unsafe fn key_down_for_native_view(
             return None;
         }
         let mut lock = window_state.try_lock()?;
-        if lock.native_views.views.is_empty() {
-            return None;
-        }
         // AppKit can move first responder without asking the window, such as when
-        // the responder leaves the view hierarchy. The press belongs to the view
-        // GPUI has focused, so first responder is returned to it before routing.
-        if lock
-            .native_views
-            .focused
-            .is_some_and(|id| lock.native_views.shown(id).is_some())
+        // removing a native control leaves the window itself as first responder.
+        // Restore the view GPUI has focused before AppKit dispatches the key.
+        let mut first_responder: *mut AnyObject = msg_send![window, firstResponder];
+        if first_responder.is_null()
+            || ptr::eq(first_responder, window)
+            || lock
+                .native_views
+                .focused
+                .is_some_and(|id| lock.native_views.shown(id).is_some())
         {
             drop(lock);
             reconcile_first_responder(window_state);
             lock = window_state.try_lock()?;
+            first_responder = msg_send![window, firstResponder];
         }
-        let first_responder: *mut AnyObject = msg_send![window, firstResponder];
+        if lock.native_views.views.is_empty() {
+            return None;
+        }
         lock.native_views.containing(first_responder)?;
         let window_height = lock.content_size().height;
         drop(lock);

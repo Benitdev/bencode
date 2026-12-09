@@ -19,6 +19,8 @@ Modified for BenCode:
   `hitTest:` passes pointer events through their unobstructed parts
   (`cutout_passes_through`), and `resetCursorRects` leaves them to the
   native view's own cursors.
+- src/window/native_views.rs: restore the focused view before dispatching a
+  key press when AppKit leaves the window itself as first responder.
 
 BenCode 0.3.10 also watched for frames that stopped (`watch_frames`) and
 yielded to AppKit's redraws during a live resize; 0.3.14's Metal display link
