@@ -4,6 +4,23 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.25] - 2026-12-09
+
+- **Codex asks, takes follow-ups and shows diffs:** Codex now runs through
+  `codex app-server` instead of `codex exec`. Its approvals (commands, file
+  edits, extra access, MCP confirmations) and questions appear in BenCode
+  with Allow/Deny and the question form, so Ask mode is no longer stuck
+  read-only. A message sent while Codex works joins the running turn, and
+  each edited file shows its diff. Shell-wrapped commands show just the
+  command.
+- **Review and Undo fixes:** edits in a project below the repository's top
+  folder are reviewed and undone at the right paths; Codex and OpenCode can
+  edit the same file repeatedly without it being marked as changed outside
+  the turn; files inside submodules are never mistaken for new files.
+- **Steadier helpers and focus:** cut-off commit/PR text generations are
+  rejected rather than used, the Integrations model pickers stay inside
+  Settings, and keyboard focus comes back when macOS leaves it on the window.
+
 ## [0.2.24] - 2026-12-09
 
 - **Commit and PR text on any model:** Settings › Integrations › Source
