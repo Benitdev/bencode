@@ -6,7 +6,7 @@
 //! `PermissionRequest`s; a follow-up sent mid-turn is a `turn/steer`.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -27,17 +27,21 @@ use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_codex().unwrap_or_else(|| "codex".into());
     let mut parser = CodexParser::new(req);
-    let spec = ProcessSpec {
+    let spec = build_spec(req, program, &mut parser);
+    launch.spawn(spec, parser)
+}
+
+fn build_spec(req: &SpawnRequest, program: PathBuf, parser: &mut CodexParser) -> ProcessSpec {
+    ProcessSpec {
         program,
         args: build_args(req),
         cwd: req.cwd.clone(),
         stdin: StdinMode::Protocol {
-            initial: parser.initialize(),
+            initial: format!("{}\n", parser.initialize()),
         },
         account: req.account.clone(),
         env: super::app_env_with_computer(req),
-    };
-    launch.spawn(spec, parser)
+    }
 }
 
 /// How long a thread edit may take (the app-server loads the thread).
@@ -1865,6 +1869,57 @@ mod tests {
         assert_eq!(
             codex_command_text(&item8),
             Some("find . -name Cargo.toml".into())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initialize_line_reaches_a_line_buffered_app_server() {
+        let mut req = request("hi");
+        req.cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut parser = CodexParser::new(&req);
+        let mut spec = build_spec(&req, PathBuf::from("/bin/sh"), &mut parser);
+        // A minimal line-buffered fake `codex app-server`: each `read` blocks
+        // until the client sends a trailing newline.
+        spec.args = vec![
+            "-c".into(),
+            concat!(
+                "IFS= read -r init || exit 1; ",
+                "printf '%s\\n' '{\"id\":1,\"result\":{\"userAgent\":\"fake\"}}'; ",
+                "IFS= read -r initialized || exit 1; ",
+                "IFS= read -r thread_req || exit 1; ",
+                "printf '%s\\n' '{\"id\":2,\"result\":{\"thread\":{\"id\":\"th_1\"}}}'; ",
+                "IFS= read -r turn_req || exit 1; ",
+                "printf '%s\\n' '{\"id\":3,\"result\":{\"turn\":{\"id\":\"turn_1\",\"status\":\"inProgress\"}}}'; ",
+                "printf '%s\\n' '{\"method\":\"item/agentMessage/delta\",\"params\":{\"itemId\":\"m1\",\"delta\":\"hello\"}}'; ",
+                "printf '%s\\n' '{\"method\":\"turn/completed\",\"params\":{\"turn\":{\"id\":\"turn_1\",\"status\":\"completed\"}}}'",
+            )
+            .into(),
+        ];
+
+        let (launch, handle, mut rx) = Launch::new(Some(permission_response), true);
+        launch.spawn(spec, parser).unwrap();
+        let events = crate::harness::runtime::runtime().block_on(async {
+            tokio::time::timeout(Duration::from_secs(2), async {
+                let mut out = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    out.push(event);
+                }
+                out
+            })
+            .await
+        });
+        let Ok(events) = events else {
+            handle.cancel();
+            panic!("codex app-server handshake timed out waiting for newline on stdin");
+        };
+        assert!(
+            events.contains(&AgentEvent::TextDelta("hello".into())),
+            "{events:?}"
+        );
+        assert!(
+            events.contains(&AgentEvent::Done(DoneStatus::Completed)),
+            "{events:?}"
         );
     }
 }
