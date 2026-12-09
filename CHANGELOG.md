@@ -4,6 +4,12 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.26] - 2026-12-09
+
+- **Fix Codex turns hanging on startup:** added the missing trailing newline
+  to the `codex app-server` `initialize` handshake line so Codex starts the
+  turn and streams its transcript instead of staying stuck on "working".
+
 ## [0.2.25] - 2026-12-09
 
 - **Codex asks, takes follow-ups and shows diffs:** Codex now runs through
