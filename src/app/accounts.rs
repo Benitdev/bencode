@@ -73,6 +73,8 @@ pub struct AccountsState {
     /// The sign-in running, from any form; one at a time.
     pub login: Option<LoginRun>,
     login_runs: u64,
+    /// Sessions whose provider files are being copied to another profile.
+    transferring: HashSet<String>,
 }
 
 /// Where a sign-in was started, so only that form shows its link.
@@ -113,6 +115,10 @@ impl AccountsState {
 }
 
 impl BenCodeApp {
+    pub(crate) fn account_transfer_in_progress(&self, session_id: &str) -> bool {
+        self.accounts.transferring.contains(session_id)
+    }
+
     /// Reads the profiles on disk, off the UI thread.
     pub(crate) fn load_account_profiles(&mut self, cx: &mut Context<Self>) {
         let task = cx
@@ -206,11 +212,8 @@ impl BenCodeApp {
         ))
     }
 
-    /// BenCode's own: before a started Claude thread runs as another
-    /// account, its session's files are copied into that account's profile
-    /// (`claude::session_files`), so the session resumes whole there.
-    /// `then` runs on the app once that is done, told whether it worked;
-    /// when it did not, the thread has to start a new provider session.
+    /// Copies a local thread's provider files to the selected profile before
+    /// changing its account. The callback receives whether it can resume there.
     pub(crate) fn carry_session_to_account(
         &mut self,
         session_id: &str,
@@ -218,43 +221,93 @@ impl BenCodeApp {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
-        use crate::harness::claude::session_files;
+        use crate::harness::{claude, codex};
+        if self.account_transfer_in_progress(session_id)
+            || self
+                .thread(session_id)
+                .is_some_and(|thread| thread.edit_rewinding)
+        {
+            return;
+        }
         let job = self
             .sessions
             .iter()
             .find(|s| s.id == session_id)
             .and_then(|s| {
                 // A machine's turn runs with no account profile.
-                if s.harness != "claude" || crate::remote::route(&s.cwd).is_some() {
+                if !supports_accounts(&s.harness) || crate::remote::is_remote(s.work_dir()) {
                     return None;
                 }
                 let id = s.provider_session_id.clone().filter(|id| !id.is_empty())?;
-                let from = AccountProfile::resolve("claude", Some(&self.session_account_id(s)));
-                let to = AccountProfile::resolve("claude", Some(account_id));
                 Some((
-                    session_files::config_dir(from.as_ref())?,
-                    session_files::config_dir(to.as_ref())?,
+                    s.harness.clone(),
+                    s.work_dir().to_owned(),
+                    self.session_account_id(s),
                     id,
+                    s.blocks.last().cloned(),
                 ))
             });
-        let Some((from, to, id)) = job else {
+        let Some((provider, cwd, from_id, id, original_tail)) = job else {
             then(self, false, cx);
             return;
         };
-        let task = cx
-            .background_executor()
-            .spawn(async move { session_files::copy_session(&from, &to, &id) });
+        let session_id = session_id.to_owned();
+        self.accounts.transferring.insert(session_id.clone());
+        let account_id = account_id.to_owned();
+        let from = AccountProfile::resolve(&provider, Some(&from_id));
+        let to = AccountProfile::resolve(&provider, Some(&account_id));
+        let expected = (provider.clone(), cwd.clone(), from_id, id.clone());
+        let task = cx.background_executor().spawn(async move {
+            if provider == "codex" {
+                return codex::session_files::copy_session(
+                    std::path::Path::new(&cwd),
+                    from.as_ref(),
+                    to.as_ref(),
+                    &id,
+                )
+                .map_err(|err| format!("{err:#}"));
+            }
+            let from = claude::session_files::config_dir(from.as_ref())
+                .ok_or("missing source Claude config folder")?;
+            let to = claude::session_files::config_dir(to.as_ref())
+                .ok_or("missing destination Claude config folder")?;
+            claude::session_files::copy_session(&from, &to, &id)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             if let Err(err) = &result {
-                log::warn!("could not carry the Claude session to the account: {err}");
+                log::warn!(
+                    "could not carry the {} session to the account: {err}",
+                    expected.0
+                );
             }
-            let landed = this.update(cx, |app, cx| then(app, result.is_ok(), cx));
+            let landed = this.update(cx, |app, cx| {
+                app.accounts.transferring.remove(&session_id);
+                let Some(session) = app.sessions.iter().find(|s| s.id == session_id) else {
+                    return;
+                };
+                let (provider, cwd, from_id, id) = expected;
+                cx.notify();
+                // A turn, provider change or worktree change can invalidate the copy.
+                if app.is_agent_running_in(&session_id)
+                    || session.harness != provider
+                    || session.work_dir() != cwd
+                    || app.session_account_id(session) != from_id
+                    || session.provider_session_id.as_deref() != Some(id.as_str())
+                    || session.blocks.last().map(std::sync::Arc::as_ptr)
+                        != original_tail.as_ref().map(std::sync::Arc::as_ptr)
+                    || !app.account_exists(&provider, &account_id)
+                {
+                    return;
+                }
+                then(app, result.is_ok(), cx);
+            });
             if let Err(err) = landed {
                 log::debug!("session carried after app drop: {err:#}");
             }
         })
         .detach();
+        cx.notify();
     }
 
     /// Whether `provider` still has the account `id`.
@@ -295,6 +348,11 @@ impl BenCodeApp {
         account_id: &str,
         cx: &mut Context<Self>,
     ) {
+        if self.selected_session().is_some_and(|session| {
+            session.harness == provider && self.account_transfer_in_progress(&session.id)
+        }) {
+            return;
+        }
         if !self
             .provider_accounts(provider)
             .iter()
@@ -366,8 +424,8 @@ impl BenCodeApp {
 
     /// MonoCode `switch_account`: an idle, started thread carries on as
     /// another account. A limited one resumes there
-    /// (`switch_usage_limit_account`). Otherwise a Claude session's files
-    /// are carried to the account's profile and the session resumes on the
+    /// (`switch_usage_limit_account`). Otherwise the session's files are
+    /// carried to the account's profile and the session resumes on the
     /// next message; when they cannot be, the composer holds a Handoff card,
     /// so the new provider session starts with the conversation's recap.
     pub(crate) fn move_thread_account(

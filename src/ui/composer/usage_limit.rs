@@ -458,7 +458,7 @@ impl BenCodeApp {
 
     /// The notice's account pick: the thread carries on as another account
     /// (BenCode's own: MonoCode's composer notice offers no account). A
-    /// Claude session's files are carried to the account's profile and
+    /// session's files are carried to the account's profile and
     /// resumed there (`carry_session_to_account`); when they cannot be, a
     /// new provider session starts with a Handoff recap.
     pub fn switch_usage_limit_account(
@@ -636,6 +636,7 @@ impl BenCodeApp {
     /// Resume: the continue turn now.
     pub(crate) fn resume_after_limit(&mut self, session_id: &str, cx: &mut Context<Self>) {
         if self.is_agent_running_in(session_id)
+            || self.account_transfer_in_progress(session_id)
             || self
                 .threads
                 .get_mut(session_id)

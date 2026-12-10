@@ -749,12 +749,12 @@ impl BenCodeApp {
             self.thread_mut(&session_id).queue_after_attach = queued;
             return;
         }
-        // An edited resend or a new worktree is still being prepared, or the
-        // thread's worktree is gone (MonoCode `worktreeRemoved`).
+        // Preserve the prompt while a resend, worktree or account is being prepared.
         if self
             .thread(&session_id)
             .is_some_and(|t| t.edit_rewinding || t.preparing_worktree)
             || self.worktree_removed(&session_id)
+            || self.account_transfer_in_progress(&session_id)
         {
             return;
         }

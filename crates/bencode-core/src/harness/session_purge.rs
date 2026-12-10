@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use crate::harness::HarnessKind;
 use crate::harness::accounts::{AccountProfile, profiles_on_disk};
 use crate::harness::claude::session_files;
+use crate::harness::codex;
 
 /// Whether BenCode can remove `harness`'s own copy of a session.
 pub fn supported(harness: &str) -> bool {
@@ -57,13 +58,7 @@ pub fn homes_by_account(harness: &str) -> Vec<(Option<String>, PathBuf)> {
     };
     let (default, provider) = match HarnessKind::from_id(harness) {
         Some(HarnessKind::Claude) => (session_files::config_dir(None), "claude"),
-        Some(HarnessKind::Codex) => (
-            std::env::var_os("CODEX_HOME")
-                .filter(|dir| !dir.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| home.map(|h| h.join(".codex"))),
-            "codex",
-        ),
+        Some(HarnessKind::Codex) => (codex::session_files::config_dir(None), "codex"),
         Some(HarnessKind::Grok) => {
             return home.map(|h| (None, h.join(".grok"))).into_iter().collect();
         }
@@ -135,7 +130,12 @@ fn session_paths(kind: HarnessKind, home: &Path, id: &str) -> Vec<PathBuf> {
             let mut paths = Vec::new();
             let marker = format!("-{id}.jsonl");
             for root in ["sessions", "archived_sessions"] {
-                rollouts(&home.join(root), &marker, 3, &mut paths);
+                rollouts(
+                    &home.join(root),
+                    &|name| name.contains(&marker),
+                    3,
+                    &mut paths,
+                );
             }
             paths
         }
@@ -167,7 +167,12 @@ fn subdirs(dir: &Path) -> Vec<PathBuf> {
 
 /// Codex rollouts naming the session, `depth` folders deep at most
 /// (`YYYY/MM/DD`); archived ones may be compressed (`.jsonl.zst`).
-fn rollouts(dir: &Path, marker: &str, depth: usize, found: &mut Vec<PathBuf>) {
+pub(super) fn rollouts(
+    dir: &Path,
+    matches: &impl Fn(&str) -> bool,
+    depth: usize,
+    found: &mut Vec<PathBuf>,
+) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -177,12 +182,12 @@ fn rollouts(dir: &Path, marker: &str, depth: usize, found: &mut Vec<PathBuf>) {
         };
         if kind.is_dir() {
             if depth > 0 {
-                rollouts(&entry.path(), marker, depth - 1, found);
+                rollouts(&entry.path(), matches, depth - 1, found);
             }
         } else if entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.starts_with("rollout-") && name.contains(marker))
+            .is_some_and(|name| name.starts_with("rollout-") && matches(name))
         {
             found.push(entry.path());
         }

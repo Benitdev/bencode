@@ -828,7 +828,7 @@ impl BenCodeApp {
     }
 
     /// The Bot's composer chip picks another account (BenCode's own;
-    /// MonoCode switches only at a usage limit). A Claude session's files
+    /// MonoCode switches only at a usage limit). The session's files
     /// are carried to the account's profile and resumed there; otherwise
     /// the next message starts a new provider session, briefed and handed
     /// the standing context again (`plan_bot_rotation`). A Bot stopped by

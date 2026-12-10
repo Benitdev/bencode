@@ -1140,9 +1140,13 @@ impl BenCodeApp {
             .selected_session_id
             .as_deref()
             .is_some_and(|id| self.worktree_removed(id));
+        let switching_account = self
+            .selected_session_id
+            .as_deref()
+            .is_some_and(|id| self.account_transfer_in_progress(id));
         let stop = running_here && !typed;
         // MonoCode: no working copy, no Send.
-        let enabled = (running_here || typed) && !(removed && !stop);
+        let enabled = (running_here || typed) && (stop || !(removed || switching_account));
         // MonoCode `html.has-user-accent .primary-action`: the accent the
         // user picked, else the light button.
         let (bg, ink, hover) = crate::ui::appearance::primary_action(enabled, cx);
@@ -1173,6 +1177,8 @@ impl BenCodeApp {
         // message goes (MonoCode `follow_up_action`).
         let (tooltip, icon) = if stop {
             ("Stop", IconName::ArrowUp)
+        } else if switching_account {
+            ("Switching account…", IconName::ArrowUp)
         } else if drafting {
             ("Save draft", IconName::ArrowUp)
         } else if steers {

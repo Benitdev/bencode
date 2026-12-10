@@ -24,6 +24,8 @@ use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::HarnessResolver;
 use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 
+pub mod session_files;
+
 pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_codex().unwrap_or_else(|| "codex".into());
     let mut parser = CodexParser::new(req);
