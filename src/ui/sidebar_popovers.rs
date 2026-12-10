@@ -37,7 +37,7 @@ pub(crate) fn popover_glass(cx: &App) -> Hsla {
 /// MonoCode `Popover`'s frame: `rounded-xl border border-content/10
 /// shadow-xl` over its frosted glass (`ui::frost`). Popovers draw outside
 /// the sidebar, so the web's 1.5 line height and text colour are set here
-/// too. Children go after the glass, so callers add theirs.
+/// too. Keep scrollable content in a child so the glass stays at the frame's bounds.
 pub(crate) fn popover_frame(cx: &App) -> Div {
     let colors = &cx.theme().colors;
     div()
@@ -174,8 +174,8 @@ impl BenCodeApp {
             .occlude()
             .w(px(280.0))
             .max_h(px(360.0))
-            .overflow_y_scroll()
-            .p_1()
+            .flex()
+            .flex_col()
             .on_mouse_down_out(cx.listener(|_, _, window, cx| {
                 cx.defer_in(window, |this, _, cx| {
                     if !std::mem::take(&mut this.sessions_ui.filter_button_hit) {
@@ -183,7 +183,15 @@ impl BenCodeApp {
                     }
                 });
             }))
-            .child(list);
+            .child(
+                div()
+                    .id("worktree-switcher-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_1()
+                    .child(list),
+            );
         deferred(anchored().position(position).snap_to_window().child(menu))
             .with_priority(3)
             .into_any_element()
@@ -459,8 +467,8 @@ impl BenCodeApp {
             .occlude()
             .w(px(MENU_WIDTH))
             .max_h(px(480.0))
-            .overflow_y_scroll()
-            .p_1()
+            .flex()
+            .flex_col()
             // A press on the filter button toggles the menu itself; only
             // once every handler ran is it known whether it was outside.
             .on_mouse_down_out(cx.listener(|_, _, window, cx| {
@@ -470,7 +478,15 @@ impl BenCodeApp {
                     }
                 });
             }))
-            .child(body);
+            .child(
+                div()
+                    .id("filter-sessions-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_1()
+                    .child(body),
+            );
         deferred(anchored().position(position).snap_to_window().child(menu))
             .with_priority(3)
             .into_any_element()
