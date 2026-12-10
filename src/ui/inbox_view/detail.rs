@@ -238,42 +238,62 @@ impl BenCodeApp {
         width: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let wide = two_columns(width);
+        let key = item.key();
         // The review scrolls on its own (a virtual list), under a header
-        // that stays; the properties make way for the code.
+        // that stays; keep the same two-column layout as Summary so
+        // switching tabs does not shift the header or properties.
         let colors = &cx.theme().colors;
         let files = view == DetailView::Inbox && self.inbox(cx).pr_tab == PrTab::Files;
         if item.kind == Kind::Pr && files {
-            let column = || div().w_full().max_w(px(MAIN_MAX)).mx_auto().px_8();
+            let gutter = crate::ui::scrollbar::gutter(&self.inbox(cx).detail_list(view).list);
+            let properties = wide
+                .then(|| self.render_inbox_properties_column(item, &key, view, width, gutter, cx));
             return div()
                 .size_full()
-                .flex()
-                .flex_col()
+                .relative()
                 .child(
-                    column()
-                        .flex_none()
-                        .pt_4()
-                        .child(self.render_inbox_head(item, false, view, cx)),
-                )
-                .child(
-                    column().flex_1().min_h_0().pt_3().pb_4().child(
-                        div()
-                            .size_full()
+                    div().size_full().pr(gutter).child(
+                        group(wide)
+                            .h_full()
                             .flex()
                             .flex_col()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(colors.border)
-                            .overflow_hidden()
-                            .child(self.render_diff_doc(&pr_doc_key(item), cx)),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px_8()
+                                    .flex_none()
+                                    .pt_4()
+                                    .child(self.render_inbox_head(item, wide, view, cx)),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .px_8()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .pt_3()
+                                    .pb_4()
+                                    .child(
+                                        div()
+                                            .size_full()
+                                            .flex()
+                                            .flex_col()
+                                            .rounded_lg()
+                                            .border_1()
+                                            .border_color(colors.border)
+                                            .overflow_hidden()
+                                            .child(self.render_diff_doc(&pr_doc_key(item), cx)),
+                                    ),
+                            ),
                     ),
                 )
+                .children(properties)
                 .into_any_element();
         }
 
-        let wide = two_columns(width);
         let rows = self.inbox_detail_rows(item, view, cx);
         let inbox = self.inbox(cx);
-        let key = item.key();
         let selected_key = key.clone();
         // The comment box stays drawn while it has the keyboard, scrolled
         // out of view or not.
@@ -288,6 +308,7 @@ impl BenCodeApp {
         // A switch between one column and two changes the list's width,
         // and the list measures its rows again (the head with them).
         let state = &detail.list;
+        let gutter = crate::ui::scrollbar::gutter(state);
         let rows = list(
             state.clone(),
             cx.processor(move |this, ix: usize, _, cx| {
@@ -295,7 +316,7 @@ impl BenCodeApp {
             }),
         )
         .size_full()
-        .pr(crate::ui::scrollbar::gutter(state));
+        .pr(gutter);
         let framed = crate::ui::scrollbar::framed(view.scrollbar_id(), state, rows);
         // The list redraws the region it is in as it scrolls, so this is
         // read fresh each time; the bar adds no redraw of its own.
@@ -304,48 +325,8 @@ impl BenCodeApp {
         // the margins too; its rows and the bar keep to the main column,
         // and the properties sit over the list's right side, scrolling on
         // their own.
-        let gutter = crate::ui::scrollbar::gutter(state);
-        let grow = properties_grow(width - crate::ui::scale::logical(gutter));
         let properties = wide.then(|| {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .right(gutter)
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(MAIN_MAX + PROPERTIES_WIDTH))
-                        .mx_auto()
-                        .h_full()
-                        .flex()
-                        .justify_end()
-                        .child(
-                            // Its left edge stays beside the main column;
-                            // its right reaches into the margin.
-                            div()
-                                .id("inbox-properties")
-                                .flex_none()
-                                .w(px(PROPERTIES_WIDTH + grow))
-                                .mr(px(-grow))
-                                .h_full()
-                                .overflow_y_scroll()
-                                .pl_4()
-                                .pr_3()
-                                .pt_4()
-                                .pb_6()
-                                .children(self.render_inbox_properties(item, view, cx))
-                                .children(
-                                    self.render_item_prs(item, view, cx)
-                                        .map(|prs| div().mt_5().child(prs)),
-                                )
-                                .children(
-                                    self.render_inbox_threads(&selected_key, cx)
-                                        .map(|threads| div().mt_5().child(threads)),
-                                ),
-                        ),
-                )
+            self.render_inbox_properties_column(item, &selected_key, view, width, gutter, cx)
         });
         div()
             .size_full()
@@ -353,12 +334,62 @@ impl BenCodeApp {
             .child(self.with_inbox_selection(div().size_full().child(framed), &selected_key, cx))
             .children(properties)
             .when(head_hidden, |el| {
-                el.child(
-                    self.render_inbox_compact_head(item, wide, cx)
-                        .right(crate::ui::scrollbar::gutter(state)),
-                )
+                el.child(self.render_inbox_compact_head(item, wide, cx).right(gutter))
             })
             .into_any_element()
+    }
+
+    /// The properties, linked pull requests and threads in a column beside
+    /// the main one, scrolling on their own.
+    fn render_inbox_properties_column(
+        &self,
+        item: &WorkItem,
+        selected_key: &str,
+        view: DetailView,
+        width: f32,
+        gutter: gpui::Pixels,
+        cx: &Context<Self>,
+    ) -> gpui::Div {
+        let grow = properties_grow(width - crate::ui::scale::logical(gutter));
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right(gutter)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(MAIN_MAX + PROPERTIES_WIDTH))
+                    .mx_auto()
+                    .h_full()
+                    .flex()
+                    .justify_end()
+                    .child(
+                        // Its left edge stays beside the main column;
+                        // its right reaches into the margin.
+                        div()
+                            .id("inbox-properties")
+                            .flex_none()
+                            .w(px(PROPERTIES_WIDTH + grow))
+                            .mr(px(-grow))
+                            .h_full()
+                            .overflow_y_scroll()
+                            .pl_4()
+                            .pr_3()
+                            .pt_4()
+                            .pb_6()
+                            .children(self.render_inbox_properties(item, view, cx))
+                            .children(
+                                self.render_item_prs(item, view, cx)
+                                    .map(|prs| div().mt_5().child(prs)),
+                            )
+                            .children(
+                                self.render_inbox_threads(selected_key, cx)
+                                    .map(|threads| div().mt_5().child(threads)),
+                            ),
+                    ),
+            )
     }
 
     /// The rows `item` shows in `view`, as far as it has loaded.
