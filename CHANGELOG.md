@@ -4,6 +4,29 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.27] - 2026-12-10
+
+- **Carry Codex sessions across accounts:** switching a local Codex thread to
+  another account profile now copies its current rollout (including compressed
+  `.jsonl.zst` archives) and older pages into the destination profile and
+  verifies resume through `codex app-server`, while locking overlapping sends,
+  resumes, and account switches until the transfer finishes.
+- **Hardened Codex turns and diffs:** validated unified diff hunk headers on
+  raw created/deleted files with UTF-8 `@@ ` lines, sent SVG attachments as
+  file paths rather than raster `localImage` inputs, deduplicated cumulative
+  token usage notifications (ignoring pre-turn usage on resume), and surfaced
+  Codex plan items and reasoning deltas in the transcript.
+- **Safer Undo checkpoints:** Undo now restores moved files cleanly, preserves
+  Git checkout line endings for tracked files, avoids mistaking pre-existing
+  ignored files for newly created ones when ignore rules change during a turn,
+  and prunes untouched prepared paths so declined edits cannot overwrite later
+  user edits.
+- **Smaller macOS release bundles:** optimized non-rendering crates for size
+  while keeping rendering and terminal hot paths at full speed, dropped bundled
+  `jiff` timezone tables in favor of system zoneinfo, precompiled Metal shaders
+  when Xcode's `metal` tool is present, and tightened DMG (`ULMO`) and update
+  archive (`GZIP=-9`) compression.
+
 ## [0.2.26] - 2026-12-09
 
 - **Fix Codex turns hanging on startup:** added the missing trailing newline
