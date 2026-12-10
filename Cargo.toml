@@ -44,7 +44,7 @@ sha2 = "0.11"
 
 # SQLite reader for MonoCode's database
 rusqlite = { version = "0.41", features = ["bundled"] }
-jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "perf-inline"] }
 
 # The transcript's markdown
 pulldown-cmark = { version = "0.13", default-features = false }
@@ -114,6 +114,24 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.vte]
+opt-level = 3
+
+[profile.release.package.pulldown-cmark]
+opt-level = 3
+
+[profile.release.package.serde_json]
+opt-level = 3
+
+[profile.release.package.jiff]
+opt-level = 3
+
+[profile.release.package.bencode-host]
 opt-level = 3
 
 [profile.dev]

@@ -180,7 +180,7 @@ for target in $targets; do
   echo "==> Update archive ($arch)"
   archive="$out/BenCode-$arch.app.tar.gz"
   # COPYFILE_DISABLE: no AppleDouble ._ files in the archive.
-  (cd "$out/$arch" && COPYFILE_DISABLE=1 GZIP=-9 tar -czf "../BenCode-$arch.app.tar.gz" BenCode.app)
+  (cd "$out/$arch" && COPYFILE_DISABLE=1 tar -czf "../BenCode-$arch.app.tar.gz" BenCode.app)
   minisign -S -s "$key_file" -m "$archive" -x "$archive.minisig" -t "BenCode $version ($arch)"
   minisign -V -P "$public_key" -m "$archive" -x "$archive.minisig"
   # Tauri's names for the two: darwin-aarch64, darwin-x86_64.
