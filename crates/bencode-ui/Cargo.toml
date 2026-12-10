@@ -18,7 +18,7 @@ futures = "0.3"
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["stacker"] }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
 image = { version = "0.25", default-features = false }
-jiff = "0.2"
+jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 log = "0.4"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 ratex-layout = "=0.1.15"

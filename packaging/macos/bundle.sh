@@ -76,8 +76,13 @@ echo "==> BenCode $version ($build) for $targets"
 for target in $targets; do
   # The build runs every dependency's build script and proc macro: none of
   # them gets the release key or the notarization password.
+  shader_args=()
+  if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+    # Precompile Metal shaders into shaders.metallib when Xcode's metal tool is present.
+    shader_args=(--no-default-features)
+  fi
   env -u MINISIGN_SECRET_KEY -u APPLE_ID -u APPLE_TEAM_ID -u APPLE_APP_PASSWORD \
-    cargo build --release --locked -p bencode --target "$target"
+    cargo build --release --locked -p bencode --target "$target" "${shader_args[@]}"
 done
 
 rm -rf "$out"
@@ -141,7 +146,7 @@ for target in $targets; do
   ln -s /Applications "$staging/Applications"
   # hdiutil fails now and then on CI runners ("Resource busy"); try again.
   for attempt in 1 2 3; do
-    if hdiutil create -volname "BenCode" -srcfolder "$staging" -fs HFS+ -format UDZO -ov "$dmg"; then
+    if hdiutil create -volname "BenCode" -srcfolder "$staging" -fs HFS+ -format ULMO -ov "$dmg"; then
       break
     fi
     if ((attempt == 3)); then
@@ -175,7 +180,7 @@ for target in $targets; do
   echo "==> Update archive ($arch)"
   archive="$out/BenCode-$arch.app.tar.gz"
   # COPYFILE_DISABLE: no AppleDouble ._ files in the archive.
-  (cd "$out/$arch" && COPYFILE_DISABLE=1 tar -czf "../BenCode-$arch.app.tar.gz" BenCode.app)
+  (cd "$out/$arch" && COPYFILE_DISABLE=1 GZIP=-9 tar -czf "../BenCode-$arch.app.tar.gz" BenCode.app)
   minisign -S -s "$key_file" -m "$archive" -x "$archive.minisig" -t "BenCode $version ($arch)"
   minisign -V -P "$public_key" -m "$archive" -x "$archive.minisig"
   # Tauri's names for the two: darwin-aarch64, darwin-x86_64.
