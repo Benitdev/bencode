@@ -13,7 +13,9 @@
 //!   can leave the store or the project.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -81,8 +83,8 @@ struct Manifest {
 struct TurnBase {
     head: Option<String>,
     dirty: BTreeMap<String, SnapshotKind>,
-    /// Untracked folders Git listed whole (another repository inside this
-    /// one): what they held is unknown.
+    /// Ignored paths and untracked folders Git listed whole at turn start.
+    /// An empty entry covers a project inside one of those folders.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     unknown: BTreeSet<String>,
     /// Files this session had already edited whose worktree contents no
@@ -648,6 +650,7 @@ fn read_turn_base(dir: &Path, root: &Path) -> Option<TurnBase> {
             "-z",
             "-uall",
             "--no-renames",
+            "--ignored=matching",
             "--",
             ".",
         ],
@@ -658,23 +661,28 @@ fn read_turn_base(dir: &Path, root: &Path) -> Option<TurnBase> {
         .ok()
         .map(|out| String::from_utf8_lossy(&out).trim().to_string())
         .filter(|head| !head.is_empty());
-    let paths: Vec<String> = status
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| entry.get(3..))
-        .map(|path| String::from_utf8_lossy(path).into_owned())
-        .filter_map(|path| path.strip_prefix(prefix.as_str()).map(str::to_string))
-        .filter(|path| !path.is_empty())
-        .collect();
+    let mut paths = Vec::new();
+    let mut unknown = BTreeSet::new();
+    for entry in status.split(|byte| *byte == 0) {
+        let Some(path) = entry.get(3..) else {
+            continue;
+        };
+        let path = String::from_utf8_lossy(path);
+        if path.ends_with('/') && prefix.starts_with(path.as_ref()) {
+            unknown.insert(String::new());
+        } else if let Some(relative) = path.strip_prefix(&prefix) {
+            if entry.starts_with(b"!! ") || relative.ends_with('/') {
+                unknown.insert(relative.trim_end_matches('/').to_string());
+            } else {
+                paths.push(relative.to_string());
+            }
+        }
+    }
     if paths.len() > MAX_SNAPSHOT_FILES {
         return None;
     }
     let mut dirty = BTreeMap::new();
-    let mut unknown = BTreeSet::new();
     for path in paths {
-        if let Some(folder) = path.strip_suffix('/') {
-            unknown.insert(folder.to_string());
-            continue;
-        }
         let Ok(relative) = resolve_repo_path(root, &path) else {
             log::debug!("turn base skips {path:?}");
             continue;
@@ -713,14 +721,6 @@ fn turn_start_file(
         }
         return Ok(Some(kind));
     }
-    let inside_unknown = turn.unknown.iter().any(|folder| {
-        relative
-            .strip_prefix(folder.as_str())
-            .is_some_and(|rest| rest.starts_with('/'))
-    });
-    if inside_unknown {
-        return Ok(None);
-    }
     let cwd = root.to_string_lossy();
     if let Some(head) = &turn.head {
         let listed = run_git(&cwd, &["ls-tree", "-z", head, "--", relative])
@@ -742,19 +742,62 @@ fn turn_start_file(
             if size > MAX_TEXT_FILE_BYTES {
                 return Ok(Some(SnapshotKind::Skipped));
             }
-            let bytes =
-                run_git(&cwd, &["cat-file", "blob", object]).map_err(|e| format!("{e:#}"))?;
+            let Some(bytes) = checkout_blob(root, head, relative)? else {
+                return Ok(Some(SnapshotKind::Skipped));
+            };
             let to = state_blob_path(&files, relative)?;
             write_blob(&to, &bytes)?;
             set_file_mode(&to, Some(if mode == "100755" { 0o755 } else { 0o644 }))?;
             return Ok(Some(SnapshotKind::Contents));
         }
     }
+    let mut path = Path::new(relative);
+    loop {
+        if path
+            .to_str()
+            .is_some_and(|path| turn.unknown.contains(path))
+        {
+            return Ok(None);
+        }
+        let Some(parent) = path.parent() else {
+            break;
+        };
+        path = parent;
+    }
     if !is_definitely_not_ignored(root, relative) {
         return Ok(None);
     }
     write_blob(&state_blob_path(&files, relative)?, &[])?;
     Ok(Some(SnapshotKind::Missing))
+}
+
+/// Reads the HEAD blob as Git would check it out, including line endings.
+/// A checkout filter can expand a small blob beyond the snapshot limit.
+fn checkout_blob(root: &Path, head: &str, relative: &str) -> Result<Option<Vec<u8>>, String> {
+    let object = format!("{head}:./{relative}");
+    let mut child = super::git_base_command()
+        .current_dir(root)
+        .args(["cat-file", "--filters", &object])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|err| err.to_string())?;
+    let stdout = child.stdout.take().expect("piped git stdout");
+    let mut bytes = Vec::new();
+    let read = stdout.take(MAX_TEXT_FILE_BYTES + 1).read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 > MAX_TEXT_FILE_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        read.map_err(|err| err.to_string())?;
+        return Ok(None);
+    }
+    let status = child.wait().map_err(|err| err.to_string())?;
+    if !status.success() {
+        return Err(format!(
+            "Could not read checkout contents for {relative}: {status}"
+        ));
+    }
+    Ok(Some(bytes))
 }
 
 /// True only when Git confirmed `relative` is not ignored (exit code 1).
@@ -1819,6 +1862,69 @@ mod tests {
         // Whatever Undo answers, the file is neither deleted nor rewound.
         let _ = fx.store.undo("s1", fx.cwd(), Some("run.log"));
         assert_eq!(fx.read("run.log"), "new\n");
+    }
+
+    #[test]
+    fn removing_ignore_rules_during_a_turn_does_not_make_old_files_new() {
+        let fx = Fixture::new();
+        fx.write(".gitignore", "*.log\ncache/\n");
+        fx.git(&["add", ".gitignore"]);
+        fx.git(&["commit", "-q", "-m", "ignore"]);
+        std::fs::create_dir(fx.repo.join("cache")).unwrap();
+        fx.write("run.log", "old\n");
+        fx.write("cache/state.txt", "old\n");
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+
+        edit_reported_after(&fx, "s1", ".gitignore", "");
+        edit_reported_after(&fx, "s1", "run.log", "updated\n");
+        edit_reported_after(&fx, "s1", "cache/state.txt", "updated\n");
+        edit_reported_after(&fx, "s1", "new.txt", "created\n");
+
+        fx.store.undo("s1", fx.cwd(), None).unwrap();
+        assert_eq!(fx.read(".gitignore"), "*.log\ncache/\n");
+        assert_eq!(fx.read("run.log"), "updated\n");
+        assert_eq!(fx.read("cache/state.txt"), "updated\n");
+        assert!(!fx.repo.join("new.txt").exists());
+    }
+
+    #[test]
+    fn a_clean_tracked_file_restores_its_checkout_line_endings() {
+        let fx = Fixture::new();
+        fx.write(".gitattributes", "*.txt text eol=crlf\n");
+        fx.write("a.txt", "one\r\ntwo\r\n");
+        fx.git(&["add", ".gitattributes", "a.txt"]);
+        fx.git(&["commit", "-q", "-m", "configure line endings"]);
+        assert!(
+            run_git(fx.cwd(), &["status", "--porcelain"])
+                .unwrap()
+                .is_empty()
+        );
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        edit_reported_after(&fx, "s1", "a.txt", "one\r\nchanged\r\n");
+
+        assert_eq!(
+            fx.store.file_blobs("s1", fx.cwd(), "a.txt").unwrap().0,
+            Blob::Bytes(b"one\r\ntwo\r\n".to_vec())
+        );
+        fx.store.undo("s1", fx.cwd(), None).unwrap();
+        assert_eq!(fx.read("a.txt"), "one\r\ntwo\r\n");
+    }
+
+    #[test]
+    fn undo_a_move_restores_the_source_and_removes_the_new_destination() {
+        let fx = Fixture::new();
+        fx.store.ensure("s1", fx.cwd(), true).unwrap();
+        std::fs::rename(fx.repo.join("a.txt"), fx.repo.join("moved.txt")).unwrap();
+        let paths = ["a.txt".to_string(), "moved.txt".to_string()];
+        fx.store
+            .prepare_from_turn_start("s1", fx.cwd(), &paths)
+            .unwrap();
+        fx.store.capture("s1", fx.cwd(), &paths).unwrap();
+
+        assert_eq!(fx.files("s1").len(), 2);
+        fx.store.undo("s1", fx.cwd(), None).unwrap();
+        assert_eq!(fx.read("a.txt"), "one\ntwo\n");
+        assert!(!fx.repo.join("moved.txt").exists());
     }
 
     #[test]

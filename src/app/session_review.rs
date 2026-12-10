@@ -87,23 +87,28 @@ impl Checkpoints {
         &self,
         what: &'static str,
         job: impl FnOnce(&CheckpointStore) -> Result<(), String> + Send + 'static,
-    ) {
-        drop(self.run(move |store| {
+    ) -> oneshot::Receiver<()> {
+        self.run(move |store| {
             if let Err(err) = job(store) {
                 log::warn!("checkpoint {what} failed: {err}");
             }
-        }));
+        })
     }
 
     /// MonoCode `beginSessionTurn`: the baseline before a live turn. With
     /// `turn_base`, where the turn begins too, for a harness that reports
     /// its edits once they are on disk (`prepare_from_turn_start`).
-    pub fn begin_turn(&self, session_id: &str, cwd: &str, turn_base: bool) {
+    pub fn begin_turn(
+        &self,
+        session_id: &str,
+        cwd: &str,
+        turn_base: bool,
+    ) -> Option<oneshot::Receiver<()>> {
         if cwd.is_empty() || cwd == "~" {
-            return;
+            return None;
         }
         let (id, cwd) = (session_id.to_string(), cwd.to_string());
-        self.run_logged("baseline", move |store| store.ensure(&id, &cwd, turn_base));
+        Some(self.run_logged("baseline", move |store| store.ensure(&id, &cwd, turn_base)))
     }
 
     /// MonoCode `trackSessionEdits`, at a tool start. `from_turn_start`
@@ -111,25 +116,25 @@ impl Checkpoints {
     /// pre-edit state is then the one the turn began with.
     pub fn prepare(&self, session_id: &str, cwd: &str, paths: Vec<String>, from_turn_start: bool) {
         let (id, cwd) = (session_id.to_string(), cwd.to_string());
-        self.run_logged("prepare", move |store| {
+        drop(self.run_logged("prepare", move |store| {
             if from_turn_start {
                 store.prepare_from_turn_start(&id, &cwd, &paths)
             } else {
                 store.prepare(&id, &cwd, &paths)
             }
-        });
+        }));
     }
 
     /// MonoCode `trackSessionEdits`, when the tool completed.
     pub fn capture(&self, session_id: &str, cwd: &str, paths: Vec<String>) {
         let (id, cwd) = (session_id.to_string(), cwd.to_string());
-        self.run_logged("capture", move |store| store.capture(&id, &cwd, &paths));
+        drop(self.run_logged("capture", move |store| store.capture(&id, &cwd, &paths)));
     }
 
     pub fn forget(&mut self, session_id: &str) {
         self.reviews.remove(session_id);
         let id = session_id.to_string();
-        self.run_logged("forget", move |store| store.forget(&id));
+        drop(self.run_logged("forget", move |store| store.forget(&id)));
     }
 }
 
@@ -475,7 +480,7 @@ mod tests {
             let cwd = self.cwd();
             // Absolute, as Claude sends it.
             let paths = vec![self.file().to_string_lossy().into_owned()];
-            self.checkpoints.begin_turn("s1", &cwd, false);
+            drop(self.checkpoints.begin_turn("s1", &cwd, false));
             self.checkpoints.prepare("s1", &cwd, paths.clone(), false);
             self.settle();
             std::fs::write(self.file(), "agent\n").unwrap();

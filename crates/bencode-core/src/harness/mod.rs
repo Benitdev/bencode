@@ -34,7 +34,7 @@ pub use resolver::{HarnessInfo, HarnessResolver};
 
 use anyhow::{Result, bail};
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 pub type EventRx = mpsc::UnboundedReceiver<AgentEvent>;
 
@@ -216,8 +216,17 @@ pub fn spawn(req: &SpawnRequest) -> Result<(HarnessProcessHandle, EventRx)> {
 /// `Done(Failed)`. The handle works at once: a stop before the process
 /// exists means it is never started, a follow-up is sent once it is.
 pub fn spawn_in_background(req: SpawnRequest) -> (HarnessProcessHandle, EventRx) {
+    spawn_in_background_after(req, None)
+}
+
+/// Starts a local turn after its caller's optional preparation has finished.
+/// The handle is available while preparation is still in progress.
+pub fn spawn_in_background_after(
+    req: SpawnRequest,
+    ready: Option<oneshot::Receiver<()>>,
+) -> (HarnessProcessHandle, EventRx) {
     let (launch, handle, events) = launch_for(&req);
-    runtime::runtime().spawn_blocking(move || {
+    let start_turn = move || {
         let errors = launch.event_tx.clone();
         if let Err(err) = start(&req, launch) {
             let message = format!("Failed to start {}: {err:#}", req.harness.label());
@@ -226,7 +235,16 @@ pub fn spawn_in_background(req: SpawnRequest) -> (HarnessProcessHandle, EventRx)
             let _ = errors.send(AgentEvent::Error(message));
             let _ = errors.send(AgentEvent::Done(DoneStatus::Failed));
         }
-    });
+    };
+    let runtime = runtime::runtime();
+    if let Some(ready) = ready {
+        runtime.spawn(async move {
+            let _ = ready.await;
+            tokio::task::spawn_blocking(start_turn);
+        });
+    } else {
+        runtime.spawn_blocking(start_turn);
+    }
     (handle, events)
 }
 
@@ -328,6 +346,9 @@ pub fn tool_file_paths(input: &Value) -> Vec<String> {
                 if let Some(path) = str_field(item, "path") {
                     push(path);
                 }
+                if let Some(path) = str_field(item, "movePath") {
+                    push(path);
+                }
             }
         }
         Some(Value::Object(map)) => {
@@ -414,9 +435,17 @@ mod tests {
             app: None,
             system_prompt: None,
         };
-        let (handle, mut events) = spawn_in_background(req);
+        let (ready, baseline) = oneshot::channel();
+        let (handle, mut events) = spawn_in_background_after(req, Some(baseline));
         assert!(handle.can_steer());
         let got: Vec<AgentEvent> = runtime::runtime().block_on(async {
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_millis(50), events.recv())
+                    .await
+                    .is_err(),
+                "the harness started before its baseline was ready"
+            );
+            ready.send(()).unwrap();
             let mut got = Vec::new();
             while let Some(event) = events.recv().await {
                 got.push(event);

@@ -1284,17 +1284,18 @@ impl BenCodeApp {
         let edits_after_applying = spawn
             .as_ref()
             .is_ok_and(|spawn| spawn.harness.reports_edits_after_applying());
-        // The baseline is queued before the agent can edit anything. A
-        // machine's checkout is not snapshotted here (MonoCode's remote
-        // sessions have no review either).
-        if request.purpose == RunPurpose::Turn
+        // The local harness waits for its baseline off the UI thread.
+        let baseline = if spawn.is_ok()
+            && request.purpose == RunPurpose::Turn
             && !self.is_bot_session(session_id)
             && !self.is_habit_run(session_id)
             && !remote
         {
             self.checkpoints
-                .begin_turn(session_id, session.work_dir(), edits_after_applying);
-        }
+                .begin_turn(session_id, session.work_dir(), edits_after_applying)
+        } else {
+            None
+        };
         let blocks_before = session.blocks.len();
         let started = spawn.and_then(|spawn| {
             let label = spawn.harness.label();
@@ -1307,7 +1308,7 @@ impl BenCodeApp {
                     (turn.handle, turn.events, Some(remote))
                 })
             } else {
-                let (handle, events) = harness::spawn_in_background(spawn);
+                let (handle, events) = harness::spawn_in_background_after(spawn, baseline);
                 Ok((handle, events, None))
             }
             .map_err(|err| format!("Failed to start {label}: {err:#}"))

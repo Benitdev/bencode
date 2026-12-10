@@ -1046,17 +1046,21 @@ fn question_result(input: &Value, allow: bool) -> Value {
     json!({ "answers": answers })
 }
 
-/// A `fileChange`'s changes without their diffs: each path and its kind.
+/// A `fileChange`'s paths and kinds, including the destination of a move.
 fn change_summary(changes: &Value) -> Vec<Value> {
     changes
         .as_array()
         .into_iter()
         .flatten()
         .map(|change| {
-            json!({
+            let mut summary = json!({
                 "path": str_field(change, "path").unwrap_or(""),
                 "kind": change.pointer("/kind/type").and_then(Value::as_str).unwrap_or("update"),
-            })
+            });
+            if let Some(path) = change.pointer("/kind/move_path").and_then(Value::as_str) {
+                summary["movePath"] = json!(path);
+            }
+            summary
         })
         .collect()
 }
@@ -1617,6 +1621,28 @@ mod tests {
             deny,
             json!({ "id": "r1", "result": { "decision": "decline" } })
         );
+    }
+
+    #[test]
+    fn a_file_move_reports_both_paths_for_review_and_approval() {
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"item/started","params":{"item":{"type":"fileChange","id":"call_2","changes":[{"path":"/tmp/repo/from.txt","kind":{"type":"update","move_path":"/tmp/repo/to.txt"},"diff":"@@ -1 +1 @@\n-old\n+new\n"}],"status":"inProgress"}}}),
+                json!({"id":"r1","method":"item/fileChange/requestApproval","params":{"itemId":"call_2"}}),
+            ],
+        );
+        let [
+            AgentEvent::ToolCallStart { input, .. },
+            AgentEvent::PermissionRequest(request),
+        ] = events.as_slice()
+        else {
+            panic!("{events:?}");
+        };
+        let paths = ["/tmp/repo/from.txt", "/tmp/repo/to.txt"];
+        assert_eq!(crate::harness::tool_file_paths(input), paths);
+        assert_eq!(crate::harness::tool_file_paths(&request.input), paths);
     }
 
     #[test]
