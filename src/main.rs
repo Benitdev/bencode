@@ -97,7 +97,13 @@ fn main() {
     // The data folder is read while GPUI sets the platform up.
     let launch = launch::start();
 
-    let application = gpui_platform::application().with_assets(ui::icons::Assets);
+    #[cfg(windows)]
+    let application = gpui::Application::with_platform(std::rc::Rc::new(
+        gpui_windows::WindowsPlatform::new(false).expect("failed to initialize Windows platform"),
+    ));
+    #[cfg(not(windows))]
+    let application = gpui_platform::application();
+    let application = application.with_assets(ui::icons::Assets);
     startup_trace::mark("application created");
     // The Dock icon with no window on screen (hidden or minimized): bring
     // BenCode's window back.
