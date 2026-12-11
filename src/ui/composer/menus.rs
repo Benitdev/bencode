@@ -31,6 +31,11 @@ pub struct MenuState {
     pub model_hovered: Option<String>,
     /// The menu open from the model picker's bottom bar.
     pub model_footer_menu: Option<FooterMenu>,
+    /// The keyboard's row in that menu.
+    pub model_footer_index: usize,
+    /// How far down the window the composer's model chip sits, in points,
+    /// measured as it paints: the room the picker has above it.
+    pub model_chip_top: std::rc::Rc<std::cell::Cell<f32>>,
     /// This press began on a chip that opens a bottom-bar menu.
     pub footer_trigger_press: bool,
     /// The level the pointer is on in the hovered row's effort gauge.
@@ -69,6 +74,8 @@ impl MenuState {
             model_tab: ModelTab::default(),
             model_hovered: None,
             model_footer_menu: None,
+            model_footer_index: 0,
+            model_chip_top: Default::default(),
             footer_trigger_press: false,
             model_gauge_hover: None,
             model_gauge_from: None,

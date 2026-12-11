@@ -94,9 +94,38 @@ pub enum FooterMenu {
     Access,
 }
 
+/// One choice of the bottom bar's open menu.
+#[derive(Clone, Debug, PartialEq)]
+enum FooterChoice {
+    Access(crate::app::PermissionMode),
+    Setting { id: String, value: String },
+}
+
 /// Height of the scrolling model list.
 fn list_height() -> f32 {
     ROWS_SHOWN * OPTION_HEIGHT + LIST_PADDING * 2.0
+}
+
+/// The card around the list: borders, search, divider and tabs.
+const CARD_CHROME: f32 = 2.0 + SEARCH_HEIGHT + 1.0 + 46.0;
+/// The bottom bar and the hairline above it.
+const FOOTER_BAR: f32 = 1.0 + BAR_HEIGHT;
+/// The model's name, the Effort slider and its stop names, with a hairline.
+const EFFORT_BLOCK: f32 = 88.0;
+/// Room kept between the card and the window's top edge or the chip.
+const CARD_MARGIN: f32 = 12.0;
+
+/// The list's height when `above` points of the window sit over the model
+/// chip: six rows when they fit, fewer in a short window (two at least) so
+/// search, tabs and settings stay in view.
+fn fitted_list_height(above: Option<f32>, effort: bool) -> f32 {
+    let full = list_height();
+    let Some(above) = above.filter(|above| *above > 0.0) else {
+        return full;
+    };
+    let rest = CARD_CHROME + FOOTER_BAR + if effort { EFFORT_BLOCK } else { 0.0 };
+    let least = 2.0 * OPTION_HEIGHT + LIST_PADDING * 2.0;
+    (above - CARD_MARGIN - rest).clamp(least, full)
 }
 
 /// Where a stop's name sits under the effort rail: its left edge and width.
@@ -547,6 +576,10 @@ impl BenCodeApp {
 
     /// ↑/↓ over the models, stopping at the ends (MonoCode `ModelFlyout`).
     pub fn move_model_picker(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.composer_menus.model_footer_menu.is_some() {
+            self.move_footer_menu(delta, cx);
+            return;
+        }
         let models = self.visible_models(cx);
         let len = models.len();
         if len > 0 {
@@ -567,6 +600,17 @@ impl BenCodeApp {
 
     /// Enter: picks the highlighted model.
     pub fn pick_highlighted_model(&mut self, cx: &mut Context<Self>) {
+        if self.composer_menus.model_footer_menu.is_some() {
+            let current = self.current_model_key(cx);
+            let index = self.composer_menus.model_footer_index;
+            if let Some(choice) = self
+                .footer_menu_choices(&current)
+                .and_then(|(choices, _)| choices.into_iter().nth(index))
+            {
+                self.apply_footer_choice(choice, cx);
+            }
+            return;
+        }
         let models = self.visible_models(cx);
         if let Some(model) = models.get(self.model_picker_index).or(models.first()) {
             self.pick_model(&model.key, cx);
@@ -673,7 +717,73 @@ impl BenCodeApp {
         let menus = &mut self.composer_menus;
         menus.footer_trigger_press = false;
         menus.model_footer_menu = (menus.model_footer_menu.as_ref() != Some(&menu)).then_some(menu);
+        if self.composer_menus.model_footer_menu.is_some() {
+            // The menu takes the keys, its cursor on the current choice.
+            let current = self.current_model_key(cx);
+            self.composer_menus.model_footer_index = self
+                .footer_menu_choices(&current)
+                .map_or(0, |(_, picked)| picked);
+            self.focus_composer_menu(cx);
+        } else {
+            self.focus_model_search(cx);
+        }
         cx.notify();
+    }
+
+    /// The open bottom-bar menu's choices, and which one is in effect.
+    fn footer_menu_choices(&self, current_key: &str) -> Option<(Vec<FooterChoice>, usize)> {
+        match self.composer_menus.model_footer_menu.as_ref()? {
+            FooterMenu::Access => {
+                let mode = self.session_permission_mode(self.selected_session());
+                let choices: Vec<_> = PERMISSION_MODES
+                    .iter()
+                    .map(|(each, ..)| FooterChoice::Access(*each))
+                    .collect();
+                let picked = PERMISSION_MODES.iter().position(|(each, ..)| *each == mode);
+                Some((choices, picked.unwrap_or(0)))
+            }
+            FooterMenu::Setting(id) => {
+                let values = self.current_model_values();
+                let (_, rest) = self.footer_settings(current_key, values);
+                let setting = rest.into_iter().find(|s| &s.id == id)?;
+                let current = setting.value(values);
+                let picked = setting.options.iter().position(|(v, _)| v == current);
+                let choices = setting
+                    .options
+                    .iter()
+                    .map(|(value, _)| FooterChoice::Setting {
+                        id: setting.id.clone(),
+                        value: value.clone(),
+                    })
+                    .collect();
+                Some((choices, picked.unwrap_or(0)))
+            }
+        }
+    }
+
+    /// Applies a bottom-bar menu choice, closing the menu; the keys go back
+    /// to the search.
+    fn apply_footer_choice(&mut self, choice: FooterChoice, cx: &mut Context<Self>) {
+        self.composer_menus.model_footer_menu = None;
+        match choice {
+            FooterChoice::Access(mode) => self.set_permission_mode(mode, cx),
+            FooterChoice::Setting { id, value } => self.set_model_setting(&id, &value, cx),
+        }
+        self.focus_model_search(cx);
+        cx.notify();
+    }
+
+    /// ↑/↓ inside the open bottom-bar menu, stopping at the ends.
+    fn move_footer_menu(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let current = self.current_model_key(cx);
+        let len = self
+            .footer_menu_choices(&current)
+            .map_or(0, |(c, _)| c.len());
+        if len > 0 {
+            let index = &mut self.composer_menus.model_footer_index;
+            *index = index.saturating_add_signed(delta).min(len - 1);
+            cx.notify();
+        }
     }
 
     /// Keys when the model popover itself (rather than its search input) holds focus.
@@ -691,6 +801,7 @@ impl BenCodeApp {
     /// Esc: closes the bottom bar's menu if one is open, else the picker.
     pub(crate) fn escape_model_picker(&mut self, cx: &mut Context<Self>) {
         if self.composer_menus.model_footer_menu.take().is_some() {
+            self.focus_model_search(cx);
             cx.notify();
         } else {
             self.close_model_picker(cx);
@@ -728,11 +839,17 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let models = self.visible_models(cx);
+        let effort = self
+            .footer_settings(current_key, self.current_model_values())
+            .0
+            .is_some();
+        let above = Some(self.composer_menus.model_chip_top.get());
+        let list_h = fitted_list_height(above, effort);
         let card = popover_surface(
             popover_card("composer-model-popover", MODEL_MENU_WIDTH, cx)
                 .flex()
                 .flex_col()
-                .child(self.model_picker_body(current_key, &models, cx))
+                .child(self.model_picker_body(current_key, &models, list_h, cx))
                 .child(self.model_picker_footer(current_key, cx)),
             cx,
         );
@@ -973,61 +1090,45 @@ impl BenCodeApp {
                     .color(fg.ink(Ink::Secondary))
             })
         };
-        let (rows, right): (Vec<AnyElement>, bool) = match menu {
-            FooterMenu::Access => {
-                let mode = self.session_permission_mode(self.selected_session());
-                let rows = PERMISSION_MODES
+        let (choices, picked) = self.footer_menu_choices(current_key)?;
+        let cursor = self.composer_menus.model_footer_index;
+        let values = self.current_model_values();
+        let rows = choices.into_iter().enumerate().map(|(ix, choice)| {
+            let (label, icon, hint) = match &choice {
+                FooterChoice::Access(mode) => PERMISSION_MODES
                     .iter()
-                    .map(|(each, label, hint, icon)| {
-                        let (each, picked) = (*each, *each == mode);
-                        row(
-                            SharedString::from(format!("model-footer-access-{}", each.id())),
-                            picked,
-                        )
-                        .tooltip(Tooltip::text(*hint))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.composer_menus.model_footer_menu = None;
-                            this.set_permission_mode(each, cx);
-                        }))
-                        .child(
-                            Icon::new(*icon)
-                                .size(IconSize::Sm)
-                                .color(fg.ink(Ink::Secondary)),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(*label))
-                        .children(check(picked))
-                        .into_any_element()
-                    })
-                    .collect();
-                (rows, true)
-            }
-            FooterMenu::Setting(id) => {
-                let values = self.current_model_values();
-                let (_, rest) = self.footer_settings(current_key, values);
-                let setting = rest.into_iter().find(|s| &s.id == id)?;
-                let current = setting.value(values).to_string();
-                let rows = setting
-                    .options
-                    .iter()
-                    .map(|(value, label)| {
-                        let picked = *value == current;
-                        let (id, value) = (setting.id.clone(), value.clone());
-                        row(
-                            SharedString::from(format!("model-footer-opt-{id}-{value}")),
-                            picked,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.composer_menus.model_footer_menu = None;
-                            this.set_model_setting(&id, &value, cx);
-                        }))
-                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                        .children(check(picked))
-                        .into_any_element()
-                    })
-                    .collect();
-                (rows, false)
-            }
-        };
+                    .find(|(each, ..)| each == mode)
+                    .map_or((String::new(), None, None), |(_, label, hint, icon)| {
+                        (label.to_string(), Some(*icon), Some(*hint))
+                    }),
+                FooterChoice::Setting { id, value } => {
+                    let (_, rest) = self.footer_settings(current_key, values);
+                    let label = rest
+                        .iter()
+                        .find(|s| &s.id == id)
+                        .and_then(|s| s.options.iter().find(|(v, _)| v == value))
+                        .map_or_else(|| value.clone(), |(_, label)| label.clone());
+                    (label, None, None)
+                }
+            };
+            row(
+                SharedString::from(format!("model-footer-choice-{ix}")),
+                ix == cursor,
+            )
+            .when_some(hint, |el, hint| el.tooltip(Tooltip::text(hint)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.apply_footer_choice(choice.clone(), cx);
+            }))
+            .children(icon.map(|icon| {
+                Icon::new(icon)
+                    .size(IconSize::Sm)
+                    .color(fg.ink(Ink::Secondary))
+            }))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .children(check(ix == picked))
+            .into_any_element()
+        });
+        let right = matches!(menu, FooterMenu::Access);
         let menu = div()
             .id("model-footer-menu")
             // A press anywhere else in the picker closes it; on its own
@@ -1196,7 +1297,7 @@ impl BenCodeApp {
         popover_card("model-flyout", MODEL_MENU_WIDTH, cx)
             .flex()
             .flex_col()
-            .child(self.model_picker_body(current_key, &models, cx))
+            .child(self.model_picker_body(current_key, &models, list_height(), cx))
     }
 
     /// The search bar, the provider tabs, and the scrolling models.
@@ -1204,6 +1305,7 @@ impl BenCodeApp {
         &self,
         current_key: &str,
         models: &[ModelOption],
+        list_h: f32,
         cx: &Context<Self>,
     ) -> gpui::Div {
         let colors = &cx.theme().colors;
@@ -1371,7 +1473,7 @@ impl BenCodeApp {
         let list = div()
             .id("model-flyout-list")
             .flex_none()
-            .h(px(list_height()))
+            .h(px(list_h))
             .track_scroll(&self.picker_scroll)
             .overflow_y_scroll()
             .px(px(LIST_PADDING))
@@ -1956,5 +2058,22 @@ mod tests {
         assert_eq!(footer_switch(&context, None), None);
         let fast = ModelSetting::toggle("fast", "Fast");
         assert_eq!(footer_switch(&fast, None).unwrap().next, "true");
+    }
+
+    #[test]
+    fn a_short_window_shortens_the_list_not_the_card() {
+        let full = list_height();
+        // Unmeasured, or room to spare: six rows.
+        assert_eq!(fitted_list_height(None, true), full);
+        assert_eq!(fitted_list_height(Some(900.0), true), full);
+        // Tight: the list gives up the difference, never below two rows.
+        let tight = CARD_MARGIN + CARD_CHROME + FOOTER_BAR + EFFORT_BLOCK + 100.0;
+        assert_eq!(fitted_list_height(Some(tight), true), 100.0);
+        assert_eq!(
+            fitted_list_height(Some(120.0), true),
+            2.0 * OPTION_HEIGHT + LIST_PADDING * 2.0
+        );
+        // Without an effort the slider's room goes to the list.
+        assert!(fitted_list_height(Some(tight), false) > 100.0);
     }
 }

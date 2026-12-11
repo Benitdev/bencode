@@ -960,10 +960,22 @@ impl BenCodeApp {
         );
         // Popovers hang from their chip (MonoCode `Popover anchor`), so pills
         // before it never push them out of line.
+        let chip_top = self.composer_menus.model_chip_top.clone();
         let model = div()
             .relative()
             .min_w_0()
             .child(popover_anchor(model, cx))
+            // Where the chip sits, so the picker above it fits the window.
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| chip_top.set(crate::ui::scale::logical(bounds.top())),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
             .when(
                 focused
                     && self.popover_open(ComposerPopover::Model)
