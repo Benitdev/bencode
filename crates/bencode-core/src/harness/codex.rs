@@ -417,7 +417,16 @@ impl CodexParser {
     }
 
     fn fail(&mut self, message: &str, events: &mut Vec<AgentEvent>) {
-        self.on_error(message, events);
+        self.fail_with_info(message, None, events);
+    }
+
+    fn fail_with_info(
+        &mut self,
+        message: &str,
+        error_info: Option<&Value>,
+        events: &mut Vec<AgentEvent>,
+    ) {
+        self.on_error(message, error_info, events);
         self.finish(DoneStatus::Failed, events);
     }
 
@@ -452,13 +461,18 @@ impl CodexParser {
 
     /// An error once (`turn/completed` repeats the `error` before it), and
     /// the usage limit when that is what it says.
-    fn on_error(&mut self, message: &str, events: &mut Vec<AgentEvent>) {
+    fn on_error(
+        &mut self,
+        message: &str,
+        error_info: Option<&Value>,
+        events: &mut Vec<AgentEvent>,
+    ) {
         if self.last_error.as_deref() != Some(message) {
             events.push(AgentEvent::Error(message.to_string()));
             self.last_error = Some(message.to_string());
         }
         if !self.limited
-            && let Some(resets_at) = usage_limit_reset(message, &jiff::Zoned::now())
+            && let Some(resets_at) = usage_limit_reset(message, error_info, &jiff::Zoned::now())
         {
             self.limited = true;
             events.push(AgentEvent::UsageLimited { resets_at });
@@ -543,11 +557,12 @@ impl CodexParser {
             "thread/compacted" => events.push(AgentEvent::Compacted { tokens_after: None }),
             "error" => {
                 if params.get("willRetry") != Some(&Value::Bool(true)) {
-                    let message = params
-                        .pointer("/error/message")
-                        .and_then(Value::as_str)
+                    let error = params.get("error");
+                    let message = error
+                        .and_then(|e| str_field(e, "message"))
                         .unwrap_or("Codex error");
-                    self.on_error(message, events);
+                    let info = error.and_then(|e| e.get("codexErrorInfo"));
+                    self.on_error(message, info, events);
                 }
             }
             "serverRequest/resolved" => {
@@ -562,13 +577,14 @@ impl CodexParser {
                 match str_field(turn, "status") {
                     Some("interrupted") => self.finish(DoneStatus::Cancelled, events),
                     Some("failed") => {
-                        let message = turn
-                            .pointer("/error/message")
-                            .and_then(Value::as_str)
+                        let error = turn.get("error");
+                        let message = error
+                            .and_then(|e| str_field(e, "message"))
                             .map(String::from)
                             .or_else(|| self.last_error.clone())
                             .unwrap_or_else(|| "Codex turn failed".into());
-                        self.fail(&message, events);
+                        let info = error.and_then(|e| e.get("codexErrorInfo"));
+                        self.fail_with_info(&message, info, events);
                     }
                     _ => self.finish(DoneStatus::Completed, events),
                 }
@@ -1257,13 +1273,41 @@ fn tool_output(item: &Value) -> String {
     String::new()
 }
 
-/// Codex's usage-limit error ("You've hit your usage limit. … or try again
-/// at 1:51 PM."), and when it resets (epoch ms) if it says. Codex writes a
-/// reset later than today as "Dec 5th, 2026 1:51 PM", in local time.
-fn usage_limit_reset(message: &str, now: &jiff::Zoned) -> Option<Option<i64>> {
+/// Structured `codexErrorInfo` variants that mean the account or workspace hit
+/// its usage, rate, or spend limit.
+fn is_usage_limit_error_info(info: Option<&Value>) -> bool {
+    matches!(
+        info.and_then(Value::as_str),
+        Some(
+            "usageLimitExceeded"
+                | "rateLimitExceeded"
+                | "apiKeySpendLimitExceeded"
+                | "projectSpendLimitExceeded"
+                | "organizationSpendLimitExceeded"
+        )
+    )
+}
+
+/// Codex's usage-limit error ("You've hit your usage limit. … or try again at
+/// 1:51 PM.", "Your workspace is out of credits. Add credits to continue.", or
+/// structured `codexErrorInfo`), and when it resets (epoch ms) if it says.
+/// Codex writes a reset later than today as "Dec 5th, 2026 1:51 PM", in local
+/// time.
+fn usage_limit_reset(
+    message: &str,
+    error_info: Option<&Value>,
+    now: &jiff::Zoned,
+) -> Option<Option<i64>> {
     // ASCII-only lowering keeps byte offsets.
     let lower = message.to_ascii_lowercase();
-    if !lower.contains("hit your usage limit") {
+    let is_limit = is_usage_limit_error_info(error_info)
+        || lower.contains("hit your usage limit")
+        || lower.contains("usage limit reached")
+        || lower.contains("reached your usage limit")
+        || lower.contains("out of credits")
+        || lower.contains("workspace credit limit")
+        || lower.contains("hit your spend cap");
+    if !is_limit {
         return None;
     }
     let at = lower.find("try again at ").map(|start| {
@@ -1855,7 +1899,7 @@ mod tests {
             .parse()
             .unwrap();
         let at = |text: &str| {
-            usage_limit_reset(text, &now)
+            usage_limit_reset(text, None, &now)
                 .flatten()
                 .map(|ms| jiff::Timestamp::from_millisecond(ms).unwrap().to_string())
         };
@@ -1868,10 +1912,93 @@ mod tests {
         let dated = "You've hit your usage limit. Try again at Dec 5th, 2026 1:51 PM.";
         assert_eq!(at(dated).as_deref(), Some("2026-12-05T06:51:00Z"));
         assert_eq!(
-            usage_limit_reset("You've hit your usage limit.", &now),
+            usage_limit_reset("You've hit your usage limit.", None, &now),
             Some(None)
         );
-        assert_eq!(usage_limit_reset("quota", &now), None);
+        assert_eq!(
+            usage_limit_reset(
+                "Your workspace is out of credits. Add credits to continue.",
+                None,
+                &now
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            usage_limit_reset(
+                "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
+                None,
+                &now
+            ),
+            Some(None)
+        );
+        assert_eq!(
+            usage_limit_reset("You've reached your workspace credit limit", None, &now),
+            Some(None)
+        );
+        assert_eq!(
+            usage_limit_reset(
+                "Usage limit reached. You've reached your usage limit.",
+                None,
+                &now
+            ),
+            Some(None)
+        );
+        for variant in [
+            "usageLimitExceeded",
+            "rateLimitExceeded",
+            "apiKeySpendLimitExceeded",
+            "projectSpendLimitExceeded",
+            "organizationSpendLimitExceeded",
+        ] {
+            assert_eq!(
+                usage_limit_reset("Limit hit", Some(&json!(variant)), &now),
+                Some(None),
+                "expected {variant} to trigger usage limit"
+            );
+        }
+        assert_eq!(
+            usage_limit_reset("Context full", Some(&json!("contextWindowExceeded")), &now),
+            None
+        );
+        assert_eq!(usage_limit_reset("quota", None, &now), None);
+    }
+
+    #[test]
+    fn workspace_credits_and_error_info_trigger_usage_limit_once() {
+        let message = "Your workspace is out of credits. Add credits to continue.";
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"error","params":{"error":{"message":message},"willRetry":false}}),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"failed","error":{"message":message,"codexErrorInfo":"usageLimitExceeded"}}}}),
+            ],
+        );
+        assert_eq!(
+            events,
+            [
+                AgentEvent::Error(message.into()),
+                AgentEvent::UsageLimited { resets_at: None },
+                AgentEvent::Done(DoneStatus::Failed),
+            ]
+        );
+
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"error","params":{"error":{"message":"Request blocked by policy limit"},"willRetry":false}}),
+                json!({"method":"turn/completed","params":{"turn":{"id":"turn_1","status":"failed","error":{"message":"Request blocked by policy limit","codexErrorInfo":"organizationSpendLimitExceeded"}}}}),
+            ],
+        );
+        assert_eq!(
+            events,
+            [
+                AgentEvent::Error("Request blocked by policy limit".into()),
+                AgentEvent::UsageLimited { resets_at: None },
+                AgentEvent::Done(DoneStatus::Failed),
+            ]
+        );
     }
 
     #[test]
