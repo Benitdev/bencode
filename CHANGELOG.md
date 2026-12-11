@@ -4,6 +4,17 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.29] - 2026-12-11
+
+- **Bots can launch models across local accounts.** Bots discover each
+  account's models and effort levels, prefer the project's account when it
+  supports the request, and keep the selected account on the new session.
+  Bots without an assigned project can start a session in their own workspace.
+- **A single model picker for the composer.** Search by model or provider,
+  choose a model and effort level together, and adjust settings and access
+  mode in the same card. Menus support keyboard navigation, and the card
+  fits shorter windows.
+
 ## [0.2.28] - 2026-12-11
 
 - **Stable PR Files changed layout:** switching a pull request in the Inbox to
