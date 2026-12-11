@@ -1082,7 +1082,7 @@ mod tests {
         std::fs::create_dir_all(&remote_dir).unwrap();
         std::fs::create_dir_all(&work_dir).unwrap();
         let git_in = |dir: &std::path::Path, args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = bencode_core::platform::command("git")
                 .current_dir(dir)
                 .args(args)
                 .output()
