@@ -52,6 +52,30 @@ impl BenCodeApp {
         self.sync_selection(cx);
     }
 
+    /// Switches to the worktree at `path` (or the project checkout when `path`
+    /// is the project folder itself) and seeds the active thread's branch label
+    /// so the composer chip reflects it before the workspace refresh finishes.
+    pub fn select_worktree_path(
+        &mut self,
+        path: &str,
+        branch: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.current_cwd.clone();
+        let focus = (!same_project_path(path, &project)).then(|| WorktreeFocus {
+            path: path.to_string(),
+            branch: branch.clone(),
+            narrows: false,
+        });
+        self.select_workspace(focus, cx);
+        if let Some(branch) = branch
+            && let Some(session) = self.selected_session_mut()
+            && same_project_path(session.work_dir(), path)
+        {
+            session.branch = Some(branch);
+        }
+    }
+
     /// Lands on a tab of `project` running in `focus` (or the project folder):
     /// the active tab if it already does, else the last tab used there, else
     /// the right-most one; an empty focused thread moves there instead.
@@ -96,8 +120,11 @@ impl BenCodeApp {
             Some(id) => id,
             None => match self.blank_focused_session_in(project) {
                 Some(session_id) => {
-                    let worktree = focus.map(|f| f.path);
-                    self.move_session(&session_id, project, worktree);
+                    let (worktree, branch) = match focus {
+                        Some(f) => (Some(f.path), f.branch),
+                        None => (None, None),
+                    };
+                    self.move_session(&session_id, project, worktree, branch);
                     active_id
                 }
                 None if request == WorkspaceRequest::Project => active_id,
@@ -155,12 +182,19 @@ impl BenCodeApp {
     }
 
     /// Re-homes a thread (MonoCode `onCwdChange` / `onWorktreeChange`).
-    pub(super) fn move_session(&mut self, id: &str, project: &str, worktree: Option<String>) {
+    pub(super) fn move_session(
+        &mut self,
+        id: &str,
+        project: &str,
+        worktree: Option<String>,
+        branch: Option<String>,
+    ) {
         let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return;
         };
         session.cwd = project.to_string();
         session.worktree_cwd = worktree;
+        session.branch = branch;
         self.persist_session(id);
     }
 

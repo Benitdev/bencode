@@ -175,7 +175,9 @@ impl BenCodeApp {
             ProjectReturn::Activate { pane_id } => {
                 self.tabs.focus(&pane_id);
             }
-            ProjectReturn::ReuseBlank { session_id } => self.move_session(&session_id, cwd, None),
+            ProjectReturn::ReuseBlank { session_id } => {
+                self.move_session(&session_id, cwd, None, None)
+            }
             ProjectReturn::Create => {
                 let id = self.create_session_row(cwd, cx);
                 self.tabs.open(&id);

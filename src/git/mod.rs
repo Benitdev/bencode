@@ -1233,6 +1233,75 @@ mod tests {
     }
 
     #[test]
+    fn switch_branch_reports_live_worktree_and_prunes_missing_worktree() {
+        let repo = TempRepo::new();
+        repo.write("a.txt", "one\n");
+        repo.commit_all("init");
+
+        let live = worktrees::create_worktree(repo.cwd(), "mc/live", "HEAD", false).unwrap();
+        let live_branch = Branch {
+            name: "mc/live".into(),
+            remote: false,
+            current: false,
+        };
+        let err = switch_branch(repo.cwd(), &live_branch).unwrap_err();
+        match err {
+            SwitchError::CheckedOutInWorktree(tree) => {
+                assert_eq!(tree.branch.as_deref(), Some("mc/live"));
+                assert!(!tree.is_main);
+                assert!(!tree.missing);
+                assert_eq!(
+                    Path::new(&tree.path).canonicalize().unwrap(),
+                    Path::new(&live.path).canonicalize().unwrap()
+                );
+            }
+            other => panic!("expected CheckedOutInWorktree, got {other:?}"),
+        }
+
+        // Switching from a linked worktree to main points back at the main checkout.
+        let main_branch = Branch {
+            name: "main".into(),
+            remote: false,
+            current: false,
+        };
+        let err = switch_branch(&live.path, &main_branch).unwrap_err();
+        match err {
+            SwitchError::CheckedOutInWorktree(tree) => {
+                assert!(tree.is_main);
+                assert_eq!(tree.branch.as_deref(), Some("main"));
+            }
+            other => panic!("expected CheckedOutInWorktree for main, got {other:?}"),
+        }
+
+        // A deleted worktree directory is pruned automatically so switch succeeds.
+        let gone = worktrees::create_worktree(repo.cwd(), "mc/gone", "HEAD", false).unwrap();
+        std::fs::remove_dir_all(&gone.path).unwrap();
+        let other_gone =
+            worktrees::create_worktree(repo.cwd(), "mc/other-gone", "HEAD", false).unwrap();
+        std::fs::remove_dir_all(&other_gone.path).unwrap();
+        let gone_branch = Branch {
+            name: "mc/gone".into(),
+            remote: false,
+            current: false,
+        };
+        assert_eq!(switch_branch(repo.cwd(), &gone_branch).unwrap(), "mc/gone");
+        // Live worktree stays registered and untouched.
+        let remaining = worktrees::list_worktrees_fast(repo.cwd()).unwrap();
+        assert!(
+            remaining
+                .iter()
+                .any(|t| t.branch.as_deref() == Some("mc/live"))
+        );
+        assert!(!remaining.iter().any(|t| t.path == gone.path));
+        // Only the worktree in the way is dropped, not every missing one.
+        assert!(
+            remaining
+                .iter()
+                .any(|t| t.branch.as_deref() == Some("mc/other-gone"))
+        );
+    }
+
+    #[test]
     fn undoing_the_last_commit_keeps_its_changes_staged() {
         let repo = TempRepo::new();
         repo.write("a.txt", "one\n");

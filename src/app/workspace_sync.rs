@@ -817,6 +817,11 @@ impl BenCodeApp {
                         app.close_branch_picker(false, cx);
                         app.blocked_branch_switch = Some(target);
                     }
+                    Err(git::SwitchError::CheckedOutInWorktree(tree)) => {
+                        app.workspace_state.as_mut(cx).git_error = None;
+                        app.finish_branch_switch(None, cx);
+                        app.select_worktree_path(&tree.path, tree.branch, cx);
+                    }
                     Err(git::SwitchError::Failed(err)) => {
                         log::error!("branch switch failed: {err:#}");
                         // Shown in the popover when the switch came from it.

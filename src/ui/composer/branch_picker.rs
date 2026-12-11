@@ -46,6 +46,19 @@ pub struct BranchPickerUi {
     pub error: Option<String>,
 }
 
+/// Another live worktree that already has this branch checked out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchWorktree {
+    pub path: String,
+    pub is_main: bool,
+}
+
+impl BranchWorktree {
+    fn badge_label(&self) -> &'static str {
+        if self.is_main { "main" } else { "worktree" }
+    }
+}
+
 /// One branch row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BranchRow {
@@ -54,11 +67,20 @@ pub struct BranchRow {
     pub label: String,
     /// The remote's name, shown as a badge.
     pub remote: Option<String>,
+    /// Another live worktree holding this local branch; picking the row jumps
+    /// to that worktree instead of failing `git switch`.
+    pub worktree: Option<BranchWorktree>,
     pub selected: bool,
 }
 
 /// MonoCode `rows`: branches whose name (and remote) contain `query`.
-pub fn branch_rows(branches: &[git::Branch], query: &str, current: &str) -> Vec<BranchRow> {
+pub fn branch_rows(
+    branches: &[git::Branch],
+    worktrees: &[git::Worktree],
+    query: &str,
+    current: &str,
+    current_cwd: &str,
+) -> Vec<BranchRow> {
     let needle = query.trim().to_lowercase();
     branches
         .iter()
@@ -71,11 +93,26 @@ pub fn branch_rows(branches: &[git::Branch], query: &str, current: &str) -> Vec<
                 Some(remote) => format!("{label} {remote}"),
                 None => label.clone(),
             };
+            let selected = !branch.remote && branch.name == current;
+            let worktree = (!branch.remote && !selected)
+                .then(|| {
+                    worktrees.iter().find(|tree| {
+                        !tree.missing
+                            && tree.branch.as_deref() == Some(branch.name.as_str())
+                            && !crate::app::same_project_path(&tree.path, current_cwd)
+                    })
+                })
+                .flatten()
+                .map(|tree| BranchWorktree {
+                    path: tree.path.clone(),
+                    is_main: tree.is_main,
+                });
             (needle.is_empty() || hay.to_lowercase().contains(&needle)).then(|| BranchRow {
-                selected: !branch.remote && branch.name == current,
+                selected,
                 branch: branch.clone(),
                 label,
                 remote,
+                worktree,
             })
         })
         .collect()
@@ -94,6 +131,7 @@ pub fn base_rows(branches: &[git::Branch], query: &str, base: &str) -> Vec<Branc
             branch: branch.clone(),
             label: branch.name.clone(),
             remote: None,
+            worktree: None,
         })
         .collect()
 }
@@ -124,14 +162,20 @@ impl BenCodeApp {
 
     fn picker_rows(&self, kind: BranchPickerKind, cx: &App) -> Vec<BranchRow> {
         let query = self.branch_search_input.read(cx).text();
+        let workspace = self.workspace(cx);
         match kind {
-            BranchPickerKind::Branch => branch_rows(
-                &self.workspace(cx).branches,
-                query,
-                &self.current_branch(cx),
-            ),
+            BranchPickerKind::Branch => {
+                let cwd = self.workspace_cwd();
+                branch_rows(
+                    &workspace.branches,
+                    &workspace.worktrees,
+                    query,
+                    &self.current_branch(cx),
+                    &cwd,
+                )
+            }
             BranchPickerKind::Base => base_rows(
-                &self.workspace(cx).branches,
+                &workspace.branches,
                 query,
                 self.new_worktree_base().unwrap_or("HEAD"),
             ),
@@ -233,6 +277,11 @@ impl BenCodeApp {
             }
             BranchPickerKind::Branch if row.selected => self.close_branch_picker(true, cx),
             BranchPickerKind::Branch => {
+                if let Some(wt) = row.worktree {
+                    self.close_branch_picker(true, cx);
+                    self.select_worktree_path(&wt.path, Some(row.branch.name), cx);
+                    return;
+                }
                 self.branch_picker.busy = true;
                 self.branch_picker.error = None;
                 self.switch_to_branch(BranchTarget::Existing(row.branch), false, cx);
@@ -337,6 +386,9 @@ impl BenCodeApp {
         let list = rows.into_iter().enumerate().map(|(ix, row)| {
             let highlighted = ix == ui.active || row.selected;
             let picked = row.clone();
+            let badge = row
+                .remote
+                .or_else(|| row.worktree.as_ref().map(|wt| wt.badge_label().to_string()));
             div()
                 .id(("branch-row", ix))
                 .flex()
@@ -371,7 +423,7 @@ impl BenCodeApp {
                         .when(row.selected, |el| el.font_weight(FontWeight::MEDIUM))
                         .child(SharedString::from(row.label)),
                 )
-                .children(row.remote.map(|remote| {
+                .children(badge.map(|badge| {
                     div()
                         .flex_none()
                         .px_1p5()
@@ -380,15 +432,16 @@ impl BenCodeApp {
                         .bg(fg.fill(Fill::Hover))
                         .text_size(Text::Xs.px())
                         .text_color(fg.ink(Ink::Muted))
-                        .child(SharedString::from(remote))
+                        .child(SharedString::from(badge))
                 }))
         });
         let error = ui.error.clone().map(|error| {
             div()
                 .id("branch-picker-error")
                 .flex_none()
-                .max_h(px(64.0))
+                .max_h(px(80.0))
                 .overflow_y_scroll()
+                .overflow_x_hidden()
                 .px(px(10.0))
                 .py_2()
                 .border_t_1()
@@ -532,6 +585,16 @@ mod tests {
         }
     }
 
+    fn worktree(path: &str, branch: &str, is_main: bool, missing: bool) -> git::Worktree {
+        git::Worktree {
+            path: path.into(),
+            branch: Some(branch.into()),
+            is_main,
+            missing,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn rows_badge_remotes_and_match_name_or_remote() {
         let branches = [
@@ -539,12 +602,63 @@ mod tests {
             branch("feature/x", false),
             branch("origin/feature/x", true),
         ];
-        let rows = branch_rows(&branches, "", "main");
+        let rows = branch_rows(&branches, &[], "", "main", "/repo");
         assert!(rows[0].selected);
         assert_eq!(rows[2].label, "feature/x");
         assert_eq!(rows[2].remote.as_deref(), Some("origin"));
-        assert_eq!(branch_rows(&branches, "origin", "main").len(), 1);
-        assert_eq!(branch_rows(&branches, "FEAT", "main").len(), 2);
+        assert_eq!(
+            branch_rows(&branches, &[], "origin", "main", "/repo").len(),
+            1
+        );
+        assert_eq!(
+            branch_rows(&branches, &[], "FEAT", "main", "/repo").len(),
+            2
+        );
+    }
+
+    #[test]
+    fn rows_mark_branches_checked_out_in_other_live_worktrees() {
+        let branches = [
+            branch("main", false),
+            branch("mc/current", false),
+            branch("mc/other", false),
+            branch("mc/gone", false),
+            branch("origin/mc/other", true),
+        ];
+        let worktrees = [
+            worktree("/repo", "main", true, false),
+            worktree("/repo-worktrees/mc-current", "mc/current", false, false),
+            worktree("/repo-worktrees/mc-other", "mc/other", false, false),
+            worktree("/repo-worktrees/mc-gone", "mc/gone", false, true),
+        ];
+        let rows = branch_rows(
+            &branches,
+            &worktrees,
+            "",
+            "mc/current",
+            "/repo-worktrees/mc-current",
+        );
+        assert_eq!(
+            rows[0].worktree,
+            Some(BranchWorktree {
+                path: "/repo".into(),
+                is_main: true,
+            })
+        );
+        assert_eq!(rows[0].worktree.as_ref().unwrap().badge_label(), "main");
+        assert!(rows[1].selected);
+        assert_eq!(rows[1].worktree, None);
+        assert_eq!(
+            rows[2].worktree,
+            Some(BranchWorktree {
+                path: "/repo-worktrees/mc-other".into(),
+                is_main: false,
+            })
+        );
+        assert_eq!(rows[2].worktree.as_ref().unwrap().badge_label(), "worktree");
+        // Missing worktrees are pruned on switch instead of jumped to.
+        assert_eq!(rows[3].worktree, None);
+        assert_eq!(rows[4].worktree, None);
     }
 
     #[test]
