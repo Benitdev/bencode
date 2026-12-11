@@ -1332,13 +1332,7 @@ impl BenCodeApp {
                 .justify_center()
                 .rounded(px(8.0))
                 .cursor_pointer()
-                .map(|el| {
-                    if selected {
-                        el.bg(colors.accent.opacity(0.28))
-                    } else {
-                        el.ghost_surface(false, colors.fg)
-                    }
-                })
+                .ghost_surface(selected, colors.fg)
                 .tooltip(Tooltip::text(title))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered && this.composer_menus.model_tab != this_tab {
