@@ -4,6 +4,22 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.28] - 2026-12-11
+
+- **Stable PR Files changed layout:** switching a pull request in the Inbox to
+  the **Files changed** tab now keeps the same two-column layout, column
+  measure, scrollbar gutter, and right-hand properties sidebar as **Summary**,
+  so the header and tabs no longer shift or move properties above the tab bar.
+- **Fixed sidebar popover backgrounds while scrolling:** moved the scrollable
+  lists in the worktree switcher and session filter popovers into an inner
+  scroll container so the frosted glass backdrop stays anchored to the popover
+  frame.
+- **Release build tuning:** kept hot-path layout, terminal, Markdown, JSON,
+  date/time, and host crates (`taffy`, `vte`, `pulldown-cmark`, `serde_json`,
+  `jiff`, `bencode-host`) at `-O3`, enabled `jiff`'s `perf-inline` feature, and
+  dropped the no-op `GZIP=-9` environment variable when packaging macOS update
+  archives.
+
 ## [0.2.27] - 2026-12-10
 
 - **Carry Codex sessions across accounts:** switching a local Codex thread to
