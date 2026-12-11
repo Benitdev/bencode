@@ -167,6 +167,7 @@ impl LineParser for OpenCodeParser {
             self.session_announced = true;
             events.push(AgentEvent::SessionStarted {
                 provider_session_id: id.to_string(),
+                started_over: false,
             });
         }
 
@@ -279,6 +280,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         };
         assert!(inline_config(&req, false).is_none());
         req.mcp_servers = vec![crate::mcp::McpLaunch {
@@ -340,6 +342,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         };
         assert_eq!(
             build_args_v2(&req),
@@ -401,7 +404,8 @@ mod tests {
             events,
             vec![
                 AgentEvent::SessionStarted {
-                    provider_session_id: "ses_1".into()
+                    provider_session_id: "ses_1".into(),
+                    started_over: false
                 },
                 AgentEvent::TextDelta("Hi".into()),
                 AgentEvent::ToolCallStart {

@@ -53,6 +53,7 @@ pub fn ask(
         mcp_servers: Vec::new(),
         app: None,
         system_prompt: None,
+        fresh_prompt: None,
     };
     let label = kind.label();
     let (handle, mut events) =

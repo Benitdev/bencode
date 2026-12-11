@@ -671,6 +671,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"hi","sessi
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         })
         .unwrap();
         let mut events = turn.events;

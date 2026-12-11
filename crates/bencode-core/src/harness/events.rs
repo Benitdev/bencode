@@ -123,6 +123,12 @@ pub enum AgentEvent {
     /// Provider-side conversation id; persisted so the next turn can resume.
     SessionStarted {
         provider_session_id: String,
+        /// The harness could not continue the thread's session
+        /// (`SpawnRequest::resume_id`) and started a new one, which knows
+        /// only what `SpawnRequest::fresh_prompt` told it. Optional on the
+        /// wire, so a host and an app of other versions still agree.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        started_over: bool,
     },
     TextDelta(String),
     ThinkingDelta(String),

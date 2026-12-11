@@ -79,6 +79,13 @@ impl HarnessKind {
         matches!(self, Self::Codex | Self::OpenCode)
     }
 
+    /// When it cannot continue a thread's session it starts a new one
+    /// (ACP's `session/resume`, then `session/load`, then `session/new`),
+    /// so `SpawnRequest::fresh_prompt` is worth building for it.
+    pub fn may_start_over(self) -> bool {
+        matches!(self, Self::Antigravity | Self::Grok)
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Claude => "claude",
@@ -124,6 +131,11 @@ pub struct SpawnRequest {
     pub permission: PermissionPolicy,
     /// Provider session to continue, from a previous `SessionStarted`.
     pub resume_id: Option<String>,
+    /// What to send instead of `prompt` when `resume_id` cannot be
+    /// continued and the harness starts a new session: the message wrapped
+    /// with a recap of the thread, so the new session does not begin blank.
+    /// The harness then reports `SessionStarted { started_over: true }`.
+    pub fresh_prompt: Option<String>,
     /// Claude only: run with `disableAllHooks` (MonoCode "Claude Code hooks" off).
     pub disable_hooks: bool,
     /// Files the user attached to this prompt.
@@ -434,6 +446,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         };
         let (ready, baseline) = oneshot::channel();
         let (handle, mut events) = spawn_in_background_after(req, Some(baseline));
@@ -535,6 +548,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         };
         assert!(spawn(&req).is_err());
     }

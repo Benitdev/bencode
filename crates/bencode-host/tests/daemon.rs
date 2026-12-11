@@ -181,6 +181,7 @@ fn turns_run_on_the_host_and_outlive_the_connection() {
             model: None,
             permission: PermissionPolicy::AutoApprove,
             resume_id: None,
+            fresh_prompt: None,
             disable_hooks: true,
             attachments: vec![],
             plan: false,
@@ -190,7 +191,7 @@ fn turns_run_on_the_host_and_outlive_the_connection() {
     });
     let events = client.events_of(&run);
     assert!(
-        events.iter().any(|(_, e)| matches!(e, AgentEvent::SessionStarted { provider_session_id } if provider_session_id == "fake-session")),
+        events.iter().any(|(_, e)| matches!(e, AgentEvent::SessionStarted { provider_session_id, .. } if provider_session_id == "fake-session")),
         "{events:?}"
     );
     assert!(events.iter().any(|(_, e)| matches!(e, AgentEvent::Done(_))));

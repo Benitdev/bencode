@@ -293,6 +293,7 @@ impl LineParser for AntigravityParser {
                 if let Some(id) = str_field(&rec, "conversation_id") {
                     events.push(AgentEvent::SessionStarted {
                         provider_session_id: id.to_string(),
+                        started_over: false,
                     });
                 }
             }
@@ -557,7 +558,8 @@ mod tests {
             events,
             vec![
                 AgentEvent::SessionStarted {
-                    provider_session_id: "d42c".into()
+                    provider_session_id: "d42c".into(),
+                    started_over: false
                 },
                 AgentEvent::TextDelta("hi\n".into()),
                 AgentEvent::Usage {
@@ -716,6 +718,7 @@ mod tests {
             }],
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         }
     }
 
@@ -1046,6 +1049,7 @@ mod tests {
         let session = first.iter().find_map(|e| match e {
             AgentEvent::SessionStarted {
                 provider_session_id,
+                ..
             } => Some(provider_session_id.clone()),
             _ => None,
         });
@@ -1075,7 +1079,8 @@ mod tests {
             .collect();
         assert!(text.contains("hi.txt"), "{second:#?}");
         assert!(second.contains(&AgentEvent::SessionStarted {
-            provider_session_id: session.unwrap()
+            provider_session_id: session.unwrap(),
+            started_over: false
         }));
         assert_eq!(
             second.last(),

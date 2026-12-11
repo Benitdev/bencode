@@ -146,6 +146,12 @@ pub struct AcpParser {
     mcp_servers: Value,
     prompt: Vec<Value>,
     resume_id: Option<String>,
+    /// `SpawnRequest::fresh_prompt` as prompt blocks: what replaces
+    /// `prompt` when the resumed session is gone and a new one starts.
+    fresh_prompt: Option<Vec<Value>>,
+    /// Neither `session/resume` nor `session/load` found the session, so
+    /// this turn runs in a new one.
+    started_over: bool,
     model: Option<String>,
     permission: PermissionPolicy,
     plan: bool,
@@ -208,6 +214,11 @@ impl AcpParser {
             ),
             prompt: crate::harness::attachments::acp_prompt_blocks(&req.prompt, &req.attachments),
             resume_id: req.resume_id.clone().filter(|id| !id.trim().is_empty()),
+            fresh_prompt: req
+                .fresh_prompt
+                .as_deref()
+                .map(|text| crate::harness::attachments::acp_prompt_blocks(text, &req.attachments)),
+            started_over: false,
             model: req.model.clone(),
             permission: req.permission,
             plan: req.plan,
@@ -317,8 +328,15 @@ impl AcpParser {
                 if self.compact {
                     fail(format!("{} ({err})", self.nothing_to_compact()), events);
                 } else {
+                    // The thread's session is gone (a CLI that cannot save
+                    // its transcript, say on a full disk): the new session
+                    // gets the recap, and the app tells the reader.
                     let log = self.dialect.log;
-                    log::debug!("{log} session/load: {err}; starting a new session");
+                    log::warn!("{log} session/load: {err}; starting a new session");
+                    if let Some(prompt) = self.fresh_prompt.take() {
+                        self.prompt = prompt;
+                    }
+                    self.started_over = true;
                     self.new_session();
                 }
             }
@@ -436,6 +454,7 @@ impl AcpParser {
         self.session_id = Some(id.clone());
         events.push(AgentEvent::SessionStarted {
             provider_session_id: id.clone(),
+            started_over: self.started_over,
         });
         if let Some(window) = context_window(result) {
             self.context_window = Some(window);

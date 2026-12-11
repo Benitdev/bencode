@@ -79,6 +79,10 @@ pub struct SpawnWire {
     pub model: Option<String>,
     pub permission: PermissionPolicy,
     pub resume_id: Option<String>,
+    /// `SpawnRequest::fresh_prompt`; optional, so a host and an app of
+    /// other versions still agree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_prompt: Option<String>,
     pub disable_hooks: bool,
     pub attachments: Vec<Attachment>,
     pub plan: bool,
@@ -96,6 +100,7 @@ impl SpawnWire {
             model: req.model.clone(),
             permission: req.permission,
             resume_id: req.resume_id.clone(),
+            fresh_prompt: req.fresh_prompt.clone(),
             disable_hooks: req.disable_hooks,
             attachments,
             plan: req.plan,
@@ -113,6 +118,7 @@ impl SpawnWire {
             model: self.model,
             permission: self.permission,
             resume_id: self.resume_id,
+            fresh_prompt: self.fresh_prompt,
             disable_hooks: self.disable_hooks,
             attachments: self.attachments,
             plan: self.plan,

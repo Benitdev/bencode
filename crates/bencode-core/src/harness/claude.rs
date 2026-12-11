@@ -541,6 +541,7 @@ impl ClaudeParser {
             self.session_announced = true;
             events.push(AgentEvent::SessionStarted {
                 provider_session_id: id.to_string(),
+                started_over: false,
             });
         }
     }
@@ -870,6 +871,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         }
     }
 
@@ -1038,7 +1040,8 @@ mod tests {
             events,
             vec![
                 AgentEvent::SessionStarted {
-                    provider_session_id: "s1".into()
+                    provider_session_id: "s1".into(),
+                    started_over: false
                 },
                 AgentEvent::TextDelta("Hel".into()),
                 AgentEvent::TextDelta("lo".into()),
@@ -1649,6 +1652,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         };
         let (handle, mut rx) = crate::harness::spawn(&req).unwrap();
         let events = crate::harness::runtime::runtime().block_on(async move {

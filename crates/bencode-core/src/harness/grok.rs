@@ -419,6 +419,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         }
     }
 
@@ -462,7 +463,8 @@ mod tests {
         assert_eq!(
             events,
             vec![AgentEvent::SessionStarted {
-                provider_session_id: "ses-1".into()
+                provider_session_id: "ses-1".into(),
+                started_over: false
             }]
         );
         let prompt = sent(&mut parser);
@@ -953,6 +955,7 @@ mod tests {
     fn a_resumed_thread_resumes_then_loads_muted_then_starts_over() {
         let mut req = request(PermissionPolicy::Ask);
         req.resume_id = Some("old".into());
+        req.fresh_prompt = Some("recap, then hi".into());
         let mut parser = parser(&req);
         parser.initialize();
         parser.parse_line(&reply(1, json!({})));
@@ -979,10 +982,38 @@ mod tests {
         assert_eq!(
             events,
             vec![AgentEvent::SessionStarted {
-                provider_session_id: "new".into()
+                provider_session_id: "new".into(),
+                started_over: true
             }]
         );
-        assert_eq!(sent(&mut parser)[0]["method"], "session/prompt");
+        let prompt = sent(&mut parser);
+        assert_eq!(prompt[0]["method"], "session/prompt");
+        assert_eq!(
+            prompt[0]["params"]["prompt"][0]["text"], "recap, then hi",
+            "the new session gets the recap, not the bare message"
+        );
+    }
+
+    #[test]
+    fn a_resumed_session_gets_the_bare_message() {
+        let mut req = request(PermissionPolicy::Ask);
+        req.resume_id = Some("old".into());
+        req.fresh_prompt = Some("recap, then hi".into());
+        let mut parser = parser(&req);
+        parser.initialize();
+        parser.parse_line(&reply(1, json!({})));
+        assert_eq!(sent(&mut parser)[0]["method"], "session/resume");
+        let events = parser.parse_line(&reply(2, json!({ "sessionId": "old" })));
+        assert_eq!(
+            events,
+            vec![AgentEvent::SessionStarted {
+                provider_session_id: "old".into(),
+                started_over: false
+            }]
+        );
+        let prompt = sent(&mut parser);
+        assert_eq!(prompt[0]["method"], "session/prompt");
+        assert_eq!(prompt[0]["params"]["prompt"][0]["text"], "hi");
     }
 
     #[test]

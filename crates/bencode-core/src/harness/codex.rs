@@ -349,6 +349,7 @@ impl CodexParser {
                 self.thread_id = Some(id.clone());
                 events.push(AgentEvent::SessionStarted {
                     provider_session_id: id,
+                    started_over: false,
                 });
                 self.start_turn(events);
             }
@@ -1373,6 +1374,7 @@ mod tests {
             mcp_servers: Vec::new(),
             app: None,
             system_prompt: None,
+            fresh_prompt: None,
         }
     }
 
@@ -1400,7 +1402,8 @@ mod tests {
         assert_eq!(
             events,
             [AgentEvent::SessionStarted {
-                provider_session_id: "th_1".into()
+                provider_session_id: "th_1".into(),
+                started_over: false
             }]
         );
         let turn = lines(parser.take_replies()).remove(0);

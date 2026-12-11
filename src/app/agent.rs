@@ -25,6 +25,7 @@ use crate::harness::{
     PermissionRequest, SpawnRequest, catalog, summarize_tool_input,
 };
 use crate::ui::composer::cards::ComposerCard;
+use crate::ui::composer::handoff::HandoffCard;
 use crate::ui::composer::mode_commands::{self, ModeCommand};
 
 /// Maximum characters kept when naming a thread from its opening prompt.
@@ -1258,6 +1259,11 @@ impl BenCodeApp {
                 )
             })
             .map(|spawn| SpawnRequest {
+                fresh_prompt: (request.purpose == RunPurpose::Turn
+                    && request.room_override.is_none()
+                    && spawn.resume_id.is_some()
+                    && spawn.harness.may_start_over())
+                .then(|| fresh_prompt(spawn.harness, &session.blocks, &request.prompt)),
                 attachments: request.attachments.clone(),
                 plan: request.plan,
                 compact: request.purpose == RunPurpose::Compact,
@@ -1562,6 +1568,7 @@ impl BenCodeApp {
                 if let Some(ref speaker) = room_speaker
                     && let AgentEvent::SessionStarted {
                         provider_session_id,
+                        ..
                     } = event
                 {
                     self.record_room_provider_session(
@@ -2082,6 +2089,7 @@ fn spawn_request_with_override(
         mcp_servers: Vec::new(),
         app: None,
         system_prompt: None,
+        fresh_prompt: None,
     })
 }
 
@@ -2235,13 +2243,31 @@ fn push_status(session: &mut SessionRow, text: &str, now: i64) {
 }
 
 fn push_notice(session: &mut SessionRow, message: &str, now: i64) {
+    push_notice_of(session, message, "error", now);
+}
+
+fn push_notice_of(session: &mut SessionRow, message: &str, kind: &str, now: i64) {
     let mut block = Block::new(
         format!("sys-{now}-{}", session.blocks.len()),
         "system",
         message,
     );
-    block.extra.insert("notice".into(), json!("error"));
+    block.extra.insert("notice".into(), json!(kind));
     session.blocks.push(block.into());
+}
+
+/// The message for a harness that lost the thread's session, so the new
+/// one picks the thread up from a Handoff recap instead of starting blank.
+fn fresh_prompt(harness: HarnessKind, blocks: &[Arc<Block>], prompt: &str) -> String {
+    HandoffCard::new(harness, harness, blocks, prompt).agent_prompt(prompt)
+}
+
+/// What the reader sees when the harness lost the thread's session: the
+/// new one knows only the recap BenCode sent with the message.
+fn started_over_notice(agent: &str) -> String {
+    format!(
+        "{agent} could not restore this thread's earlier conversation, so it started a new session with a recap of the thread. Details the recap leaves out are lost."
+    )
 }
 
 /// Folds one harness event into the transcript.
@@ -2250,8 +2276,15 @@ pub fn apply_event(session: &mut SessionRow, event: AgentEvent, now: i64) {
     match event {
         AgentEvent::SessionStarted {
             provider_session_id,
+            started_over,
         } => {
             session.provider_session_id = Some(provider_session_id);
+            if started_over {
+                let agent =
+                    HarnessKind::from_id(&session.harness).map_or("The agent", |kind| kind.label());
+                let notice = started_over_notice(agent);
+                push_notice_of(session, &notice, "started-over", now);
+            }
         }
         AgentEvent::TextDelta(delta) => append_text(session, "assistant", &delta, now),
         AgentEvent::ThinkingDelta(delta) => append_text(session, "reasoning", &delta, now),
@@ -2539,12 +2572,47 @@ mod tests {
     }
 
     #[test]
+    fn a_session_started_over_is_noticed() {
+        let mut s = session();
+        s.harness = "antigravity".into();
+        s.provider_session_id = Some("old".into());
+        apply_event(
+            &mut s,
+            AgentEvent::SessionStarted {
+                provider_session_id: "new".into(),
+                started_over: true,
+            },
+            1,
+        );
+        assert_eq!(s.provider_session_id.as_deref(), Some("new"));
+        assert_eq!(roles(&s), ["system"]);
+        assert_eq!(s.blocks[0].extra["notice"], "started-over");
+        assert_eq!(
+            s.blocks[0].text.as_deref(),
+            Some(started_over_notice("Antigravity").as_str())
+        );
+    }
+
+    #[test]
+    fn a_fresh_prompt_carries_the_thread_and_the_message() {
+        let mut s = session();
+        start_turn(&mut s, "fix the branch picker", 1, &[]);
+        apply_event(&mut s, AgentEvent::TextDelta("Fixed it.".into()), 2);
+        start_turn(&mut s, "commit", 3, &[]);
+        let prompt = fresh_prompt(HarnessKind::Antigravity, &s.blocks, "commit");
+        assert!(prompt.contains("fix the branch picker"), "{prompt}");
+        assert!(prompt.contains("Fixed it."), "{prompt}");
+        assert!(prompt.contains("commit"), "{prompt}");
+    }
+
+    #[test]
     fn session_started_and_usage_update_session() {
         let mut s = session();
         apply_event(
             &mut s,
             AgentEvent::SessionStarted {
                 provider_session_id: "abc".into(),
+                started_over: false,
             },
             1,
         );
@@ -2670,6 +2738,7 @@ mod tests {
             AgentEvent::UsageLimited { resets_at: None },
             AgentEvent::SessionStarted {
                 provider_session_id: "provider-id".into(),
+                started_over: false,
             },
             AgentEvent::Compacted { tokens_after: None },
             AgentEvent::Error("test error".into()),
@@ -3007,6 +3076,7 @@ mod tests {
     fn session_started_and_done_save_at_once() {
         let started = AgentEvent::SessionStarted {
             provider_session_id: "p1".into(),
+            started_over: false,
         };
         assert!(save_due(&started, Duration::ZERO));
         assert!(save_due(
