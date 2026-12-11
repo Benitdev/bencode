@@ -30,37 +30,22 @@ impl BenCodeApp {
         index: usize,
         cx: &Context<Self>,
     ) -> gpui::Div {
-        self.effort_control_for(None, setting, index, cx)
-    }
-
-    pub(super) fn effort_control_for(
-        &self,
-        model_key: Option<&str>,
-        setting: &ModelSetting,
-        index: usize,
-        cx: &Context<Self>,
-    ) -> gpui::Div {
         let colors = &cx.theme().colors;
         let accent = colors.accent;
         let weak = cx.entity().downgrade();
         let setting = setting.clone();
-        let target_model = model_key.map(str::to_owned);
         let label = setting.options[index].1.clone();
         let name = setting.menu_label().to_owned();
         let last_index = (setting.options.len() - 1) as f64;
         let ratio = index as f32 / last_index as f32;
-        let slider_id = match model_key {
-            Some(key) => SharedString::from(format!("effort-slider-{key}-{}", setting.id)),
-            None => SharedString::from(format!("effort-slider-{}", setting.id)),
-        };
+        let slider_id = SharedString::from(format!("effort-slider-{}", setting.id));
         let slider = Slider::new(slider_id, index as f64)
             .range(0.0, last_index)
             .spectrum(name.clone(), label.clone())
             .on_change(move |index, _, cx| {
                 if let Some((value, _)) = setting.options.get(index.round() as usize)
-                    && let Err(err) = weak.update(cx, |this, cx| match target_model.as_deref() {
-                        Some(key) => this.set_inspected_model_setting(key, &setting.id, value, cx),
-                        None => this.set_model_setting(&setting.id, value, cx),
+                    && let Err(err) = weak.update(cx, |this, cx| {
+                        this.set_model_setting(&setting.id, value, cx)
                     })
                 {
                     log::debug!("effort changed after app drop: {err:#}");

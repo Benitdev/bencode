@@ -1,24 +1,23 @@
-//! The composer's model picker: opens directly to the provider rail (Favorites
-//! first, hover to switch), auto-focused search, and model list. Hovering or
-//! arrowing to a model displays its settings (toggles, segmented selects,
-//! inline Effort slider) in a content-hugging side card aligned to that row;
-//! editing any setting activates the model in one pass, while clicking a model
-//! selects it and closes immediately. ⌘. and a right-click on the chip open the
-//! recent-models menu instead.
+//! The composer's model picker, one card from top to bottom: search, a row
+//! of provider tabs (Favorites first, hover to switch, "+" for Providers),
+//! the models (each with its harness icon; the hovered row shows its effort
+//! as a small gauge and a star), then, for the composer, the current model's
+//! Effort slider and a bar of its other settings beside the access mode.
+//! Clicking a model selects it and closes; ⌘. and a right-click on the chip
+//! open the recent-models menu instead.
 
-use bencode_ui::buttons::SegmentedControl;
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
-use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use bencode_ui::theme::{ActiveTheme, IconSize, Mix as _};
 use gpui::{
-    AnyElement, App, Context, Focusable, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, div, prelude::*,
+    AnimationExt as _, AnyElement, App, Context, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
 };
 
 use crate::ui::scale::px;
 use serde_json::{Map, Value};
 
 use super::menus::popover_surface;
-use super::{HARNESS_ORDER, effort};
+use super::{HARNESS_ORDER, PERMISSION_MODES, effort};
 use crate::app::BenCodeApp;
 use crate::harness::HarnessKind;
 use crate::harness::catalog::{self, ModelOption, ModelSetting, SettingKind};
@@ -28,23 +27,23 @@ use crate::ui::frost::{POPOVER_RADIUS, frost};
 use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
 
 const RECENT_MENU_WIDTH: f32 = 260.0;
-const MODEL_MENU_WIDTH: f32 = 300.0;
-const SETTINGS_PANEL_WIDTH: f32 = 236.0;
-const CARD_GAP: f32 = 6.0;
-const CARD_BORDER: f32 = 1.0;
-const HEADER_HEIGHT: f32 = 36.0;
-const LIST_PADDING: f32 = 4.0;
-const OPTION_HEIGHT: f32 = 32.0;
-const SETTING_ROW_HEIGHT: f32 = 32.0;
-const SELECT_ROW_HEIGHT: f32 = 34.0;
-const STACKED_SELECT_HEIGHT: f32 = 56.0;
-const SETTINGS_GAP: f32 = 4.0;
-const SETTINGS_PADDING: f32 = 6.0;
-const RAIL_GAP: f32 = 4.0;
-const RAIL_PADDING: f32 = 6.0;
-const RAIL_DIVIDER_HEIGHT: f32 = 5.0;
-const PROVIDER_TAB_SIZE: f32 = 32.0;
+const MODEL_MENU_WIDTH: f32 = 340.0;
+const SEARCH_HEIGHT: f32 = 44.0;
+const PROVIDER_TAB_SIZE: f32 = 34.0;
+const OPTION_HEIGHT: f32 = 36.0;
+const LIST_PADDING: f32 = 6.0;
+/// Rows shown before the list scrolls; the list keeps this height so
+/// switching tabs never moves the card.
+const ROWS_SHOWN: f32 = 6.0;
+const FOOTER_PADDING: f32 = 12.0;
+/// Half the effort rail's height: its stops sit this far in from each end.
+const RAIL_INSET: f32 = 10.0;
+const LABEL_GAP: f32 = 4.0;
+const BAR_HEIGHT: f32 = 44.0;
+const FOOTER_MENU_WIDTH: f32 = 220.0;
 const RECENT_MODELS_SHOWN: usize = 6;
+/// How long the row gauge's bars and name take to ease to a new level.
+const GAUGE_EASE: std::time::Duration = std::time::Duration::from_millis(180);
 
 /// Which trigger opened the models on their own (MonoCode `hideSettings`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,7 +77,7 @@ impl ModelsAnchor {
     }
 }
 
-/// Provider rail tabs (Favorites first, then installed harnesses).
+/// Provider tabs (Favorites first, then installed harnesses).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ModelTab {
     #[default]
@@ -86,45 +85,82 @@ pub enum ModelTab {
     Harness(HarnessKind),
 }
 
-/// Height of the model list section, sized to fit the provider rail cleanly.
-fn model_menu_height() -> f32 {
-    let tabs = HARNESS_ORDER.len() as f32;
-    (tabs + 1.0) * PROVIDER_TAB_SIZE
-        + (tabs + 1.0) * RAIL_GAP
-        + RAIL_DIVIDER_HEIGHT
-        + RAIL_PADDING * 2.0
-        + CARD_BORDER * 2.0
+/// The menu open from the picker's bottom bar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FooterMenu {
+    /// A select setting of the current model, by id.
+    Setting(String),
+    /// The thread's access mode.
+    Access,
 }
 
-/// Estimated height of the right-side settings card for vertical clamping.
-fn settings_pane_height(settings: &[ModelSetting], values: Option<&Map<String, Value>>) -> f32 {
-    let rows_h: f32 = settings
-        .iter()
-        .map(|s| {
-            if effort::index(s, values).is_some() {
-                effort::ROW_HEIGHT
-            } else {
-                match s.kind {
-                    SettingKind::Toggle => SETTING_ROW_HEIGHT,
-                    SettingKind::Select if s.options.len() > 2 => STACKED_SELECT_HEIGHT,
-                    SettingKind::Select => SELECT_ROW_HEIGHT,
-                }
-            }
-        })
-        .sum();
-    let gaps = settings.len().saturating_sub(1) as f32 * SETTINGS_GAP;
-    CARD_BORDER * 2.0 + HEADER_HEIGHT + SETTINGS_PADDING * 2.0 + rows_h + gaps
+/// Height of the scrolling model list.
+fn list_height() -> f32 {
+    ROWS_SHOWN * OPTION_HEIGHT + LIST_PADDING * 2.0
 }
 
-/// Top offset of the right-side settings card so its header aligns with the
-/// hovered model row while staying within the left card's vertical bounds.
-fn settings_pane_top(row_index: Option<usize>, scroll_y: f32, menu_h: f32, pane_h: f32) -> f32 {
-    let Some(ix) = row_index else {
-        return 0.0;
+/// Where a stop's name sits under the effort rail: its left edge and width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StopLabel {
+    ix: usize,
+    left: f32,
+    width: f32,
+}
+
+/// Rough width of `text` at `size`: names are short, and a guess a little
+/// wide keeps neighbours apart.
+fn estimated_width(text: &str, size: f32) -> f32 {
+    text.chars().count() as f32 * size * 0.6 + 4.0
+}
+
+/// The names under a rail `width` wide, each centred on its stop and kept
+/// inside the rail, at the first size of `sizes` where no two touch; with
+/// no room for all, the picked one and the ends that keep clear of it.
+fn stop_labels(names: &[&str], picked: usize, width: f32, sizes: &[f32]) -> (f32, Vec<StopLabel>) {
+    let last = names.len().saturating_sub(1).max(1) as f32;
+    let place = |ix: usize, size: f32| {
+        let w = estimated_width(names[ix], size).min(width);
+        let stop = RAIL_INSET + (width - RAIL_INSET * 2.0) * ix as f32 / last;
+        StopLabel {
+            ix,
+            left: (stop - w / 2.0).clamp(0.0, width - w),
+            width: w,
+        }
     };
-    let row_top = CARD_BORDER + HEADER_HEIGHT + LIST_PADDING + ix as f32 * OPTION_HEIGHT - scroll_y;
-    let max_top = (menu_h - pane_h).max(0.0);
-    (row_top - (CARD_BORDER + LIST_PADDING)).clamp(0.0, max_top)
+    for &size in sizes {
+        let labels: Vec<_> = (0..names.len()).map(|ix| place(ix, size)).collect();
+        let apart = labels
+            .windows(2)
+            .all(|pair| pair[0].left + pair[0].width + LABEL_GAP <= pair[1].left);
+        if apart {
+            return (size, labels);
+        }
+    }
+    // Crowded: the picked name, and either end's where it keeps clear.
+    let size = sizes.first().copied().unwrap_or(11.0);
+    if picked >= names.len() {
+        return (size, Vec::new());
+    }
+    let chosen = place(picked, size);
+    let clear = |other: &StopLabel| {
+        other.left + other.width + LABEL_GAP <= chosen.left
+            || chosen.left + chosen.width + LABEL_GAP <= other.left
+    };
+    let mut labels: Vec<StopLabel> = [0, names.len() - 1]
+        .into_iter()
+        .filter(|ix| *ix != picked)
+        .map(|ix| place(ix, size))
+        .filter(clear)
+        .collect();
+    labels.push(chosen);
+    labels.sort_by_key(|label| label.ix);
+    (size, labels)
+}
+
+/// How lit bar `ix` of the effort gauge is (0 to 1) with the light at
+/// `level`: bars below it full, the one it is passing through in part.
+fn bar_fill(ix: usize, level: f32) -> f32 {
+    (level - ix as f32 + 1.0).clamp(0.0, 1.0)
 }
 
 /// Shared frosted-glass card shell for the model picker popovers.
@@ -137,11 +173,20 @@ fn popover_card(
         .id(id)
         .w(px(width))
         .overflow_hidden()
-        .rounded(px(12.0))
+        .rounded(px(14.0))
         .child(frost(POPOVER_RADIUS, cx))
         .border_1()
         .border_color(cx.theme().colors.border)
         .shadow_xl()
+}
+
+/// A hairline between the picker's sections.
+fn divider(inset: bool, cx: &Context<BenCodeApp>) -> gpui::Div {
+    div()
+        .flex_none()
+        .h(px(1.0))
+        .when(inset, |el| el.mx_3())
+        .bg(cx.theme().colors.border.opacity(0.7))
 }
 
 /// Models of `tab` matching `query` against name and provider. In a
@@ -375,6 +420,9 @@ impl BenCodeApp {
         let menus = &mut self.composer_menus;
         menus.model_keyboard_highlight = false;
         menus.model_hovered = None;
+        menus.model_footer_menu = None;
+        menus.model_gauge_hover = None;
+        menus.model_gauge_from = None;
         // MonoCode `coerceModelPickerTab`: a hidden provider falls back to
         // Favorites.
         let rail = self.rail_harnesses();
@@ -422,6 +470,9 @@ impl BenCodeApp {
         self.composer_menus.models_only = None;
         self.composer_menus.recent_open = false;
         self.composer_menus.model_hovered = None;
+        self.composer_menus.model_footer_menu = None;
+        self.composer_menus.model_gauge_hover = None;
+        self.composer_menus.model_gauge_from = None;
         if !automation {
             self.refocus_prompt(cx);
         }
@@ -437,6 +488,7 @@ impl BenCodeApp {
         cx: &mut Context<Self>,
     ) {
         if model_key != self.current_model_key(cx) {
+            self.composer_menus.model_footer_menu = None;
             self.set_session_model(model_key, cx);
         }
         self.set_model_setting(id, value, cx);
@@ -503,10 +555,11 @@ impl BenCodeApp {
                 .model_picker_index
                 .saturating_add_signed(delta)
                 .min(len - 1);
-            if self.composer_menus.models_only.is_none() {
-                self.composer_menus.model_hovered =
-                    models.get(self.model_picker_index).map(|m| m.key.clone());
-            }
+            // The keyboard's row is the one highlighted, its gauge at rest.
+            self.composer_menus.model_hovered =
+                models.get(self.model_picker_index).map(|m| m.key.clone());
+            self.composer_menus.model_gauge_hover = None;
+            self.composer_menus.model_gauge_from = None;
             self.picker_scroll.scroll_to_item(self.model_picker_index);
             cx.notify();
         }
@@ -524,6 +577,9 @@ impl BenCodeApp {
         self.composer_menus.model_tab = tab;
         self.composer_menus.model_keyboard_highlight = false;
         self.composer_menus.model_hovered = None;
+        self.composer_menus.model_gauge_hover = None;
+        self.composer_menus.model_gauge_from = None;
+        self.composer_menus.model_footer_menu = None;
         if let ModelTab::Harness(kind) = tab
             && self.composer_machine_id().is_none()
         {
@@ -593,16 +649,31 @@ impl BenCodeApp {
         self.set_model_setting(&setting.id, next, cx);
     }
 
-    /// Place the inline effort slider at the bottom so rows flow settings → Effort.
-    fn ordered_menu_settings(
+    /// The current model's settings: its effort (shown as the slider) and
+    /// the rest (chips in the bottom bar).
+    fn footer_settings(
         &self,
         key: &str,
         values: Option<&Map<String, Value>>,
-    ) -> Vec<ModelSetting> {
+    ) -> (Option<(ModelSetting, usize)>, Vec<ModelSetting>) {
         let account = self.model_account_for(key);
-        let mut settings = catalog::picker_settings_for(key, account.as_deref());
-        settings.sort_by_key(|setting| usize::from(effort::index(setting, values).is_some()));
-        settings
+        let mut effort = None;
+        let mut rest = Vec::new();
+        for setting in catalog::picker_settings_for(key, account.as_deref()) {
+            match effort::index(&setting, values) {
+                Some(index) if effort.is_none() => effort = Some((setting, index)),
+                _ => rest.push(setting),
+            }
+        }
+        (effort, rest)
+    }
+
+    /// Opens `menu` from the bottom bar, or closes it when it is open.
+    fn toggle_footer_menu(&mut self, menu: FooterMenu, cx: &mut Context<Self>) {
+        let menus = &mut self.composer_menus;
+        menus.footer_trigger_press = false;
+        menus.model_footer_menu = (menus.model_footer_menu.as_ref() != Some(&menu)).then_some(menu);
+        cx.notify();
     }
 
     /// Keys when the model popover itself (rather than its search input) holds focus.
@@ -611,10 +682,19 @@ impl BenCodeApp {
             "down" => self.move_model_picker(1, cx),
             "up" => self.move_model_picker(-1, cx),
             "enter" => self.pick_highlighted_model(cx),
-            "escape" => self.close_model_picker(cx),
+            "escape" => self.escape_model_picker(cx),
             _ => return false,
         }
         true
+    }
+
+    /// Esc: closes the bottom bar's menu if one is open, else the picker.
+    pub(crate) fn escape_model_picker(&mut self, cx: &mut Context<Self>) {
+        if self.composer_menus.model_footer_menu.take().is_some() {
+            cx.notify();
+        } else {
+            self.close_model_picker(cx);
+        }
     }
 
     /// The recent-models menu: ↑/↓ wrap, Enter or Space picks.
@@ -640,34 +720,22 @@ impl BenCodeApp {
         true
     }
 
-    /// Unified model picker popover: opens directly to the model list card on
-    /// the left, paired with a compact content-hugging settings card on the
-    /// right whenever the hovered or active model has settings (keeping the
-    /// model list anchored with zero vertical jump and zero wasted space).
+    /// The composer's model picker: the models, then the current model's
+    /// effort slider and settings bar, in one card hung above the chip.
     pub(super) fn render_model_picker_popover(
         &self,
         current_key: &str,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let menu_h = model_menu_height();
         let models = self.visible_models(cx);
-        let models_card = popover_surface(
+        let card = popover_surface(
             popover_card("composer-model-popover", MODEL_MENU_WIDTH, cx)
-                .h(px(menu_h))
                 .flex()
-                .child(self.model_picker_body(current_key, &models, cx)),
+                .flex_col()
+                .child(self.model_picker_body(current_key, &models, cx))
+                .child(self.model_picker_footer(current_key, cx)),
             cx,
         );
-        let settings_card = self
-            .render_model_settings_pane(current_key, &models, menu_h, cx)
-            .map(|(pane, top)| {
-                popover_surface(
-                    pane.absolute()
-                        .left(px(MODEL_MENU_WIDTH + CARD_GAP))
-                        .top(px(top)),
-                    cx,
-                )
-            });
         div()
             .id("composer-model-popover-wrap")
             .track_focus(&self.composer_menus.focus)
@@ -675,194 +743,321 @@ impl BenCodeApp {
             .bottom(px(32.0))
             .left_0()
             .w(px(MODEL_MENU_WIDTH))
-            .h(px(menu_h))
-            .child(models_card)
-            .children(settings_card)
+            .child(card)
+            .children(self.render_footer_menu(current_key, cx))
     }
 
-    /// Content-hugging right-side settings card for the hovered or active model,
-    /// paired with its top offset aligned to the hovered model row.
-    fn render_model_settings_pane(
-        &self,
-        current_key: &str,
-        models: &[ModelOption],
-        menu_h: f32,
-        cx: &Context<Self>,
-    ) -> Option<(gpui::Stateful<gpui::Div>, f32)> {
-        let inspected_key = self
-            .composer_menus
-            .model_hovered
-            .as_deref()
-            .unwrap_or(current_key);
-        let preview_values;
-        let values = if inspected_key == current_key {
-            self.current_model_values()
-        } else {
-            preview_values =
-                self.preferred_model_settings(inspected_key, self.current_model_values());
-            Some(&preview_values)
-        };
-        let settings = self.ordered_menu_settings(inspected_key, values);
-        if settings.is_empty() {
-            return None;
-        }
+    /// Below the models: the current model's name and Effort slider, then
+    /// its other settings as chips beside the access mode.
+    fn model_picker_footer(&self, current_key: &str, cx: &Context<Self>) -> gpui::Div {
         let colors = &cx.theme().colors;
-        let inspected_harness = catalog::harness_of(inspected_key);
-        let header = div()
-            .flex_none()
-            .h(px(HEADER_HEIGHT))
+        let values = self.current_model_values();
+        let (effort, rest) = self.footer_settings(current_key, values);
+        let heading = div()
             .flex()
             .items_center()
-            .gap_1p5()
-            .px_2p5()
-            .border_b_1()
-            .border_color(colors.border)
-            .children(inspected_harness.map(|h| HarnessIcon::new(h.id()).size(px(14.0))))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(Text::Sm.px())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors.fg.ink(Ink::Secondary))
-                    .child(catalog::label_for(inspected_key)),
+            .gap_2()
+            .text_size(Text::Md.px())
+            .text_color(colors.fg.ink(Ink::Secondary))
+            .children(
+                catalog::harness_of(current_key).map(|h| HarnessIcon::new(h.id()).size(px(16.0))),
             )
             .child(
                 div()
-                    .id("model-picker-done")
-                    .flex_none()
-                    .px_1p5()
-                    .py(px(2.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .text_size(Text::Xs.px())
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors.fg.ink(Ink::Secondary))
-                    .ghost_surface(false, colors.fg)
-                    .on_click(cx.listener(|this, _, _, cx| this.close_model_picker(cx)))
-                    .child("Done"),
+                    .min_w_0()
+                    .truncate()
+                    .child(catalog::label_for(current_key)),
             );
-        let rows = settings.iter().enumerate().map(|(setting_ix, setting)| {
-            self.render_setting_row(inspected_key, setting_ix, setting, values, cx)
-        });
-        let row_index = models.iter().position(|m| m.key == inspected_key);
-        let scroll_y = crate::ui::scale::logical(-self.picker_scroll.offset().y);
-        let pane_h = settings_pane_height(&settings, values);
-        let top = settings_pane_top(row_index, scroll_y, menu_h, pane_h);
-        Some((
-            popover_card("composer-model-settings", SETTINGS_PANEL_WIDTH, cx)
-                .flex_none()
-                .flex()
-                .flex_col()
-                .child(header)
-                .child(
+        let slider = effort.map(|(setting, index)| self.footer_effort(&setting, index, cx));
+        let chips = rest
+            .iter()
+            .enumerate()
+            .map(|(ix, setting)| self.footer_setting_chip(ix, setting, values, cx));
+        let mode = self.session_permission_mode(self.selected_session());
+        let (access_label, access_icon) = super::permission_entry(mode);
+        let access_open = self.composer_menus.model_footer_menu == Some(FooterMenu::Access);
+        let access_color = match mode {
+            crate::app::PermissionMode::FullAccess => colors.warning,
+            crate::app::PermissionMode::Supervised => colors.success,
+            _ => colors.fg.ink(Ink::Secondary),
+        };
+        let access = footer_menu_trigger(footer_chip("model-footer-access", access_open, cx), cx)
+            .tooltip(Tooltip::text("Access"))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_footer_menu(FooterMenu::Access, cx)))
+            .child(
+                Icon::new(access_icon)
+                    .size(IconSize::Sm)
+                    .color(access_color),
+            )
+            .child(access_label)
+            .child(chevron(cx));
+        div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(colors.border.opacity(0.7))
+            // A model without an effort shows no name or slider, only
+            // the bar.
+            .when_some(slider, |el, slider| {
+                el.child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(SETTINGS_GAP))
-                        .p(px(SETTINGS_PADDING))
-                        .children(rows),
-                ),
-            top,
-        ))
+                        .gap_2p5()
+                        .px(px(FOOTER_PADDING))
+                        .pt(px(10.0))
+                        .pb(px(4.0))
+                        .child(heading)
+                        .child(slider),
+                )
+                .child(divider(false, cx))
+            })
+            .child(
+                div()
+                    .h(px(BAR_HEIGHT))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .children(chips)
+                    .child(div().flex_1())
+                    .child(access),
+            )
     }
 
-    /// Single inline control row inside the settings card (effort slider,
-    /// toggle switch, or segmented select).
-    fn render_setting_row(
+    /// The Effort slider over the full width, each stop named below it;
+    /// a name is a click target too.
+    fn footer_effort(&self, setting: &ModelSetting, index: usize, cx: &Context<Self>) -> gpui::Div {
+        let colors = &cx.theme().colors;
+        let width = MODEL_MENU_WIDTH - 2.0 - FOOTER_PADDING * 2.0;
+        let count = setting.options.len();
+        let weak = cx.entity().downgrade();
+        let id = setting.id.clone();
+        let options = setting.options.clone();
+        let slider = bencode_ui::forms::Slider::new(
+            SharedString::from(format!("model-effort-{}", setting.id)),
+            index as f64,
+        )
+        .range(0.0, (count - 1) as f64)
+        .spectrum(
+            setting.menu_label().to_string(),
+            setting.options[index].1.clone(),
+        )
+        .on_change(move |at, _, cx| {
+            if let Some((value, _)) = options.get(at.round() as usize)
+                && let Err(err) = weak.update(cx, |this, cx| this.set_model_setting(&id, value, cx))
+            {
+                log::debug!("effort changed after app drop: {err:#}");
+            }
+        });
+        let names: Vec<&str> = setting.options.iter().map(|(_, n)| n.as_str()).collect();
+        let sizes = [Text::Sm, Text::Xs].map(Text::size);
+        let (size, placed) = stop_labels(&names, index, width, &sizes);
+        let labels = placed.into_iter().map(|at| {
+            let picked = at.ix == index;
+            let (value, label) = setting.options[at.ix].clone();
+            let id = setting.id.clone();
+            div()
+                .id(SharedString::from(format!("model-effort-stop-{}", at.ix)))
+                .absolute()
+                .top_0()
+                .left(px(at.left))
+                .w(px(at.width))
+                .flex()
+                .justify_center()
+                .cursor_pointer()
+                .whitespace_nowrap()
+                .text_size(px(size))
+                .text_color(if picked {
+                    colors.fg
+                } else {
+                    colors.fg.ink(Ink::Muted)
+                })
+                .when(picked, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .hover(|s| s.text_color(colors.fg))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set_model_setting(&id, &value, cx)),
+                )
+                .child(label)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(slider)
+            .child(div().relative().h(px(16.0)).children(labels))
+    }
+
+    /// A setting of the current model in the bottom bar: a toggle flips
+    /// (lit while on), a select opens its choices.
+    fn footer_setting_chip(
         &self,
-        inspected_key: &str,
-        setting_ix: usize,
+        ix: usize,
         setting: &ModelSetting,
         values: Option<&Map<String, Value>>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        if let Some(index) = effort::index(setting, values) {
-            return self
-                .effort_control_for(Some(inspected_key), setting, index, cx)
+        let colors = &cx.theme().colors;
+        let icon = match setting.id.as_str() {
+            "fast" | "serviceTier" => Some(IconName::Zap),
+            "thinking" => Some(IconName::Sparkles),
+            "context" => Some(IconName::Gauge),
+            _ => None,
+        };
+        let id = SharedString::from(format!("model-footer-setting-{ix}"));
+        if let Some(switch) = footer_switch(setting, values) {
+            let (setting_id, next) = (setting.id.clone(), switch.next);
+            return footer_chip(id, switch.on, cx)
+                .tooltip(Tooltip::text(format!(
+                    "{}: {}",
+                    setting.menu_label(),
+                    if switch.on { "On" } else { "Off" }
+                )))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_model_setting(&setting_id, &next, cx)
+                    }),
+                )
+                .when(!switch.on, |el| el.text_color(colors.fg.ink(Ink::Muted)))
+                .children(icon.map(|icon| {
+                    Icon::new(icon).size(IconSize::Sm).color(if switch.on {
+                        colors.fg
+                    } else {
+                        colors.fg.ink(Ink::Muted)
+                    })
+                }))
+                .child(switch.label)
                 .into_any_element();
         }
+        // A select with more choices opens them.
+        let menu = FooterMenu::Setting(setting.id.clone());
+        let open = self.composer_menus.model_footer_menu.as_ref() == Some(&menu);
+        footer_menu_trigger(footer_chip(id, open, cx), cx)
+            .tooltip(Tooltip::text(setting.menu_label().to_string()))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_footer_menu(menu.clone(), cx)))
+            .children(icon.map(|icon| {
+                Icon::new(icon)
+                    .size(IconSize::Sm)
+                    .color(colors.fg.ink(Ink::Secondary))
+            }))
+            .child(setting.value_label(values).to_string())
+            .child(chevron(cx))
+            .into_any_element()
+    }
+
+    /// The choices of the bottom bar's open menu, hung above it: a select
+    /// from its left, the access mode from its right.
+    fn render_footer_menu(&self, current_key: &str, cx: &Context<Self>) -> Option<AnyElement> {
+        let menu = self.composer_menus.model_footer_menu.as_ref()?;
         let colors = &cx.theme().colors;
-        let setting_id = setting.id.clone();
-        let target_model = inspected_key.to_string();
-        match setting.kind {
-            SettingKind::Toggle => {
-                let on = setting.value(values) == "true";
-                let next = if on { "false" } else { "true" };
-                div()
-                    .id(("model-setting-toggle", setting_ix))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(SETTING_ROW_HEIGHT))
-                    .px_2()
-                    .rounded(px(8.0))
-                    .cursor_pointer()
-                    .text_size(Text::Md.px())
-                    .text_color(colors.fg)
-                    .ghost_surface(false, colors.fg)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_inspected_model_setting(&target_model, &setting_id, next, cx);
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(setting.menu_label().to_string()),
-                    )
-                    .child(toggle_switch(on, cx))
-                    .into_any_element()
-            }
-            SettingKind::Select => {
-                let current = setting.value(values).to_string();
-                let mut control = SegmentedControl::new(
-                    SharedString::from(format!("model-setting-{inspected_key}-{}", setting.id)),
-                    current,
-                )
-                .size(ControlSize::Sm);
-                for (value, label) in &setting.options {
-                    control = control.segment(value.clone(), label.clone(), None);
-                }
-                let control =
-                    control.on_change(cx.listener(move |this, value: &SharedString, _, cx| {
-                        this.set_inspected_model_setting(
-                            &target_model,
-                            &setting_id,
-                            value.as_ref(),
-                            cx,
-                        );
-                    }));
-                let row = div()
-                    .id(("model-setting-select", setting_ix))
-                    .flex()
-                    .px_2()
-                    .rounded(px(8.0))
-                    .text_size(Text::Md.px())
-                    .text_color(colors.fg);
-                if setting.options.len() > 2 {
-                    row.flex_col()
-                        .gap(px(SETTINGS_GAP))
-                        .py_1()
-                        .child(div().truncate().child(setting.menu_label().to_string()))
-                        .child(div().min_w_0().flex().child(control))
-                } else {
-                    row.items_center()
-                        .justify_between()
-                        .gap_2()
-                        .h(px(SELECT_ROW_HEIGHT))
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .whitespace_nowrap()
-                                .child(setting.menu_label().to_string()),
+        let fg = colors.fg;
+        let row = |id: SharedString, picked: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(32.0))
+                .px_2()
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .text_size(Text::Md.px())
+                .text_color(fg)
+                .hover(move |s| s.bg(fg.fill(Fill::Hover)))
+                .when(picked, |el| el.bg(fg.fill(Fill::Hover)))
+        };
+        let check = |picked: bool| {
+            picked.then(|| {
+                Icon::new(IconName::Check)
+                    .size(IconSize::Xs)
+                    .color(fg.ink(Ink::Secondary))
+            })
+        };
+        let (rows, right): (Vec<AnyElement>, bool) = match menu {
+            FooterMenu::Access => {
+                let mode = self.session_permission_mode(self.selected_session());
+                let rows = PERMISSION_MODES
+                    .iter()
+                    .map(|(each, label, hint, icon)| {
+                        let (each, picked) = (*each, *each == mode);
+                        row(
+                            SharedString::from(format!("model-footer-access-{}", each.id())),
+                            picked,
                         )
-                        .child(div().min_w_0().flex().justify_end().child(control))
-                }
-                .into_any_element()
+                        .tooltip(Tooltip::text(*hint))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.composer_menus.model_footer_menu = None;
+                            this.set_permission_mode(each, cx);
+                        }))
+                        .child(
+                            Icon::new(*icon)
+                                .size(IconSize::Sm)
+                                .color(fg.ink(Ink::Secondary)),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(*label))
+                        .children(check(picked))
+                        .into_any_element()
+                    })
+                    .collect();
+                (rows, true)
             }
-        }
+            FooterMenu::Setting(id) => {
+                let values = self.current_model_values();
+                let (_, rest) = self.footer_settings(current_key, values);
+                let setting = rest.into_iter().find(|s| &s.id == id)?;
+                let current = setting.value(values).to_string();
+                let rows = setting
+                    .options
+                    .iter()
+                    .map(|(value, label)| {
+                        let picked = *value == current;
+                        let (id, value) = (setting.id.clone(), value.clone());
+                        row(
+                            SharedString::from(format!("model-footer-opt-{id}-{value}")),
+                            picked,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.composer_menus.model_footer_menu = None;
+                            this.set_model_setting(&id, &value, cx);
+                        }))
+                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                        .children(check(picked))
+                        .into_any_element()
+                    })
+                    .collect();
+                (rows, false)
+            }
+        };
+        let menu = div()
+            .id("model-footer-menu")
+            // A press anywhere else in the picker closes it; on its own
+            // chip, the chip's click does.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                let menus = &mut this.composer_menus;
+                if !std::mem::take(&mut menus.footer_trigger_press)
+                    && menus.model_footer_menu.take().is_some()
+                {
+                    cx.notify();
+                }
+            }))
+            .absolute()
+            .bottom(px(BAR_HEIGHT - 4.0))
+            .map(|el| {
+                if right {
+                    el.right(px(8.0))
+                } else {
+                    el.left(px(8.0))
+                }
+            })
+            .w(px(FOOTER_MENU_WIDTH))
+            .p_1()
+            .rounded(px(12.0))
+            .child(frost(POPOVER_RADIUS, cx))
+            .border_1()
+            .border_color(colors.border)
+            .shadow_xl()
+            .children(rows);
+        Some(popover_surface(menu, cx).into_any_element())
     }
 
     /// MonoCode `ModelPicker` with `hideSettings`: the trigger opens the
@@ -1004,7 +1199,7 @@ impl BenCodeApp {
             .child(self.model_picker_body(current_key, &models, cx))
     }
 
-    /// Provider rail, auto-focused search bar, and scrollable models with stars.
+    /// The search bar, the provider tabs, and the scrolling models.
     fn model_picker_body(
         &self,
         current_key: &str,
@@ -1033,9 +1228,15 @@ impl BenCodeApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .cursor_pointer()
-                .ghost_surface(selected, colors.fg)
+                .map(|el| {
+                    if selected {
+                        el.bg(colors.accent.opacity(0.28))
+                    } else {
+                        el.ghost_surface(false, colors.fg)
+                    }
+                })
                 .tooltip(Tooltip::text(title))
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                     if *hovered && this.composer_menus.model_tab != this_tab {
@@ -1050,17 +1251,15 @@ impl BenCodeApp {
             "Favorites",
             ModelTab::Favorites,
             Icon::new(IconName::Star)
-                .size(IconSize::Sm)
+                .size(IconSize::Md)
                 .color(if tab == ModelTab::Favorites {
                     colors.fg
                 } else {
-                    colors.fg.ink(Ink::Muted)
+                    colors.fg.ink(Ink::Secondary)
                 })
                 .into_any_element(),
         );
-        let rail_harnesses = self.rail_harnesses();
-        let has_harnesses = !rail_harnesses.is_empty();
-        let harness_tabs = rail_harnesses.into_iter().map(|kind| {
+        let harness_tabs = self.rail_harnesses().into_iter().map(|kind| {
             let id: &'static str = match kind {
                 HarnessKind::Claude => "model-tab-claude",
                 HarnessKind::Antigravity => "model-tab-antigravity",
@@ -1073,56 +1272,65 @@ impl BenCodeApp {
                 kind.label(),
                 ModelTab::Harness(kind),
                 HarnessIcon::new(kind.id())
-                    .size(px(16.0))
+                    .size(px(20.0))
                     .into_any_element(),
             )
         });
-        let rail = div()
-            .w(px(44.0))
+        let add_provider = div()
+            .id("model-tab-add")
+            .size(px(PROVIDER_TAB_SIZE))
             .flex_none()
             .flex()
-            .flex_col()
             .items_center()
-            .gap(px(RAIL_GAP))
-            .p(px(RAIL_PADDING))
-            .border_r_1()
-            .border_color(colors.border)
+            .justify_center()
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .ghost_surface(false, colors.fg)
+            .tooltip(Tooltip::text("Providers"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_model_picker(cx);
+                this.open_settings_tab(crate::ui::settings_modal::SettingsTab::Providers, cx);
+            }))
+            .child(
+                Icon::new(IconName::Plus)
+                    .size(IconSize::Md)
+                    .color(colors.fg.ink(Ink::Secondary)),
+            );
+        let tabs = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .pt_2()
+            .pb_1()
             .child(favorites_tab)
-            .when(has_harnesses, |el| {
-                el.child(
-                    div()
-                        .w(px(20.0))
-                        .h(px(1.0))
-                        .my(px(2.0))
-                        .bg(colors.border.opacity(0.65)),
-                )
-            })
-            .children(harness_tabs);
+            .children(harness_tabs)
+            .child(div().flex_1())
+            .child(add_provider);
         let search_focus = self.model_search_input.read(cx).focus_handle(cx);
         let search = div()
             .id("model-search-row")
-            .h(px(HEADER_HEIGHT))
+            .h(px(SEARCH_HEIGHT))
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
             .px_3()
-            .border_b_1()
-            .border_color(colors.border)
             .cursor_text()
             .on_mouse_down(gpui::MouseButton::Left, move |_, window, cx| {
                 window.focus(&search_focus, cx);
             })
             .child(
                 Icon::new(IconName::Search)
-                    .size(IconSize::Xs)
-                    .color(colors.fg.ink(Ink::Secondary)),
+                    .size(IconSize::Sm)
+                    .color(colors.fg.ink(Ink::Muted)),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(Text::Md.px())
+                    .text_size(Text::Base.px())
                     .child(self.model_search_input.clone()),
             );
         let loading = query.trim().is_empty()
@@ -1140,162 +1348,296 @@ impl BenCodeApp {
                 .text_color(colors.fg.ink(Ink::Muted))
                 .child("Loading this account's models…")
         });
-        let empty = if models.is_empty() {
-            Some(
-                div()
-                    .px_2()
-                    .py_3()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.fg.ink(Ink::Secondary))
-                    .child(if tab == ModelTab::Favorites && query.trim().is_empty() {
-                        "No favorite models"
-                    } else if loading {
-                        "Loading models…"
-                    } else {
-                        "No matching models"
-                    }),
-            )
-        } else {
-            None
-        };
-        let rows = models.iter().enumerate().map(|(ix, model)| {
-            let key = model.key.clone();
-            let is_inspected = self.composer_menus.models_only.is_none()
-                && self.composer_menus.model_hovered.as_deref() == Some(key.as_str());
-            let highlighted = is_inspected || (show_cursor && ix == active);
-            let favorited = self.favorite_models.contains(&key);
-            let (pick_key, hover_key, star_key) = (key.clone(), key.clone(), key.clone());
-            let group = SharedString::from(format!("model-row-{key}"));
-            let star_hover = colors.fg.fill(Fill::Selected);
-            let star_tip = if favorited {
-                "Remove from favorites"
-            } else {
-                "Add to favorites"
-            };
-            let is_current = key == current_key;
+        let empty = models.is_empty().then(|| {
             div()
-                .id(SharedString::from(format!("model-opt-{key}")))
-                .group(group.clone())
-                .flex()
-                .items_center()
-                .h(px(OPTION_HEIGHT))
-                .px_1()
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .text_color(colors.fg)
-                .ghost_surface(highlighted, colors.fg)
-                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                    if *hovered
-                        && this.composer_menus.models_only.is_none()
-                        && this.composer_menus.model_hovered.as_deref() != Some(hover_key.as_str())
-                    {
-                        this.composer_menus.model_keyboard_highlight = false;
-                        this.composer_menus.model_hovered = Some(hover_key.clone());
-                        cx.notify();
-                    }
-                }))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pick_model(&pick_key, cx);
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px_1p5()
-                        .truncate()
-                        .text_size(Text::Md.px())
-                        .when(is_current, |el| el.font_weight(FontWeight::MEDIUM))
-                        .child(model.label.clone()),
+                .px_2()
+                .py_3()
+                .text_size(Text::Base.px())
+                .text_color(colors.fg.ink(Ink::Secondary))
+                .child(if tab == ModelTab::Favorites && query.trim().is_empty() {
+                    "No favorite models"
+                } else if loading {
+                    "Loading models…"
+                } else {
+                    "No matching models"
+                })
+        });
+        let rows = models.iter().enumerate().map(|(ix, model)| {
+            let highlighted = self.composer_menus.model_hovered.as_deref()
+                == Some(model.key.as_str())
+                || (show_cursor && ix == active);
+            self.model_row(model, current_key, highlighted, cx)
+        });
+        let list = div()
+            .id("model-flyout-list")
+            .flex_none()
+            .h(px(list_height()))
+            .track_scroll(&self.picker_scroll)
+            .overflow_y_scroll()
+            .px(px(LIST_PADDING))
+            .py(px(LIST_PADDING))
+            .children(rows)
+            .children(still_loading)
+            .children(empty);
+        div()
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(search)
+            .child(divider(true, cx))
+            .child(tabs)
+            .child(list)
+    }
+
+    /// One model: its harness icon and name, checked when current. Under
+    /// the pointer it shows its effort as a gauge (each bar a level, a
+    /// click sets it) and its favourite star; a favourite's star stays.
+    fn model_row(
+        &self,
+        model: &ModelOption,
+        current_key: &str,
+        highlighted: bool,
+        cx: &Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let colors = &cx.theme().colors;
+        let key = model.key.clone();
+        let favorited = self.favorite_models.contains(&key);
+        let (pick_key, hover_key, star_key) = (key.clone(), key.clone(), key.clone());
+        let group = SharedString::from(format!("model-row-{key}"));
+        let star_tip = if favorited {
+            "Remove from favorites"
+        } else {
+            "Add to favorites"
+        };
+        let is_current = key == current_key;
+        // Settings follow the composer's model; the models on their own
+        // pick a model only.
+        let gauge = (highlighted && self.composer_menus.models_only.is_none())
+            .then(|| self.effort_gauge(&key, is_current, cx))
+            .flatten();
+        let fg = colors.fg;
+        div()
+            .id(SharedString::from(format!("model-opt-{key}")))
+            .group(group.clone())
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .h(px(OPTION_HEIGHT))
+            .px_2()
+            .rounded(px(8.0))
+            .cursor_pointer()
+            .text_color(fg)
+            .when(highlighted, |el| el.bg(fg.fill(Fill::Hover)))
+            .hover(move |s| s.bg(fg.fill(Fill::Hover)))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered
+                    && this.composer_menus.model_hovered.as_deref() != Some(hover_key.as_str())
+                {
+                    this.composer_menus.model_keyboard_highlight = false;
+                    this.composer_menus.model_hovered = Some(hover_key.clone());
+                    this.composer_menus.model_gauge_hover = None;
+                    this.composer_menus.model_gauge_from = None;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.pick_model(&pick_key, cx);
+            }))
+            .child(
+                HarnessIcon::new(model.harness.id())
+                    .size(px(18.0))
+                    .into_any_element(),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_shrink(1.0)
+                    .truncate()
+                    .text_size(Text::Base.px())
+                    .child(model.label.clone()),
+            )
+            .when(is_current, |el| {
+                el.child(
+                    Icon::new(IconName::Check)
+                        .size(IconSize::Sm)
+                        .color(fg.ink(Ink::Muted)),
                 )
-                // Favorites mix providers, so each row names its own.
-                .when(tab == ModelTab::Favorites, |el| {
+            })
+            // Favorites mix providers, so a row names its own when the
+            // harness has several.
+            .when_some(
+                model
+                    .provider
+                    .clone()
+                    .filter(|_| self.composer_menus.model_tab == ModelTab::Favorites),
+                |el, provider| {
                     el.child(
                         div()
                             .max_w(px(96.0))
                             .flex_none()
                             .truncate()
                             .text_size(Text::Xs.px())
-                            .text_color(colors.fg.ink(Ink::Muted))
-                            .child(
-                                model
-                                    .provider
-                                    .clone()
-                                    .unwrap_or_else(|| model.harness.label().to_string()),
-                            ),
+                            .text_color(fg.ink(Ink::Muted))
+                            .child(provider),
                     )
-                })
-                .child(
-                    div()
-                        .id(SharedString::from(format!("model-star-{key}")))
-                        .size(px(24.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.0))
-                        .when(!favorited, |el| {
-                            el.opacity(0.0)
-                                .group_hover(group.clone(), |s| s.opacity(1.0))
-                        })
-                        .hover(move |s| s.bg(star_hover))
-                        .tooltip(Tooltip::text(star_tip))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_favorite_model(&star_key, cx);
-                        }))
-                        .child(
-                            Icon::new(IconName::Star)
-                                .size(IconSize::Xs)
-                                .color(if favorited {
-                                    colors.fg.ink(Ink::Secondary)
-                                } else {
-                                    colors.fg.ink(Ink::Faint)
-                                }),
-                        ),
-                )
-                .when(is_current, |el| {
-                    el.child(
-                        div()
-                            .size(px(24.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(
-                                Icon::new(IconName::Check)
-                                    .size(IconSize::Xs)
-                                    .color(colors.accent),
-                            ),
-                    )
-                })
-        });
-        let list = div()
-            .id("model-flyout-list")
-            .flex_1()
-            .min_h_0()
-            .track_scroll(&self.picker_scroll)
-            .overflow_y_scroll()
-            .p(px(LIST_PADDING))
-            .children(rows)
-            .children(still_loading)
-            .children(empty);
-        div()
-            .w(px(MODEL_MENU_WIDTH))
-            .flex_none()
-            .h(px(model_menu_height()))
-            .flex()
-            .overflow_hidden()
-            .child(rail)
+                },
+            )
+            .child(div().flex_1())
+            .children(gauge)
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
+                    .id(SharedString::from(format!("model-star-{key}")))
+                    .size(px(26.0))
+                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .child(search)
-                    .child(list),
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .when(!favorited && !highlighted, |el| {
+                        el.opacity(0.0)
+                            .group_hover(group.clone(), |s| s.opacity(1.0))
+                    })
+                    .hover(move |s| s.bg(fg.fill(Fill::Selected)))
+                    .tooltip(Tooltip::text(star_tip))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_favorite_model(&star_key, cx);
+                    }))
+                    .child(
+                        Icon::new(IconName::Star)
+                            .size(IconSize::Sm)
+                            .color(if favorited {
+                                colors.warning
+                            } else {
+                                fg.ink(Ink::Secondary)
+                            }),
+                    ),
             )
+    }
+
+    /// A model's effort as rising bars, lit up to its level, its name
+    /// beside them. The pointer over a bar previews that level (the bars
+    /// and the name ease over to it); a click picks the model at that
+    /// level and closes the picker.
+    fn effort_gauge(&self, key: &str, is_current: bool, cx: &Context<Self>) -> Option<AnyElement> {
+        let preview;
+        let values = if is_current {
+            self.current_model_values()
+        } else {
+            preview = self.preferred_model_settings(key, self.current_model_values());
+            Some(&preview)
+        };
+        let (effort, _) = self.footer_settings(key, values);
+        let (setting, index) = effort?;
+        let colors = &cx.theme().colors;
+        let (fg, accent) = (colors.fg, colors.accent);
+        let still = crate::ui::spinner::still(cx);
+        let count = setting.options.len();
+        let hovered = self
+            .composer_menus
+            .model_gauge_hover
+            .filter(|ix| *ix < count);
+        let shown = hovered.unwrap_or(index);
+        // Under the pointer the lit bars take the accent, the current level
+        // too.
+        let previewing = hovered.is_some();
+        // Where the gauge eases from: the last level shown, or nothing lit
+        // as it first appears, so its bars rise to the level.
+        let (from, from_preview) = self
+            .composer_menus
+            .model_gauge_from
+            .filter(|(level, _)| *level < count)
+            .map_or((-1.0, false), |(level, preview)| (level as f32, preview));
+        let off = fg.opacity(0.22);
+        let (from_on, on) = (
+            if from_preview { accent } else { fg },
+            if previewing { accent } else { fg },
+        );
+        let bars = setting.options.iter().enumerate().map(|(ix, (value, _))| {
+            let (key, id, value) = (key.to_string(), setting.id.clone(), value.clone());
+            let height = 6.0 + 10.0 * ix as f32 / (count - 1).max(1) as f32;
+            let paint = move |el: gpui::Div, t: f32| {
+                let fill = bar_fill(ix, from + (shown as f32 - from) * t);
+                el.h(px(height)).bg(off.mix(&from_on.mix(&on, t), fill))
+            };
+            let bar = div().w(px(3.0)).rounded_full();
+            let bar = if still {
+                paint(bar, 1.0).into_any_element()
+            } else {
+                // One run per change of level or colour, shared by the bars,
+                // so the light sweeps across them from where it was.
+                bar.with_animation(
+                    SharedString::from(format!(
+                        "model-gauge-bar-{key}-{ix}-{from}-{from_preview}-{shown}-{previewing}"
+                    )),
+                    gpui::Animation::new(GAUGE_EASE).with_easing(gpui::ease_out_quint()),
+                    paint,
+                )
+                .into_any_element()
+            };
+            div()
+                .id(SharedString::from(format!("model-gauge-{key}-{ix}")))
+                .h(px(20.0))
+                .w(px(7.0))
+                .flex()
+                .items_end()
+                .justify_center()
+                .pb(px(2.0))
+                .cursor_pointer()
+                .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                    let menus = &mut this.composer_menus;
+                    let next = if *over {
+                        Some(ix)
+                    } else {
+                        menus.model_gauge_hover.filter(|h| *h != ix)
+                    };
+                    if menus.model_gauge_hover != next {
+                        let was = menus.model_gauge_hover;
+                        menus.model_gauge_from = Some((was.unwrap_or(index), was.is_some()));
+                        menus.model_gauge_hover = next;
+                        cx.notify();
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // Like a click on the row: the model, at this level,
+                    // and the picker closes.
+                    cx.stop_propagation();
+                    this.set_inspected_model_setting(&key, &id, &value, cx);
+                    this.close_model_picker(cx);
+                }))
+                .child(bar)
+        });
+        let name = div()
+            .whitespace_nowrap()
+            .text_size(Text::Sm.px())
+            .text_color(if hovered.is_some() {
+                fg
+            } else {
+                fg.ink(Ink::Secondary)
+            })
+            .child(setting.options[shown].1.clone());
+        let name = if still {
+            name.into_any_element()
+        } else {
+            name.with_animation(
+                SharedString::from(format!("model-gauge-name-{key}-{shown}")),
+                gpui::Animation::new(GAUGE_EASE).with_easing(gpui::ease_out_quint()),
+                |el, t| el.opacity(t).mt(px(4.0 * (1.0 - t))),
+            )
+            .into_any_element()
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                // The name keeps its room so the bars never shift.
+                .child(div().min_w(px(64.0)).flex().justify_end().child(name))
+                .child(div().flex().items_end().children(bars))
+                .into_any_element(),
+        )
     }
 
     /// The recent-models menu (⌘. / right-click on the chip).
@@ -1374,26 +1716,87 @@ impl BenCodeApp {
     }
 }
 
-/// MonoCode's menu switch: a 36×20 track with a 16px knob.
-fn toggle_switch(on: bool, cx: &Context<BenCodeApp>) -> impl IntoElement {
-    let colors = &cx.theme().colors;
+/// A bottom-bar setting that reads as one on/off chip: a toggle, or a
+/// two-way select whose other choice is "fast" (Codex's service tier).
+#[derive(Debug, PartialEq)]
+struct FooterSwitch {
+    label: String,
+    on: bool,
+    /// The value a click sets.
+    next: String,
+}
+
+fn footer_switch(
+    setting: &ModelSetting,
+    values: Option<&Map<String, Value>>,
+) -> Option<FooterSwitch> {
+    let current = setting.value(values);
+    if setting.kind == SettingKind::Toggle {
+        let on = current == "true";
+        return Some(FooterSwitch {
+            label: setting.label.clone(),
+            on,
+            next: if on { "false" } else { "true" }.into(),
+        });
+    }
+    let [a, b] = setting.options.as_slice() else {
+        return None;
+    };
+    let is_fast = |(value, label): &(String, String)| {
+        value.eq_ignore_ascii_case("fast") || label.eq_ignore_ascii_case("fast")
+    };
+    let (fast, other) = match (is_fast(a), is_fast(b)) {
+        (true, false) => (a, b),
+        (false, true) => (b, a),
+        _ => return None,
+    };
+    let on = current == fast.0;
+    Some(FooterSwitch {
+        label: fast.1.clone(),
+        on,
+        next: if on { other.0.clone() } else { fast.0.clone() },
+    })
+}
+
+/// A bottom-bar chip that opens a menu: its press is marked first, so the
+/// open menu's outside-press leaves the toggling to the chip's click.
+fn footer_menu_trigger(
+    chip: gpui::Stateful<gpui::Div>,
+    cx: &Context<BenCodeApp>,
+) -> gpui::Stateful<gpui::Div> {
+    chip.capture_any_mouse_down(cx.listener(|this, _, _, _| {
+        this.composer_menus.footer_trigger_press = true;
+    }))
+}
+
+/// A ghost chip of the picker's bottom bar.
+fn footer_chip(
+    id: impl Into<gpui::ElementId>,
+    active: bool,
+    cx: &Context<BenCodeApp>,
+) -> gpui::Stateful<gpui::Div> {
+    let fg = cx.theme().colors.fg;
     div()
-        .relative()
+        .id(id)
+        .flex()
         .flex_none()
-        .w(px(36.0))
-        .h(px(20.0))
-        .rounded_full()
-        .bg(colors.fg.opacity(if on { 0.35 } else { 0.15 }))
-        .child(
-            div()
-                .absolute()
-                .top(px(2.0))
-                .left(px(if on { 18.0 } else { 2.0 }))
-                .size(px(16.0))
-                .rounded_full()
-                .bg(colors.fg)
-                .shadow_sm(),
-        )
+        .items_center()
+        .gap_1p5()
+        .h(px(30.0))
+        .px_2p5()
+        .rounded(px(8.0))
+        .cursor_pointer()
+        .whitespace_nowrap()
+        .text_size(Text::Md.px())
+        .text_color(fg)
+        .bg(fg.fill(if active { Fill::Selected } else { Fill::Hover }))
+        .hover(move |s| s.bg(fg.fill(Fill::Selected)))
+}
+
+fn chevron(cx: &Context<BenCodeApp>) -> Icon {
+    Icon::new(IconName::ChevronUp)
+        .size(IconSize::Xs)
+        .color(cx.theme().colors.fg.ink(Ink::Muted))
 }
 
 #[cfg(test)]
@@ -1489,27 +1892,69 @@ mod tests {
     }
 
     #[test]
-    fn settings_pane_aligns_with_hovered_row_and_clamps_to_popover() {
-        let menu_h = model_menu_height();
-        let pane_h = 142.0;
-        // Row 0 aligns right below the search header.
-        assert_eq!(settings_pane_top(Some(0), 0.0, menu_h, pane_h), 36.0);
-        // Row 1 shifts down by one option row.
+    fn effort_names_centre_on_their_stops_and_never_touch() {
+        let width = 300.0;
+        let sizes = [11.0, 10.0];
+        let four = ["Low", "Medium", "High", "Max"];
+        let (size, labels) = stop_labels(&four, 1, width, &sizes);
+        assert_eq!(size, 11.0);
+        assert_eq!(labels.len(), 4);
+        // The ends stay inside the rail; a middle name centres on its stop.
+        assert_eq!(labels[0].left, 0.0);
+        let end = labels[3];
+        assert_eq!(end.left + end.width, width);
+        let stop = RAIL_INSET + (width - RAIL_INSET * 2.0) / 3.0;
+        assert!((labels[1].left + labels[1].width / 2.0 - stop).abs() < 0.01);
+        // Too many long names for the rail: the picked one and the ends.
+        let seven = [
+            "Low",
+            "Medium",
+            "High",
+            "Extra High",
+            "Max",
+            "Ultracode",
+            "Ultrathink",
+        ];
+        let (_, labels) = stop_labels(&seven, 2, width, &sizes);
+        assert_eq!(labels.iter().map(|l| l.ix).collect::<Vec<_>>(), [0, 2, 6]);
+        // An end that would touch the picked name gives way.
+        let (_, labels) = stop_labels(&seven, 5, width, &sizes);
+        assert_eq!(labels.iter().map(|l| l.ix).collect::<Vec<_>>(), [0, 5]);
+    }
+
+    #[test]
+    fn gauge_light_sweeps_bar_by_bar() {
+        // Nothing lit, then level 2: bars 0..=2 full, the rest dark.
+        assert_eq!(bar_fill(0, -1.0), 0.0);
         assert_eq!(
-            settings_pane_top(Some(1), 0.0, menu_h, pane_h),
-            36.0 + OPTION_HEIGHT
+            (0..4).map(|ix| bar_fill(ix, 2.0)).collect::<Vec<_>>(),
+            [1.0, 1.0, 1.0, 0.0]
         );
-        // Lower rows clamp so the settings card stays flush with the popover bottom.
+        // Halfway from level 1 to 2, bar 2 is half lit.
+        assert_eq!(bar_fill(2, 1.5), 0.5);
+    }
+
+    #[test]
+    fn a_fast_tier_reads_as_one_switch() {
+        let tier = ModelSetting::select(
+            "serviceTier",
+            "Service Tier",
+            "default",
+            &[("default", "Standard"), ("fast", "Fast")],
+        );
+        let off = footer_switch(&tier, None).unwrap();
         assert_eq!(
-            settings_pane_top(Some(5), 0.0, menu_h, pane_h),
-            menu_h - pane_h
+            (off.label.as_str(), off.on, off.next.as_str()),
+            ("Fast", false, "fast")
         );
-        // Scroll offset shifts the anchored row back up into view.
-        assert_eq!(
-            settings_pane_top(Some(3), OPTION_HEIGHT * 2.0, menu_h, pane_h),
-            36.0 + OPTION_HEIGHT
-        );
-        // Missing row (model in another tab) falls back to the top edge.
-        assert_eq!(settings_pane_top(None, 0.0, menu_h, pane_h), 0.0);
+        let mut values = Map::new();
+        values.insert("serviceTier".into(), Value::String("fast".into()));
+        let on = footer_switch(&tier, Some(&values)).unwrap();
+        assert_eq!((on.on, on.next.as_str()), (true, "default"));
+        // Other selects keep their menu.
+        let context = catalog::context_window("200k");
+        assert_eq!(footer_switch(&context, None), None);
+        let fast = ModelSetting::toggle("fast", "Fast");
+        assert_eq!(footer_switch(&fast, None).unwrap().next, "true");
     }
 }

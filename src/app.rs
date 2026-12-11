@@ -1406,7 +1406,7 @@ impl BenCodeApp {
                         true
                     }
                     "escape" => {
-                        this.close_model_picker(cx);
+                        this.escape_model_picker(cx);
                         true
                     }
                     _ => false,

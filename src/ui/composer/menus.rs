@@ -6,7 +6,7 @@
 use gpui::{App, Context, FocusHandle, Focusable, InteractiveElement, IntoElement, Window};
 
 use super::PERMISSION_MODES;
-use super::model_picker::{ModelTab, ModelsAnchor};
+use super::model_picker::{FooterMenu, ModelTab, ModelsAnchor};
 use crate::app::BenCodeApp;
 use crate::ui::composer::ComposerPopover;
 use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView};
@@ -27,8 +27,17 @@ pub struct MenuState {
     pub access_automation: bool,
     /// Active provider tab of the model picker.
     pub model_tab: ModelTab,
-    /// Model hovered or highlighted in the picker, previewed in the side settings pane.
+    /// Model hovered or highlighted in the picker; its row shows its effort.
     pub model_hovered: Option<String>,
+    /// The menu open from the model picker's bottom bar.
+    pub model_footer_menu: Option<FooterMenu>,
+    /// This press began on a chip that opens a bottom-bar menu.
+    pub footer_trigger_press: bool,
+    /// The level the pointer is on in the hovered row's effort gauge.
+    pub model_gauge_hover: Option<usize>,
+    /// The level that gauge last showed, and whether as a preview: where
+    /// its bars ease from.
+    pub model_gauge_from: Option<(usize, bool)>,
     /// Whether the model menus should draw their keyboard cursor.
     pub model_keyboard_highlight: bool,
     /// The models opened on their own, and by which trigger.
@@ -59,6 +68,10 @@ impl MenuState {
             access_automation: false,
             model_tab: ModelTab::default(),
             model_hovered: None,
+            model_footer_menu: None,
+            footer_trigger_press: false,
+            model_gauge_hover: None,
+            model_gauge_from: None,
             model_keyboard_highlight: false,
             models_only: None,
             pill_menu: None,
