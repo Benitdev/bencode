@@ -112,6 +112,7 @@ impl RaceBook {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntrantSpec {
     pub harness: String,
+    pub account_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
 }
@@ -123,6 +124,9 @@ impl EntrantSpec {
         input.insert("harness".into(), json!(self.harness));
         if let Some(model) = &self.model {
             input.insert("model".into(), json!(model));
+        }
+        if let Some(account) = &self.account_id {
+            input.insert("accountId".into(), json!(account));
         }
         if let Some(effort) = &self.effort {
             input.insert("effort".into(), json!(effort));
@@ -159,7 +163,7 @@ pub fn parse_entrants(value: Option<&Value>) -> Result<Vec<EntrantSpec>, String>
             let item = item.as_object().ok_or_else(|| shape.clone())?;
             if let Some(unknown) = item
                 .keys()
-                .find(|k| !matches!(k.as_str(), "harness" | "model" | "effort"))
+                .find(|k| !matches!(k.as_str(), "harness" | "model" | "effort" | "accountId"))
             {
                 return Err(format!("Unknown entrant field: {unknown}"));
             }
@@ -167,6 +171,7 @@ pub fn parse_entrants(value: Option<&Value>) -> Result<Vec<EntrantSpec>, String>
                 .ok_or_else(|| "Every entrant needs a harness".to_string())?;
             Ok(EntrantSpec {
                 harness,
+                account_id: text(item, "accountId", 80)?,
                 model: text(item, "model", 512)?,
                 effort: text(item, "effort", 128)?,
             })

@@ -21,9 +21,10 @@ use crate::bots::board::{self, Column, DEPENDS_MAX, Edit, PROMPT_MAX, Readiness,
 const PROMPT_PREVIEW: usize = 300;
 
 /// `board.start`'s options, passed on to `sessions.start`.
-pub(crate) const START_OPTIONS: [&str; 10] = [
+pub(crate) const START_OPTIONS: [&str; 11] = [
     "harness",
     "model",
+    "accountId",
     "modelSettings",
     "effort",
     "runtimeMode",

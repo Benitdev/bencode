@@ -120,6 +120,30 @@ fn project_name(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// Working directory for this Bot's local sessions without an assigned repository.
+pub(crate) fn bot_workspace(bot: &str) -> Option<String> {
+    let root = crate::storage::data_dir()?.join("workspaces");
+    crate::bots::bot_dir(&root, bot)?
+        .into_os_string()
+        .into_string()
+        .ok()
+}
+
+fn uses_bot_workspace(
+    workspace: &str,
+    project: Option<&str>,
+    no_projects: bool,
+    session_cwd: Option<&str>,
+) -> bool {
+    match project {
+        Some(path) => crate::app::same_project_path(path, workspace),
+        None => {
+            no_projects
+                || session_cwd.is_some_and(|cwd| crate::app::same_project_path(cwd, workspace))
+        }
+    }
+}
+
 impl BenCodeApp {
     /// MonoCode `requireProject`: the project an action works in. A Bot
     /// works on several, so it names one with "project" (its path or
@@ -129,10 +153,25 @@ impl BenCodeApp {
         caller: &Caller,
         input: &Map<String, Value>,
     ) -> Result<String, String> {
-        let projects = self
+        let bot = self
             .bot(&caller.bot)
-            .map(|m| m.projects.clone())
-            .unwrap_or_default();
+            .ok_or("The calling bot is unavailable")?;
+        let projects = &bot.projects;
+        let named = optional(input.get("project"), "project", 4096)?;
+        let target_session = input
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id));
+        if let Some(workspace) = bot_workspace(&bot.id)
+            && uses_bot_workspace(
+                &workspace,
+                named.as_deref(),
+                projects.is_empty(),
+                target_session.map(|s| s.cwd.as_str()),
+            )
+        {
+            return Ok(workspace);
+        }
         let choices = || {
             if projects.is_empty() {
                 "none yet; the user adds them from your settings".to_string()
@@ -144,7 +183,7 @@ impl BenCodeApp {
                     .join(", ")
             }
         };
-        if let Some(named) = optional(input.get("project"), "project", 4096)? {
+        if let Some(named) = named {
             let by_path = projects
                 .iter()
                 .find(|path| crate::app::same_project_path(path, &named));
@@ -618,6 +657,26 @@ mod tests {
             blocks: blocks.into_iter().map(Arc::new).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn standalone_sessions_use_only_their_own_bot_workspace() {
+        let workspace = "/bots/ollie/workspace";
+        assert!(uses_bot_workspace(workspace, None, true, None));
+        assert!(!uses_bot_workspace(
+            workspace,
+            Some("/other/repo"),
+            true,
+            None
+        ));
+        assert!(!uses_bot_workspace(workspace, None, false, None));
+        assert!(uses_bot_workspace(workspace, None, false, Some(workspace)));
+        assert!(!uses_bot_workspace(
+            workspace,
+            Some("/bots/sam/workspace"),
+            false,
+            Some(workspace)
+        ));
     }
 
     #[test]

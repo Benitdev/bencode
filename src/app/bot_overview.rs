@@ -291,9 +291,11 @@ impl BenCodeApp {
     /// none, so its Sessions tab lists the ones in its projects: those
     /// projects' recent threads are read in if they are not in memory yet.
     pub(crate) fn load_bot_project_sessions(&mut self, cx: &mut Context<Self>) {
-        let Some(projects) = self.bot_in_view().map(|bot| bot.projects.clone()) else {
+        let Some(bot) = self.bot_in_view() else {
             return;
         };
+        let mut projects = bot.projects.clone();
+        projects.extend(super::bot_sessions::bot_workspace(&bot.id));
         for project in projects {
             self.load_sessions_in_background(Some(project), cx);
         }

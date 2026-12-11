@@ -22,7 +22,10 @@ sessions.*, worktrees.* and folders.* actions to choose which one. It may be
 left out when the bot has a single project.
 
 Actions:
-  models.list    {}  Available providers, models, settings and permission modes.
+  models.list    {}  Local providers, models, settings and permission modes across all accounts.
+                  Each model lists accountIds. Each account lists the local projects
+                  that prefer it for sessions.start. A builtIn catalog is a fallback;
+                  retry while refreshing before concluding a model is missing.
   sessions.list  {}  Project sessions with IDs, busy status, hasDraft and archived.
   sessions.read  {"sessionId":"...","before":"<turnId>","limit":3,"maxChars":1200}
                   Read up to 3 recent user/assistant exchanges. Tools and
@@ -47,6 +50,10 @@ Actions:
                   no harness, model, modelSettings or effort, it takes the
                   model and effort the user set for sessions this bot
                   starts, else the bot's own. Set
+                  accountId to choose a specific local provider account, or omit it
+                  to prefer the project's account and then another offering the model
+                  and settings. With no assigned project, omit project to use the
+                  bot's own workspace. Worktrees require an assigned repository. Set
                   draft:true to save the prompt unsent; no agent turn runs.
                   Otherwise the turn is submitted.
                   Submitted sessions notify the calling bot by default when

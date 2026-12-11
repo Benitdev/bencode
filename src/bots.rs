@@ -433,6 +433,9 @@ pub fn plan_context(
 /// MonoCode `monoProjectsBrief`: where the Bot works, as (label, folder).
 fn projects_brief(projects: &[(String, String)], app: bool) -> String {
     if projects.is_empty() {
+        if app {
+            return "The user has not given you any projects yet. You can start a standalone session with app sessions.start in your own workspace. Omit project. A task that needs a specific repository requires the user to add it from your details panel.".into();
+        }
         return "The user has not given you any projects yet; they add them from your details \
                 panel. Until then, help with whatever they bring, and say so if something needs \
                 a project."
@@ -669,7 +672,8 @@ const DELEGATION_RULES: &str = "<session_delegation_rules>\nWhen working on a us
     as many sessions as the task needs. Give each session a clear objective, the project and \
     checkout, relevant context, the user's constraints, what it may change, and the checks and \
     result you expect. Inherit your provider and model unless another is useful or requested; \
-    use app models.list when choosing a different one. Launch independent parts during the \
+    use app models.list when choosing a different one. sessions.start automatically picks a local account that offers the model and settings; \
+    pass accountId when a particular account is requested. Launch independent parts during the \
     same turn so their results arrive together; run dependent parts in stages once their inputs \
     are ready. Give concurrent editing sessions separate worktrees or disjoint file ownership, \
     and avoid editing their files yourself while they run. New worktrees do not include \

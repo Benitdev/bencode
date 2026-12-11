@@ -7,6 +7,7 @@
 use std::time::{Duration, Instant};
 
 use gpui::Context;
+use tokio::sync::watch;
 
 use crate::app::{BenCodeApp, normalize_project_path};
 use crate::harness::accounts::{self, AccountProfile, DEFAULT_ACCOUNT_ID, supports_accounts};
@@ -17,6 +18,12 @@ const PROBE_COOLDOWN: Duration = Duration::from_secs(60);
 /// the sign-in as it starts; its list changes only with the CLI, whose
 /// update skips the cooldown (MonoCode caches it for 6h).
 const CLAUDE_PROBE_COOLDOWN: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// Dropping the running sender wakes callers waiting for the first catalog.
+pub(crate) enum CatalogProbe {
+    Running(watch::Sender<()>),
+    Cooldown(Instant),
+}
 
 fn cooldown(kind: HarnessKind) -> Duration {
     match kind {
@@ -75,7 +82,10 @@ impl BenCodeApp {
     /// running.
     pub(crate) fn is_catalog_loading(&self, kind: HarnessKind) -> bool {
         let key = (kind, self.catalog_account_id(kind));
-        matches!(self.catalog_probes.get(&key), Some(None))
+        matches!(
+            self.catalog_probes.get(&key),
+            Some(CatalogProbe::Running(_))
+        )
     }
 
     /// Probes every installed harness under its active account.
@@ -136,11 +146,11 @@ impl BenCodeApp {
         self.catalog_stale.extend(
             self.catalog_probes
                 .iter()
-                .filter(|((k, _), state)| *k == kind && state.is_none())
+                .filter(|((k, _), state)| *k == kind && matches!(state, CatalogProbe::Running(_)))
                 .map(|(key, _)| key.clone()),
         );
         self.catalog_probes
-            .retain(|(k, _), state| *k != kind || state.is_none());
+            .retain(|(k, _), state| *k != kind || matches!(state, CatalogProbe::Running(_)));
         self.refresh_model_catalog(kind, cx);
     }
 
@@ -155,10 +165,10 @@ impl BenCodeApp {
         let account_id = normalized_account_id(kind, account_id);
         let key = (kind, account_id.clone());
         match self.catalog_probes.get(&key) {
-            Some(Some(_)) => {
+            Some(CatalogProbe::Cooldown(_)) => {
                 self.catalog_probes.remove(&key);
             }
-            Some(None) => {
+            Some(CatalogProbe::Running(_)) => {
                 self.catalog_stale.insert(key);
             }
             None => {}
@@ -220,14 +230,15 @@ impl BenCodeApp {
         }
         let key = (kind, account_id.clone());
         let busy = match self.catalog_probes.get(&key) {
-            Some(None) => true,
-            Some(Some(next)) => Instant::now() < *next,
+            Some(CatalogProbe::Running(_)) => true,
+            Some(CatalogProbe::Cooldown(next)) => Instant::now() < *next,
             None => false,
         };
         if busy {
             return;
         }
-        self.catalog_probes.insert(key.clone(), None);
+        self.catalog_probes
+            .insert(key.clone(), CatalogProbe::Running(watch::channel(()).0));
         let profile = AccountProfile::resolve(kind.id(), Some(&account_id));
         let task = cx
             .background_executor()
@@ -264,7 +275,8 @@ impl BenCodeApp {
                 } else {
                     PROBE_COOLDOWN
                 };
-                app.catalog_probes.insert(key, Some(Instant::now() + wait));
+                app.catalog_probes
+                    .insert(key, CatalogProbe::Cooldown(Instant::now() + wait));
                 match models {
                     Ok(models) => {
                         log::info!(

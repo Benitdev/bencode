@@ -15,6 +15,7 @@ use crate::app_cli::input::{flag, is_id, optional, required};
 use crate::app_cli::server::AppCall;
 use crate::bots::board::TaskRef;
 use crate::db::{Block, SessionRow};
+use crate::harness::accounts::{ProviderAccount, supports_accounts};
 use crate::harness::{HarnessKind, catalog};
 
 /// MonoCode `MonoSpawnedSession`: what a launch card shows.
@@ -164,6 +165,83 @@ impl LaunchedState {
     }
 }
 
+fn launch_harness(input: &Map<String, Value>, source: &str) -> Option<HarnessKind> {
+    match input.get("harness") {
+        Some(value) => HarnessKind::from_id(value.as_str()?),
+        None => input
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(|key| catalog::harness_of(key.trim()))
+            .or_else(|| HarnessKind::from_id(source)),
+    }
+}
+
+fn accepts_launch_options(model: &catalog::ModelOption, input: &Map<String, Value>) -> bool {
+    let accepts = |s: &catalog::ModelSetting, value: &Value| {
+        value
+            .as_str()
+            .is_some_and(|v| s.options.iter().any(|(id, _)| id == v))
+    };
+    input.get("effort").is_none_or(|v| {
+        model
+            .settings
+            .iter()
+            .any(|s| s.is_effort() && accepts(s, v))
+    }) && input
+        .get("modelSettings")
+        .and_then(Value::as_object)
+        .is_none_or(|values| {
+            values
+                .iter()
+                .all(|(key, v)| model.settings.iter().any(|s| &s.id == key && accepts(s, v)))
+        })
+}
+
+fn reported_launch_model(
+    kind: HarnessKind,
+    account: &str,
+    key: Option<&str>,
+    input: &Map<String, Value>,
+) -> bool {
+    catalog::has_account_models(kind, Some(account))
+        && key.is_none_or(|key| {
+            catalog::models_for_account(kind, Some(account))
+                .iter()
+                .any(|model| model.key == key && accepts_launch_options(model, input))
+        })
+}
+
+/// Prefer the project's profile, then the Bot's own, then registration order.
+fn spawn_account(
+    kind: HarnessKind,
+    mut accounts: Vec<ProviderAccount>,
+    project: &str,
+    source: Option<&str>,
+    model: Option<&str>,
+    input: &Map<String, Value>,
+) -> Result<String, String> {
+    if let Some(selected) = optional(input.get("accountId"), "accountId", 80)? {
+        return accounts
+            .iter()
+            .any(|a| a.id == selected)
+            .then_some(selected)
+            .ok_or_else(|| {
+                format!(
+                    "Unknown {} account; run models.list for account IDs",
+                    kind.id()
+                )
+            });
+    }
+    let Some(model) = model else {
+        return Ok(project.to_string());
+    };
+    accounts.sort_by_key(|a| (a.id != project, Some(a.id.as_str()) != source));
+    let matched = accounts
+        .into_iter()
+        .find(|a| reported_launch_model(kind, &a.id, Some(model), input));
+    Ok(matched.map_or_else(|| project.to_string(), |a| a.id))
+}
+
 impl BenCodeApp {
     /// MonoCode `sessions.start`: a new session in one of its projects, in
     /// the background, with the Bot's model unless another is asked for.
@@ -174,7 +252,6 @@ impl BenCodeApp {
         call: AppCall,
         cx: &mut Context<Self>,
     ) {
-        let request_id = call.request.request_id.clone();
         let mut input = input;
         if let Some(subsessions) = self
             .bot(&caller.bot)
@@ -182,6 +259,81 @@ impl BenCodeApp {
         {
             subsessions.fill(&mut input);
         }
+        let cwd = match self.require_project(&caller, &input) {
+            Ok(cwd) => cwd,
+            Err(error) => return call.fail(error, true),
+        };
+        let workspace =
+            super::bot_workspace(&caller.bot).filter(|w| crate::app::same_project_path(w, &cwd));
+        if workspace.is_some()
+            && (input.get("workspaceMode").and_then(Value::as_str) == Some("worktree")
+                || input.contains_key("worktreeCwd")
+                || input.contains_key("worktreeBase"))
+        {
+            return call.fail("Choose an assigned repository for a worktree launch", true);
+        }
+        input.insert("project".into(), json!(cwd));
+        let pending_kind = self
+            .sessions
+            .iter()
+            .find(|s| s.id == caller.session)
+            .and_then(|s| {
+                let kind = launch_harness(&input, &s.harness)?;
+                if !supports_accounts(kind.id()) || crate::remote::is_remote(&cwd) {
+                    return None;
+                }
+                let account = input.get("accountId").and_then(Value::as_str).map_or_else(
+                    || self.project_account_id(kind, &cwd),
+                    |id| id.trim().to_owned(),
+                );
+                let model = input
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .or_else(|| (kind.id() == s.harness).then_some(s.model.as_str()));
+                (!reported_launch_model(kind, &account, model, &input)).then_some(kind)
+            });
+        let pending = self.refresh_bot_catalogs(pending_kind, cx);
+        if workspace.is_none() && pending.is_empty() {
+            return self.start_with_catalogs(caller, input, call, cx);
+        }
+        let caller_run = self.runs.get(&caller.session).map(|run| run.id);
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(dir) = workspace {
+                let created = executor
+                    .spawn(async move { std::fs::create_dir_all(dir) })
+                    .await;
+                if let Err(err) = created {
+                    return call.fail(format!("Could not create the bot workspace: {err}"), true);
+                }
+            }
+            Self::wait_for_bot_catalogs(pending, executor).await;
+            if let Err(err) = this.update(cx, |app, cx| {
+                if caller_run.is_some()
+                    && app.runs.get(&caller.session).map(|run| run.id) != caller_run
+                {
+                    return call.fail(
+                        "The calling turn ended before the session could start",
+                        false,
+                    );
+                }
+                app.start_with_catalogs(caller, input, call, cx);
+            }) {
+                log::debug!("Bot session launch after app drop: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    fn start_with_catalogs(
+        &mut self,
+        caller: Caller,
+        input: Map<String, Value>,
+        call: AppCall,
+        cx: &mut Context<Self>,
+    ) {
+        let request_id = call.request.request_id.clone();
         let plan = match self.plan_start(&caller, &input, &request_id) {
             Ok(plan) => plan,
             Err(error) => return call.fail(error, true),
@@ -193,6 +345,7 @@ impl BenCodeApp {
                 "cwd": existing.cwd,
                 "harness": existing.harness,
                 "model": existing.model,
+                "accountId": existing.provider_account_id,
                 "submitted": !plan.draft,
                 "draft": plan.draft,
             });
@@ -284,19 +437,9 @@ impl BenCodeApp {
             .iter()
             .find(|s| s.id == caller.session)
             .ok_or_else(|| "The calling conversation is not loaded".to_string())?;
-        let harness = match input.get("harness") {
-            None => source.harness.clone(),
-            Some(value) => {
-                let id = value.as_str().unwrap_or("");
-                HarnessKind::from_id(id)
-                    .ok_or_else(|| {
-                        "Unknown harness; run models.list for available providers".to_string()
-                    })?
-                    .id()
-                    .to_string()
-            }
-        };
-        let kind = HarnessKind::from_id(&harness).ok_or_else(|| "Unknown harness".to_string())?;
+        let kind = launch_harness(input, &source.harness)
+            .ok_or("Unknown harness; run models.list for available providers")?;
+        let harness = kind.id().to_string();
         if !self
             .harnesses
             .iter()
@@ -304,21 +447,52 @@ impl BenCodeApp {
         {
             return Err(format!("{harness} is not available in BenCode"));
         }
-        // The new thread runs on the project's account for `kind`: its
-        // catalog is the one the model must be in.
-        let account = self.project_account_id(kind, &cwd);
+        let project_account = self.project_account_id(kind, &cwd);
+        let requested = optional(input.get("model"), "model", 512)?;
+        let target_model = requested
+            .as_deref()
+            .or_else(|| (harness == source.harness).then_some(source.model.as_str()));
+        let local_accounts = supports_accounts(&harness) && !crate::remote::is_remote(&cwd);
+        let account = if local_accounts {
+            let source_account =
+                (harness == source.harness).then(|| self.session_account_id(source));
+            spawn_account(
+                kind,
+                self.bot_model_accounts(kind),
+                &project_account,
+                source_account.as_deref(),
+                target_model,
+                input,
+            )?
+        } else {
+            if let Some(id) = optional(input.get("accountId"), "accountId", 80)?
+                && (id != crate::harness::accounts::DEFAULT_ACCOUNT_ID
+                    || crate::remote::is_remote(&cwd))
+            {
+                return Err("accountId requires a local harness with provider accounts".into());
+            }
+            project_account
+        };
         let models = catalog::models_for_account(kind, Some(&account));
-        let model = match optional(input.get("model"), "model", 512)? {
-            Some(model) => models
-                .iter()
-                .find(|m| m.key == model)
-                .map(|m| m.key.clone())
-                .ok_or_else(|| "Unknown model; run models.list for exact model IDs".to_string())?,
-            None if harness == source.harness => source.model.clone(),
+        let model = match target_model {
+            Some(model) if models.iter().any(|m| m.key == model) => model.to_string(),
+            // Older threads may have a working model that has never been cataloged.
+            Some(model)
+                if requested.is_none()
+                    && !input.contains_key("accountId")
+                    && (!local_accounts || !catalog::has_account_models(kind, Some(&account))) =>
+            {
+                model.to_string()
+            }
+            Some(model) => {
+                return Err(format!(
+                    "{model} is unavailable on {harness} account {account}; run models.list for model and account IDs"
+                ));
+            }
             None => models
                 .first()
                 .map(|m| m.key.clone())
-                .ok_or_else(|| "Unknown model; run models.list for exact model IDs".to_string())?,
+                .ok_or("Unknown model; run models.list for exact model IDs")?,
         };
         let mut settings: Map<String, Value> = if harness == source.harness && model == source.model
         {
@@ -437,6 +611,7 @@ impl BenCodeApp {
             harness,
             model,
             settings,
+            account: local_accounts.then_some(account),
             runtime_mode,
             new_worktree: mode == "worktree",
             worktree_base,
@@ -463,6 +638,14 @@ impl BenCodeApp {
         call: AppCall,
         cx: &mut Context<Self>,
     ) {
+        if let Some(account) = &plan.account
+            && !self.account_exists(&plan.harness, account)
+        {
+            return call.fail(
+                "The selected provider account was removed before launch",
+                true,
+            );
+        }
         // A checkout named by path must be one of the project's.
         if let Some((path, _)) = &plan.worktree
             && !plan.new_worktree
@@ -487,6 +670,7 @@ impl BenCodeApp {
             cwd: plan.cwd.clone(),
             harness: plan.harness.clone(),
             model: plan.model.clone(),
+            provider_account_id: plan.account.clone(),
             created_at: now,
             updated_at: now,
             runtime_mode: Some(plan.runtime_mode.clone()),
@@ -593,6 +777,7 @@ impl BenCodeApp {
             "cwd": plan.cwd,
             "harness": plan.harness,
             "model": plan.model,
+            "accountId": plan.account,
             "submitted": !plan.draft,
             "draft": plan.draft,
         });
@@ -679,6 +864,7 @@ struct StartPlan {
     harness: String,
     model: String,
     settings: Map<String, Value>,
+    account: Option<String>,
     runtime_mode: String,
     new_worktree: bool,
     worktree_base: Option<String>,
@@ -708,6 +894,74 @@ pub fn chat_launches(blocks: &[Arc<Block>]) -> Vec<SpawnedSession> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spawn_routes_the_model_and_effort_to_a_matching_local_account() {
+        let kind = HarnessKind::Codex;
+        let key = "codex:bot-launch-test-sol";
+        let ids = [
+            "spawn-test-project",
+            "spawn-test-source",
+            "spawn-test-secondary",
+        ];
+        struct Cleanup([&'static str; 3]);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                for id in self.0 {
+                    catalog::forget_account_models(HarnessKind::Codex, id);
+                }
+            }
+        }
+        let _clean = Cleanup(ids);
+        let accounts: Vec<_> = ids
+            .iter()
+            .map(|id| ProviderAccount {
+                id: id.to_string(),
+                label: id.to_string(),
+                provider: kind.id().into(),
+            })
+            .collect();
+        for id in &ids[1..] {
+            let levels = if *id == ids[1] {
+                &[("low", "Low")][..]
+            } else {
+                &[("low", "Low"), ("high", "High")][..]
+            };
+            catalog::set_account_models(
+                kind,
+                Some(id),
+                vec![catalog::ModelOption {
+                    key: key.into(),
+                    native: "bot-launch-test-sol".into(),
+                    label: "Sol".into(),
+                    provider: None,
+                    harness: kind,
+                    settings: vec![catalog::ModelSetting::select(
+                        "effort", "Effort", "low", levels,
+                    )],
+                }],
+            );
+        }
+        let choose = |project: &str, value: Value| {
+            spawn_account(
+                kind,
+                accounts.clone(),
+                project,
+                Some(ids[1]),
+                Some(key),
+                value.as_object().unwrap(),
+            )
+        };
+        assert_eq!(choose(ids[0], json!({})).unwrap(), ids[1]);
+        assert_eq!(choose(ids[2], json!({})).unwrap(), ids[2]);
+        assert_eq!(choose(ids[0], json!({"effort":"high"})).unwrap(), ids[2]);
+        assert_eq!(choose(ids[0], json!({"accountId":ids[2]})).unwrap(), ids[2]);
+        assert!(choose(ids[0], json!({"accountId":"missing"})).is_err());
+        assert_eq!(
+            launch_harness(json!({"model":key}).as_object().unwrap(), "claude"),
+            Some(kind)
+        );
+    }
 
     #[test]
     fn launches_land_on_the_message_once() {

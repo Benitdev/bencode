@@ -14,12 +14,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui::{Context, Subscription};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use crate::app::BenCodeApp;
 use crate::app_cli::server::{self, AppCall};
-use bencode_core::harness::{AppAccess, HarnessKind, catalog};
+use bencode_core::harness::AppAccess;
+
+mod models;
 
 /// MonoCode `APP_TURN_INACTIVE`.
 const TURN_INACTIVE: &str = "BenCode app access is inactive: it works only during a bot's \
@@ -245,18 +247,7 @@ impl BenCodeApp {
             }
             "soul" | "memory" => self.bot_file_call(caller, &action, input, call, cx),
             "notes" => self.notes_call(caller, &action, &input, call, cx),
-            "models" => {
-                // What a thread it starts would list: its project's accounts.
-                let cwd = self
-                    .sessions
-                    .iter()
-                    .find(|s| s.id == caller.session)
-                    .map(|s| s.cwd.clone())
-                    .unwrap_or_default();
-                call.answer(models_listing(&self.harnesses, |kind| {
-                    self.project_account_id(kind, &cwd)
-                }))
-            }
+            "models" => self.list_bot_models(caller, call, cx),
             "habits" if !caller.own => {
                 call.fail("Only a bot's own conversation can manage its habits", true)
             }
@@ -371,49 +362,4 @@ impl BenCodeApp {
             },
         );
     }
-}
-
-/// MonoCode `models.list`: the permission modes and every harness's
-/// models with their settings, from the catalog of `account_for`'s account.
-fn models_listing(
-    installed: &[bencode_core::harness::HarnessInfo],
-    account_for: impl Fn(HarnessKind) -> String,
-) -> Value {
-    let modes: Vec<Value> = crate::ui::composer::permission_modes()
-        .iter()
-        .map(|(mode, label, hint, _)| json!({ "id": mode.id(), "label": label, "description": hint }))
-        .collect();
-    let harnesses: Vec<Value> = crate::harness::ALL_HARNESSES
-        .iter()
-        .map(|kind: &HarnessKind| {
-            let available = installed
-                .iter()
-                .any(|info| info.id == kind.id() && info.available);
-            let account = account_for(*kind);
-            let models: Vec<Value> = catalog::models_for_account(*kind, Some(&account))
-                .iter()
-                .map(|model| {
-                    let settings: Vec<Value> = model
-                        .settings
-                        .iter()
-                        .map(|setting| {
-                            json!({
-                                "id": setting.id,
-                                "label": setting.label,
-                                "default": setting.default,
-                                "options": setting
-                                    .options
-                                    .iter()
-                                    .map(|(value, label)| json!({ "value": value, "label": label }))
-                                    .collect::<Vec<_>>(),
-                            })
-                        })
-                        .collect();
-                    json!({ "id": model.key, "name": model.label, "settings": settings })
-                })
-                .collect();
-            json!({ "id": kind.id(), "available": available, "models": models })
-        })
-        .collect();
-    json!({ "runtimeModes": modes, "harnesses": harnesses })
 }

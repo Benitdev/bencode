@@ -326,9 +326,9 @@ pub struct BenCodeApp {
     pub session_folders: std::collections::BTreeMap<String, Vec<session_folders::SessionFolder>>,
     pub recent_models: Vec<String>,
     pub last_model_settings: serde_json::Map<String, serde_json::Value>,
-    /// Model catalog probes per `(harness, account_id)`: `None` while one
-    /// runs, else when the next one may.
-    pub catalog_probes: HashMap<(crate::harness::HarnessKind, String), Option<std::time::Instant>>,
+    /// Running probes and cooldowns per harness and provider account.
+    pub(crate) catalog_probes:
+        HashMap<(crate::harness::HarnessKind, String), model_catalog::CatalogProbe>,
     /// Running probes whose answer is out of date before it lands (the
     /// sign-in or the CLI changed meanwhile): dropped, and asked again.
     pub catalog_stale: std::collections::HashSet<(crate::harness::HarnessKind, String)>,
