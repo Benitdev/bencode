@@ -13,7 +13,7 @@ use bencode_ui::primitives::{Backdrop, Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
     AnyElement, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::*, relative,
+    StatefulInteractiveElement, Styled, div, prelude::*,
 };
 
 use crate::app::BenCodeApp;
@@ -25,6 +25,7 @@ use crate::ui::settings_appearance::ColorScope;
 use crate::ui::settings_parts::{SettingsGroup, SettingsPage, SettingsRow, icon_tile};
 use crate::ui::sidebar_popovers::pretty_path;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::{motion, picker};
 
 const DIALOG_WIDTH: f32 = 980.0;
 const DIALOG_HEIGHT: f32 = 720.0;
@@ -227,7 +228,11 @@ impl BenCodeApp {
     /// The Settings dialog, while `settings_open` is set. Full-window: in
     /// `BenCodeApp::render`'s `dialogs` list ahead of confirmations it can
     /// open.
-    pub(crate) fn render_settings_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_settings_dialog(
+        &self,
+        window: &gpui::Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.settings_open {
             return None;
         }
@@ -244,7 +249,7 @@ impl BenCodeApp {
                 this.close_settings(cx);
             }));
         let page = div()
-            .id("settings-page")
+            .id(("settings-page", self.settings_tab as usize))
             .size_full()
             .overflow_y_scroll()
             .child(
@@ -253,7 +258,10 @@ impl BenCodeApp {
                     .px_6()
                     .pt_5()
                     .pb_10()
-                    .child(self.render_settings_page(cx)),
+                    .child(self.render_settings_page(cx))
+                    .map(|page| {
+                        motion::page(page, ("settings-content", self.settings_tab as usize), cx)
+                    }),
             );
         let card =
             div()
@@ -261,9 +269,9 @@ impl BenCodeApp {
                 .relative()
                 .flex()
                 .w(px(DIALOG_WIDTH))
-                .max_w(relative(0.94))
+                .max_w(window.viewport_size().width * 0.94)
                 .h(px(DIALOG_HEIGHT))
-                .max_h(relative(0.88))
+                .max_h(window.viewport_size().height * 0.88)
                 .overflow_hidden()
                 .rounded(px(16.0))
                 .border_1()
@@ -281,7 +289,10 @@ impl BenCodeApp {
                         .h_full()
                         .child(self.render_settings_header(cx))
                         .child(div().flex_1().min_h_0().child(
-                            crate::ui::scrollbar::Scrolled::new("settings-page-scrollbar", page),
+                            crate::ui::scrollbar::Scrolled::new(
+                                ("settings-page-scrollbar", self.settings_tab as usize),
+                                page,
+                            ),
                         )),
                 )
                 .child(
@@ -294,7 +305,7 @@ impl BenCodeApp {
         Some(
             Backdrop::new("settings-scrim")
                 .on_dismiss(close)
-                .child(card)
+                .child(motion::dialog(card, "settings-enter", cx))
                 .into_any_element(),
         )
     }
@@ -313,7 +324,7 @@ impl BenCodeApp {
                         .pb_1()
                         .text_size(Text::Sm.px())
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(fg.ink(Ink::Faint))
+                        .text_color(fg.ink(Ink::Muted))
                         .child(*label),
                 )
                 .children(tabs.iter().map(|&tab| {
@@ -334,6 +345,7 @@ impl BenCodeApp {
             .flex_none()
             .w(px(NAV_WIDTH))
             .h_full()
+            .bg(fg.fill(Fill::Faint))
             .border_r_1()
             .border_color(fg.fill(Fill::Line))
             .child(
@@ -1032,17 +1044,16 @@ fn nav_row(
         .text_size(Text::Md.px())
         .text_color(ink)
         .cursor_pointer()
-        .map(|el| {
-            if active {
-                el.bg(fg.fill(Fill::Selected))
-            } else {
-                el.hover(move |s| s.bg(fg.fill(Fill::Hover)).text_color(fg))
-            }
-        })
+        .map(|el| picker::selection(el, active, cx))
+        .when(active, |el| el.font_weight(FontWeight::MEDIUM))
         .child(
             Icon::new(icon)
                 .size(IconSize::Sm)
-                .color(ink.opacity(if active { 0.9 } else { 0.7 }))
+                .color(if active {
+                    cx.theme().colors.accent
+                } else {
+                    ink.opacity(0.7)
+                })
                 .group_hover_color(id, fg),
         )
         .child(div().min_w_0().flex_1().truncate().child(label))

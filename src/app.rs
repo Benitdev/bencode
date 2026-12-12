@@ -1986,7 +1986,7 @@ impl Render for BenCodeApp {
         // hides while one is open. Settings comes first so confirmations and
         // sub-dialogs opened from it draw above it.
         let dialogs: Vec<AnyElement> = [
-            any_elements(self.render_settings_dialog(cx)),
+            any_elements(self.render_settings_dialog(window, cx)),
             any_elements(self.render_link_dialog(cx)),
             any_elements(self.render_browser_sign_in(cx)),
             any_elements(self.render_session_dialog(cx)),
@@ -2001,7 +2001,7 @@ impl Render for BenCodeApp {
             any_elements(self.render_machine_removal(cx)),
             any_elements(self.render_remote_folder_dialog(cx)),
             any_elements(self.render_worktree_creation(cx)),
-            any_elements(self.render_search_dialog(cx)),
+            any_elements(self.render_search_dialog(window, cx)),
             any_elements(self.render_quick_open(cx)),
             any_elements(self.render_definition_picker(cx)),
             any_elements(self.render_lightbox(cx)),

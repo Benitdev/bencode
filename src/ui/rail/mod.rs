@@ -20,7 +20,7 @@ mod state;
 mod update;
 pub(crate) mod widgets;
 
-pub(crate) use update::APP_ICON;
+pub(crate) use update::app_icon;
 
 use std::cell::Cell;
 use std::rc::Rc;

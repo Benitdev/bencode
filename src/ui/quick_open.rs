@@ -13,12 +13,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bencode_ui::primitives::Icon;
-use bencode_ui::theme::{ActiveTheme, IconSize};
+use bencode_ui::buttons::SegmentedControl;
+use bencode_ui::primitives::{Icon, IconName};
+use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use bencode_ui::typography::KbdCombo;
 use gpui::{
     AnyElement, Context, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, StyledText, Window, deferred, div, prelude::*,
+    ParentElement, ScrollStrategy, SharedString, Styled, StyledText, UniformListScrollHandle,
+    Window, deferred, div, prelude::*, uniform_list,
 };
 
 use crate::app::BenCodeApp;
@@ -27,13 +29,25 @@ use crate::app::command_catalog::{PaletteCommand, Scope, palette};
 use crate::ui::composer::focus_later;
 use crate::ui::file_tree::resolve_entry_icon;
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, SearchField, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+use crate::ui::{motion, picker, scrollbar};
 
 /// MonoCode `MAX_RECENTS`, `MAX_RESULTS`.
 const MAX_RECENTS: usize = 30;
 const MAX_RESULTS: usize = 80;
-const PICKER_WIDTH: f32 = 560.0;
-const LIST_MAX_HEIGHT: f32 = 380.0;
+const PICKER_WIDTH: f32 = 600.0;
+const ROW_HEIGHT: f32 = 36.0;
+const VISIBLE_ROWS: usize = 10;
+
+/// Keep the query in the field when switching modes. The leading > is
+/// still editable, just as when opening the palette with ⇧⌘P.
+fn toggle_mode(query: &str) -> String {
+    let trimmed = query.trim_start();
+    match trimmed.strip_prefix('>') {
+        Some(command) => command.trim_start_matches(['>', ' ', '\t']).to_string(),
+        None => format!(">{query}"),
+    }
+}
 
 /// A fuzzy hit: its score and the matched character indices.
 #[derive(Clone, Debug, PartialEq)]
@@ -360,7 +374,7 @@ pub struct QuickOpen {
     pub open: bool,
     pub active: usize,
     /// The list's scroll, so the highlighted row stays in view.
-    scroll: gpui::ScrollHandle,
+    scroll: UniformListScrollHandle,
     /// Files picked here, newest first (MonoCode `rememberOpenedFile`).
     recents: Vec<String>,
     /// A file picked from the keyboard, opened on the next frame (opening
@@ -489,26 +503,37 @@ impl BenCodeApp {
 
     pub fn on_quick_open_query_changed(&mut self, cx: &mut Context<Self>) {
         self.quick_open.active = 0;
-        self.quick_open.scroll.set_offset(gpui::Point::default());
+        self.quick_open
+            .scroll
+            .scroll_to_item_strict(0, ScrollStrategy::Top);
         cx.notify();
     }
 
-    /// ↑/↓ wrap, Enter picks, Esc closes, Tab is swallowed.
+    fn toggle_quick_open_mode(&mut self, cx: &mut Context<Self>) {
+        self.quick_open_input.update(cx, |input, cx| {
+            input.set_text(toggle_mode(input.text()), cx);
+        });
+    }
+
+    /// ↑/↓ wrap, Enter picks, Esc closes, Tab switches files and commands.
     pub fn quick_open_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let count = self.quick_open_results(cx).len();
         match key {
-            "down" | "up" if count > 0 => {
+            "down" | "up" => {
+                let count = self.quick_open_results(cx).len();
+                if count == 0 {
+                    return true;
+                }
                 let step = if key == "down" { 1 } else { count - 1 };
                 self.quick_open.active = (self.quick_open.active + step) % count;
                 self.quick_open
                     .scroll
-                    .scroll_to_item(self.quick_open.active);
+                    .scroll_to_item(self.quick_open.active, ScrollStrategy::Nearest);
             }
             "enter" => self.quick_open_pick(self.quick_open.active, cx),
             "escape" => {
                 self.close_quick_open(cx);
             }
-            "tab" | "up" | "down" => {}
+            "tab" => self.toggle_quick_open_mode(cx),
             _ => return false,
         }
         cx.notify();
@@ -584,7 +609,7 @@ impl BenCodeApp {
                     })
                 } else if files.is_empty() {
                     Some(if self.quick_open_query(cx).trim().is_empty() {
-                        "Type a file name to search"
+                        "Type a file name or path to search"
                     } else {
                         "No matching files"
                     })
@@ -599,21 +624,100 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let highlighted = index == self.quick_open.active;
         div()
-            .id(SharedString::from(format!("quick-open-{index}")))
+            .id(("quick-open-row", index))
+            .w_full()
             .flex()
             .items_center()
             .gap_2()
-            .h(px(32.0))
-            .px_2()
-            .rounded(px(6.0))
-            .text_size(Text::Lg.px())
+            .h(px(ROW_HEIGHT))
+            .px_3()
+            .rounded(px(8.0))
+            .text_size(Text::Md.px())
             .text_color(colors.fg)
             .cursor_pointer()
-            .ghost_surface(highlighted, colors.fg)
+            .map(|el| picker::selection(el, highlighted, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.quick_open_pick(index, cx);
                 this.open_pending_quick_open(window, cx);
             }))
+    }
+
+    fn render_quick_open_row(
+        &self,
+        results: &Results,
+        ix: usize,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = &cx.theme().colors;
+        match results {
+            Results::Files(files) => {
+                let (path, hit) = &files[ix];
+                let (dir, name) = path
+                    .rsplit_once('/')
+                    .map_or(("", path.as_str()), |(d, n)| (d, n));
+                let name_offset = if dir.is_empty() {
+                    0
+                } else {
+                    dir.chars().count() + 1
+                };
+                let name_hits: Vec<usize> = hit
+                    .positions
+                    .iter()
+                    .filter(|p| **p >= name_offset)
+                    .map(|p| p - name_offset)
+                    .collect();
+                let dir_hits: Vec<usize> = hit
+                    .positions
+                    .iter()
+                    .copied()
+                    .filter(|p| *p < name_offset)
+                    .collect();
+                let icon = resolve_entry_icon(name, false, false);
+                self.quick_open_row(ix, cx)
+                    .child(icon.size(IconSize::Sm))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(match_text(name, &name_hits, cx)),
+                    )
+                    .when(!dir.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .max_w(px(PICKER_WIDTH * 0.45))
+                                .truncate()
+                                .font_family(cx.theme().mono_family.clone())
+                                .text_size(Text::Sm.px())
+                                .text_color(colors.fg.ink(Ink::Muted))
+                                .child(match_text(dir, &dir_hits, cx)),
+                        )
+                    })
+                    .into_any_element()
+            }
+            Results::Commands(commands) => {
+                let (command, hit) = &commands[ix];
+                let command = &self.palette_commands()[*command];
+                self.quick_open_row(ix, cx)
+                    .child(Icon::new(command.icon).size(IconSize::Sm).color(
+                        if ix == self.quick_open.active {
+                            colors.accent
+                        } else {
+                            colors.fg.ink(Ink::Secondary)
+                        },
+                    ))
+                    .child(div().flex_1().min_w_0().truncate().child(match_text(
+                        &command.label,
+                        &hit.positions,
+                        cx,
+                    )))
+                    .when_some(command.keys.as_deref(), |el, keys| {
+                        el.child(div().flex_none().child(KbdCombo::new(keys)))
+                    })
+                    .into_any_element()
+            }
+        }
     }
 
     pub fn render_quick_open(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -622,149 +726,150 @@ impl BenCodeApp {
         }
         let colors = &cx.theme().colors;
         let results = self.quick_open_results(cx);
-        let results = &*results;
-        let empty = self.quick_open_empty(results, cx);
-        let palette = matches!(results, Results::Commands(_));
-        let rows: Vec<AnyElement> = match results {
-            Results::Files(files) => files
-                .iter()
-                .enumerate()
-                .map(|(ix, (path, hit))| {
-                    let (dir, name) = path
-                        .rsplit_once('/')
-                        .map_or(("", path.as_str()), |(d, n)| (d, n));
-                    let name_offset = if dir.is_empty() {
-                        0
-                    } else {
-                        dir.chars().count() + 1
-                    };
-                    let name_hits: Vec<usize> = hit
-                        .positions
-                        .iter()
-                        .filter(|p| **p >= name_offset)
-                        .map(|p| p - name_offset)
-                        .collect();
-                    let dir_hits: Vec<usize> = hit
-                        .positions
-                        .iter()
-                        .copied()
-                        .filter(|p| *p < dir.chars().count())
-                        .collect();
-                    let icon = resolve_entry_icon(name, false, false);
-                    self.quick_open_row(ix, cx)
-                        .child(icon.size(IconSize::Sm))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .child(match_text(name, &name_hits, cx)),
-                        )
-                        .when(!dir.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .min_w_0()
-                                    .max_w(px(PICKER_WIDTH * 0.45))
-                                    .truncate()
-                                    .font_family(cx.theme().mono_family.clone())
-                                    .text_size(Text::Sm.px())
-                                    .text_color(colors.fg.ink(Ink::Muted))
-                                    .child(match_text(dir, &dir_hits, cx)),
-                            )
-                        })
-                        .into_any_element()
-                })
-                .collect(),
-            Results::Commands(commands) => commands
-                .iter()
-                .enumerate()
-                .map(|(ix, (command, hit))| {
-                    let command = &self.palette_commands()[*command];
-                    self.quick_open_row(ix, cx)
-                        .child(
-                            Icon::new(command.icon)
-                                .size(IconSize::Sm)
-                                .color(colors.fg.ink(Ink::Secondary)),
-                        )
-                        .child(div().flex_1().min_w_0().truncate().child(match_text(
-                            &command.label,
-                            &hit.positions,
-                            cx,
-                        )))
-                        .when_some(command.keys.as_deref(), |el, keys| {
-                            el.child(div().flex_none().child(KbdCombo::new(keys)))
-                        })
-                        .into_any_element()
-                })
-                .collect(),
+        let palette = matches!(&*results, Results::Commands(_));
+        let empty = self.quick_open_empty(&results, cx);
+        let count = results.len();
+        let query = self.quick_open_query(cx);
+        let mode = SegmentedControl::new(
+            "quick-open-mode",
+            if palette { "commands" } else { "files" },
+        )
+        .size(ControlSize::Sm)
+        .segment("files", "Files", None)
+        .segment("commands", "Commands", None)
+        .on_change(cx.listener(|this, _: &SharedString, window, cx| {
+            this.toggle_quick_open_mode(cx);
+            window.focus(&this.quick_open_input.read(cx).focus_handle(cx), cx);
+        }));
+        let scope = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .child(mode)
+            .child(div().flex_1())
+            .when(empty.is_none(), |el| {
+                let context = if !palette && query.trim().is_empty() {
+                    "Recent files".to_string()
+                } else if !palette && let Some((line, column)) = split_line_suffix(&query).1 {
+                    format!("Line {line}, column {column}")
+                } else {
+                    format!("{} of {count}", self.quick_open.active + 1)
+                };
+                el.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(Text::Sm.px())
+                        .text_color(colors.fg.ink(Ink::Muted))
+                        .child(context),
+                )
+            });
+        let body = if let Some(label) = empty {
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .h(px(82.0))
+                .text_size(Text::Md.px())
+                .text_color(colors.fg.ink(Ink::Secondary))
+                .child(
+                    Icon::new(
+                        if !palette
+                            && self.project_files.loading
+                            && self.project_files.files.is_empty()
+                        {
+                            IconName::Clock
+                        } else if query.trim().is_empty() {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::SearchX
+                        },
+                    )
+                    .size(IconSize::Sm)
+                    .color(colors.fg.ink(Ink::Muted)),
+                )
+                .child(label)
+        } else {
+            // Build only visible rows, including while the card is moving.
+            let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|ix| this.render_quick_open_row(&results, ix, cx))
+                    .collect::<Vec<_>>()
+            });
+            let scroll = &self.quick_open.scroll;
+            let list = uniform_list("quick-open-list", count, rows)
+                .track_scroll(scroll)
+                .size_full()
+                .pl_2()
+                .pr(px(8.0) + scrollbar::gutter(scroll));
+            div()
+                .h(px(ROW_HEIGHT * count.min(VISIBLE_ROWS) as f32))
+                .min_h_0()
+                .mb_2()
+                .child(scrollbar::framed("quick-open-scrollbar", scroll, list))
         };
+        let footer = picker::footer(cx)
+            .when(empty.is_none(), |el| {
+                el.child(picker::hint(&["up", "down"], "Move"))
+                    .child(picker::hint(
+                        &["enter"],
+                        if palette { "Run" } else { "Open" },
+                    ))
+            })
+            .child(picker::hint(
+                &["tab"],
+                if palette {
+                    "Switch to files"
+                } else {
+                    "Switch to commands"
+                },
+            ));
+        let card = div()
+            .id("quick-open-box")
+            .w(px(PICKER_WIDTH))
+            .max_w(gpui::relative(0.94))
+            .max_h(gpui::relative(0.92))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(colors.fg.fill(Fill::Bold))
+            .shadow_2xl()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(crate::ui::frost::dialog_frost(
+                crate::ui::frost::POPOVER_RADIUS,
+                colors.surface,
+                cx,
+            ))
+            .child(picker::field(
+                "quick-open-field",
+                &self.quick_open_input,
+                cx,
+            ))
+            .child(scope)
+            .child(body)
+            .child(footer);
         let dialog = div()
             .id("quick-open")
             .absolute()
             .top(gpui::relative(0.12))
+            .bottom_0()
             .left_0()
             .right_0()
             .flex()
+            .items_start()
             .justify_center()
-            .child(
-                div()
-                    .id("quick-open-box")
-                    .w(px(PICKER_WIDTH))
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(colors.fg.fill(Fill::Strong))
-                    .shadow_lg()
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(crate::ui::frost::dialog_frost(7.0, colors.surface, cx))
-                    .child(
-                        // The app's search field, as Search (⌘K) heads with.
-                        div().pb_1p5().child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .p_1p5()
-                                .border_b_1()
-                                .border_color(colors.border)
-                                .child(
-                                    SearchField::new("quick-open-field", &self.quick_open_input)
-                                        .height(30.0)
-                                        .text(Text::Md, IconSize::Xs),
-                                ),
-                        ),
-                    )
-                    .map(|el| match empty {
-                        Some(label) => el.child(
-                            div()
-                                .px_3()
-                                .pt_1()
-                                .pb_3()
-                                .text_size(Text::Base.px())
-                                .text_color(colors.fg.ink(Ink::Secondary))
-                                .child(label),
-                        ),
-                        None => el.child(
-                            div()
-                                .id(if palette {
-                                    "quick-open-commands"
-                                } else {
-                                    "quick-open-files"
-                                })
-                                .max_h(px(LIST_MAX_HEIGHT))
-                                .track_scroll(&self.quick_open.scroll)
-                                .overflow_y_scroll()
-                                .px_1p5()
-                                .pb_1p5()
-                                .children(rows),
-                        ),
-                    }),
-            );
+            .child(motion::dialog(card, "quick-open-enter", cx));
         Some(
             deferred(
                 div()
                     .id("quick-open-scrim")
+                    .bg(colors.backdrop)
                     .occlude()
                     .absolute()
                     .inset_0()
@@ -785,6 +890,15 @@ impl BenCodeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_modes_preserves_the_search_and_line_target() {
+        for query in ["", "src/app.rs:90:4", "café", "new thread"] {
+            assert_eq!(toggle_mode(&toggle_mode(query)), query);
+        }
+        assert_eq!(toggle_mode("  > open"), "open");
+        assert_eq!(toggle_mode(">>"), "");
+    }
 
     #[test]
     fn fuzzy_needs_every_char_in_order_and_rewards_word_starts() {

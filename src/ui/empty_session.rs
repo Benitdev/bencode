@@ -24,10 +24,10 @@ use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
 /// How long the entrance takes; each part starts a little after the one
 /// above it.
-const ENTRANCE: Duration = Duration::from_millis(720);
-const STAGGER: f32 = 0.14;
+const ENTRANCE: Duration = Duration::from_millis(380);
+const STAGGER: f32 = 0.10;
 /// How far below its place each part starts.
-const RISE: f32 = 10.0;
+const RISE: f32 = 6.0;
 const EMPTY_COMPOSER_WIDTH: f32 = 760.0;
 
 /// A starter prompt under the composer.
@@ -90,6 +90,121 @@ fn part_progress(delta: f32, step: usize) -> f32 {
 }
 
 impl BenCodeApp {
+    /// The last tab closed, or a project with no threads yet. Use the
+    /// installed commands so clicks and keyboard shortcuts do the same work.
+    pub(super) fn render_workspace_start(&self, cx: &Context<Self>) -> impl IntoElement {
+        use crate::app::commands as cmd;
+        use bencode_ui::typography::KbdCombo;
+
+        let colors = &cx.theme().colors;
+        let fg = colors.fg;
+        let accent = colors.accent;
+        let project = std::path::Path::new(&self.current_cwd)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| *name != "~")
+            .unwrap_or("BenCode")
+            .to_string();
+        let action = |name: &'static str, icon, command: Box<dyn gpui::Action>| {
+            let keys = cx
+                .key_bindings()
+                .borrow()
+                .bindings_for_action(command.as_ref())
+                .rev()
+                .find_map(|binding| {
+                    cmd::chord_for(std::slice::from_ref(binding), command.as_ref(), None)
+                });
+            let primary = command.partial_eq(&cmd::NewThread);
+            div()
+                .id(name)
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_3()
+                .h(px(42.0))
+                .px_3()
+                .rounded(px(10.0))
+                .cursor_pointer()
+                .text_size(Text::Md.px())
+                .text_color(fg.ink(Ink::Body))
+                .hover(move |s| {
+                    let fill = if primary {
+                        accent.opacity(0.22)
+                    } else {
+                        fg.fill(Fill::Hover)
+                    };
+                    s.bg(fill).text_color(fg)
+                })
+                .when(primary, |el| {
+                    el.mb_1()
+                        .font_weight(FontWeight::MEDIUM)
+                        .bg(accent.fill(Fill::Bold))
+                        .text_color(fg)
+                })
+                .active(move |s| s.bg(accent.opacity(0.26)))
+                .on_click(move |_, window, cx| window.dispatch_action(command.boxed_clone(), cx))
+                .child(Icon::new(icon).size(IconSize::Sm).color(if primary {
+                    accent
+                } else {
+                    fg.ink(Ink::Secondary)
+                }))
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .when_some(keys, |el, keys| el.child(KbdCombo::new(&keys)))
+        };
+        let start = div()
+            .flex_none()
+            .w_full()
+            .max_w(px(372.0))
+            .my_auto()
+            .mx_auto()
+            .p_5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .mb_5()
+                    .child(crate::ui::rail::app_icon(52.0))
+                    .child(
+                        div()
+                            .max_w_full()
+                            .truncate()
+                            .text_size(Text::Title.px())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
+                            .child(project),
+                    ),
+            )
+            .child(action(
+                "New Thread",
+                IconName::SquarePen,
+                Box::new(cmd::NewThread),
+            ))
+            .child(action("Search", IconName::Search, Box::new(cmd::Search)))
+            .child(action(
+                "Go to File",
+                IconName::File,
+                Box::new(cmd::GoToFile),
+            ))
+            .child(action(
+                "Command Palette",
+                IconName::Terminal,
+                Box::new(cmd::CommandPalette),
+            ));
+        div()
+            .id("workspace-start")
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_y_scroll()
+            .child(crate::ui::motion::dialog(
+                start,
+                "workspace-start-enter",
+                cx,
+            ))
+    }
+
     /// The centred composer of a thread with no message yet. A pane without
     /// focus shows it too, with its thread's draft in place of the prompt.
     pub(crate) fn render_empty_session(
@@ -292,13 +407,21 @@ impl BenCodeApp {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .h(px(28.0))
+                    .h(px(30.0))
                     .px(px(10.0))
-                    .rounded(px(7.0))
+                    .rounded(px(9.0))
+                    .bg(colors.fg.fill(Fill::Faint))
+                    .border_1()
+                    .border_color(colors.fg.fill(Fill::Line))
                     .text_size(Text::Base.px())
                     .text_color(colors.fg.ink(Ink::Body))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg).text_color(colors.fg))
+                    .hover(move |s| {
+                        s.bg(hover_bg)
+                            .border_color(colors.accent.opacity(0.36))
+                            .text_color(colors.fg)
+                    })
+                    .active(move |s| s.bg(colors.accent.fill(Fill::Bold)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         // The prompt belongs to the focused pane: this one
                         // takes it first.
@@ -317,7 +440,7 @@ impl BenCodeApp {
             });
         div()
             .relative()
-            .mt(px(4.0))
+            .mt(px(12.0))
             .px(px(16.0))
             .flex()
             .flex_wrap()

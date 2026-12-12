@@ -17,7 +17,7 @@ const OMEGA: f32 = 6.91 / DAMPING;
 
 /// `base`, or one millisecond under reduced motion.
 pub fn duration(base: Duration, cx: &App) -> Duration {
-    if cx.theme().reduced_motion {
+    if cx.reduce_motion() || cx.theme().reduced_motion {
         Duration::from_millis(1)
     } else {
         base

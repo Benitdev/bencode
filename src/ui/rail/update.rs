@@ -20,14 +20,18 @@ use crate::ui::icons::ExtraIcon;
 use crate::ui::scale::px;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
-/// MonoCode's `/monocode.png` beside "Updated to" (and in the floating
-/// chat when its Bot is gone): BenCode's own icon.
-pub(crate) static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
-    Arc::new(Image::from_bytes(
-        ImageFormat::Png,
-        include_bytes!("../../../assets/app-icon.png").to_vec(),
-    ))
-});
+/// Share the bundled 64px icon between the rail, workspace and floating chat.
+pub(crate) fn app_icon(size: f32) -> gpui::Img {
+    static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../assets/app-icon.png").to_vec(),
+        ))
+    });
+    img(ICON.clone())
+        .size(px(size))
+        .object_fit(gpui::ObjectFit::Contain)
+}
 
 impl BenCodeApp {
     /// The footer, or nothing when neither part has anything to show.
@@ -96,7 +100,7 @@ impl BenCodeApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(img(APP_ICON.clone()).size(px(16.0))),
+                    .child(app_icon(16.0)),
             )
             .child(
                 div()

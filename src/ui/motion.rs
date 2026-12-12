@@ -1,4 +1,47 @@
-//! CSS timing curves for animations ported from MonoCode.
+//! One-shot entrances and CSS timing curves for animations ported from MonoCode.
+
+use bencode_ui::motion::{BASE, FAST, ease_out_cubic};
+use gpui::{Animation, AnimationExt, AnyElement, App, ElementId, IntoElement, Styled};
+
+use crate::ui::scale::px;
+
+/// Lift a dialog into place once. Keep the same key as its contents update.
+pub(super) fn dialog(
+    card: impl Styled + IntoElement + 'static,
+    id: &'static str,
+    cx: &App,
+) -> AnyElement {
+    enter(card, id.into(), BASE, 6.0, cx)
+}
+
+/// Switch just the contents, keeping the surrounding controls stationary.
+pub(super) fn page(
+    content: impl Styled + IntoElement + 'static,
+    id: impl Into<ElementId>,
+    cx: &App,
+) -> AnyElement {
+    enter(content, id.into(), FAST, 3.0, cx)
+}
+
+fn enter(
+    element: impl Styled + IntoElement + 'static,
+    id: ElementId,
+    duration: std::time::Duration,
+    travel: f32,
+    cx: &App,
+) -> AnyElement {
+    if crate::ui::spinner::still(cx) {
+        return element.into_any_element();
+    }
+    element
+        .relative()
+        .with_animation(
+            id,
+            Animation::new(duration).with_easing(ease_out_cubic),
+            move |el, t| el.opacity(0.55 + 0.45 * t).top(px(travel * (1.0 - t))),
+        )
+        .into_any_element()
+}
 
 /// CSS `cubic-bezier(x1, y1, x2, y2)` as a GPUI easing: progress at time
 /// `t` (0..1), found by bisecting the curve's x.

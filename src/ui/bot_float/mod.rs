@@ -1188,10 +1188,7 @@ impl BotFloat {
         let mark = match bot {
             Some(bot) => figure_still(bot.figure, 48.0, bot.color),
             // MonoCode `/monocode.png` at `size-18`.
-            None => gpui::img(crate::ui::rail::APP_ICON.clone())
-                .size(px(72.0))
-                .object_fit(gpui::ObjectFit::Contain)
-                .into_any_element(),
+            None => crate::ui::rail::app_icon(72.0).into_any_element(),
         };
         div()
             .flex()

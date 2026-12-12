@@ -75,12 +75,7 @@ impl BenCodeApp {
             return self
                 .glass(cx)
                 .card(shell, cx)
-                .justify_center()
-                .items_center()
-                .child(
-                    EmptyState::new("no-thread", IconName::MessageSquare, "No thread selected")
-                        .body("Pick a thread in the navigator or start a new one."),
-                );
+                .child(self.render_workspace_start(cx));
         };
         shell.child(self.render_layout_node(&layout, cx))
     }

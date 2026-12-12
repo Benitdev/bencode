@@ -23,7 +23,7 @@ use bencode_ui::data_display::Tag;
 use bencode_ui::feedback::EmptyState;
 use bencode_ui::primitives::{Backdrop, Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
-use bencode_ui::typography::Kbd;
+
 use gpui::{
     AnyElement, Context, Focusable, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
     ListAlignment, ListState, MouseButton, ParentElement, SharedString, StatefulInteractiveElement,
@@ -42,7 +42,8 @@ use crate::ui::file_tree::resolve_entry_icon;
 use crate::ui::provider_icon::HarnessIcon;
 use crate::ui::quick_open::split_line_suffix;
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, SearchField, Status, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, Status, Text, Tone as _};
+use crate::ui::{motion, picker};
 
 const DIALOG_WIDTH: f32 = 680.0;
 const DIALOG_HEIGHT: f32 = 540.0;
@@ -353,7 +354,11 @@ impl BenCodeApp {
         self.search_modal_input.read(cx).text().trim().is_empty()
     }
 
-    pub(crate) fn render_search_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn render_search_dialog(
+        &self,
+        window: &gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.search.open {
             return None;
         }
@@ -363,20 +368,25 @@ impl BenCodeApp {
             .flex()
             .flex_col()
             .w(px(DIALOG_WIDTH))
+            .max_w(window.viewport_size().width * 0.94)
             .h(px(DIALOG_HEIGHT))
-            .max_h(gpui::relative(0.8))
+            .max_h(window.viewport_size().height * 0.8)
             .overflow_hidden()
             .rounded(px(12.0))
             .border_1()
             .border_color(colors.fg.fill(Fill::Bold))
-            .shadow_lg()
+            .shadow_2xl()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(crate::ui::frost::dialog_frost(
                 crate::ui::frost::POPOVER_RADIUS,
                 colors.surface,
                 cx,
             ))
-            .child(self.render_search_field(cx))
+            .child(picker::field(
+                "search-modal-field",
+                &self.search_modal_input,
+                cx,
+            ))
             .child(self.render_search_scopes(cx))
             .child(
                 div()
@@ -394,30 +404,9 @@ impl BenCodeApp {
                 .on_dismiss(app_callback(cx, |this, cx| {
                     this.close_search_modal(cx);
                 }))
-                .child(panel)
+                .child(motion::dialog(panel, "search-enter", cx))
                 .into_any_element(),
         )
-    }
-
-    /// The app's search field (the navigator's), at a dialog's size: its
-    /// ring and brighter icon say it has the keyboard.
-    fn render_search_field(&self, cx: &Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .h(px(52.0))
-            .px_2p5()
-            .border_b_1()
-            .border_color(cx.theme().colors.border)
-            .child(
-                SearchField::new("search-modal-field", &self.search_modal_input)
-                    .height(36.0)
-                    .radius(8.0)
-                    .text(Text::Lg, IconSize::Sm),
-            )
-            .child(Kbd::new("escape"))
     }
 
     /// The kinds, each with how many matched.
@@ -451,7 +440,9 @@ impl BenCodeApp {
 
     fn render_search_results(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.search.rows.is_empty() {
-            let empty = if self.search_query_empty(cx) {
+            let empty = if self.search.searching.is_some() {
+                EmptyState::new("search-busy", IconName::Search, "Searching…")
+            } else if self.search_query_empty(cx) {
                 EmptyState::new(
                     "search-idle",
                     IconName::Search,
@@ -460,10 +451,10 @@ impl BenCodeApp {
                 .body("Words match titles, projects and what was said.")
             } else if self.search.scope == SearchScope::All {
                 EmptyState::new("search-none", IconName::SearchX, "No results")
-                    .body("Try fewer or other words.")
+                    .body("Try a shorter name or fewer words.")
             } else {
                 EmptyState::new("search-none", IconName::SearchX, "No results here")
-                    .body("Tab back to All to look everywhere.")
+                    .body("Select All to search across threads, files and projects.")
             };
             return div().pt_12().child(empty).into_any_element();
         }
@@ -529,13 +520,35 @@ impl BenCodeApp {
                 )
             })
             .child(div().flex_1())
-            .when(!recent && total > shown, |el| {
-                el.child(
-                    div()
-                        .text_color(fg.ink(Ink::Muted))
-                        .child(format!("{} more", total - shown)),
-                )
-            })
+            .when(
+                !recent && total > shown && self.search.searching.is_none(),
+                |el| {
+                    el.child(
+                        div()
+                            .id(("search-more", kind as usize))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .rounded(px(5.0))
+                            .px_1p5()
+                            .text_color(fg.ink(Ink::Secondary))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(fg.fill(Fill::Hover)).text_color(fg))
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.set_search_scope(kind, cx)),
+                            )
+                            .child(format!("{} more", total - shown))
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(IconSize::Xs)
+                                    .color(fg.ink(Ink::Muted)),
+                            ),
+                    )
+                },
+            )
             .into_any_element()
     }
 
@@ -615,16 +628,10 @@ impl BenCodeApp {
             .items_center()
             .gap_3()
             .h(px(ROW_HEIGHT))
-            .px_2()
+            .px_3()
             .rounded(px(8.0))
             .cursor_pointer()
-            .map(|el| {
-                if active {
-                    el.bg(fg.fill(Fill::Selected))
-                } else {
-                    el.hover(|s| s.bg(fg.fill(Fill::Hover)))
-                }
-            })
+            .map(|el| picker::selection(el, active, cx))
             .on_click(cx.listener(move |this, _, window, cx| this.open_search_hit(ix, window, cx)))
             .child(tile)
             .child(
@@ -648,39 +655,36 @@ impl BenCodeApp {
     fn render_search_hints(&self, cx: &Context<Self>) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
-        let hint = |keys: &[&str], label: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .children(keys.iter().map(|k| Kbd::new(k)))
-                .child(div().text_color(fg.ink(Ink::Muted)).child(label))
-        };
         let file = matches!(
             self.search.active_hit().map(|h| &h.kind),
             Some(HitKind::File { .. })
         );
         let count = self.search.found.total(self.search.scope);
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_5()
-            .h(px(34.0))
-            .px_4()
-            .border_t_1()
-            .border_color(colors.border)
-            .text_size(Text::Sm.px())
-            .child(hint(&["up", "down"], "Move"))
-            .child(hint(&["enter"], "Open"))
-            .when(file, |el| el.child(hint(&["secondary-enter"], "Mention")))
-            .child(hint(&["tab"], "Scope"))
+        picker::footer(cx)
+            .when(self.search.active_hit().is_some(), |el| {
+                el.child(picker::hint(&["up", "down"], "Move"))
+                    .child(picker::hint(&["enter"], "Open"))
+            })
+            .when(file, |el| {
+                el.child(picker::hint(&["secondary-enter"], "Mention"))
+            })
+            .child(picker::hint(&["tab"], "Scope"))
             .child(div().flex_1())
             .when(!self.search_query_empty(cx), |el| {
-                el.child(div().text_color(fg.ink(Ink::Faint)).child(match count {
-                    1 => "1 result".to_string(),
-                    n => format!("{n} results"),
-                }))
+                let status = if self.search.searching.is_some() {
+                    "Searching…".to_string()
+                } else if count == 1 {
+                    "1 result".to_string()
+                } else {
+                    format!("{count} results")
+                };
+                el.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(fg.ink(Ink::Muted))
+                        .child(status),
+                )
             })
     }
 }
