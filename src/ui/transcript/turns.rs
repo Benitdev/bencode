@@ -404,6 +404,37 @@ fn dominant_from_counts(counts: &[usize; 5]) -> Option<WorkKind> {
     best.map(|(kind, _)| kind)
 }
 
+// Older ACP transcripts only have the generic title. Keep the raw blocks
+// intact and coalesce only contiguous successes with the same title.
+fn completed_task_action(block: &Block) -> Option<&str> {
+    if block.role != "tool" || tool_kind_name(block) != "other" {
+        return None;
+    }
+    let title = tool_target(block);
+    (matches!(title, "Run manage_task" | "Manage task: status")
+        && tool_state(block) == ToolState::Done)
+        .then_some(title)
+}
+
+pub(super) fn task_run_label(blocks: &[Arc<Block>], ix: usize) -> Option<String> {
+    let title = completed_task_action(&blocks[ix])?;
+    let previous = blocks[..ix]
+        .iter()
+        .rev()
+        .take_while(|b| completed_task_action(b) == Some(title))
+        .count();
+    let label = if title == "Manage task: status" {
+        "Checked task status"
+    } else {
+        "Managed background tasks"
+    };
+    Some(if previous == 0 {
+        label.to_string()
+    } else {
+        format!("{label} ×{}", previous + 1)
+    })
+}
+
 /// MonoCode `buildActivityPhases`: thinking and tool calls group under the
 /// prose that introduced them; each new paragraph after work opens a phase.
 pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
@@ -443,6 +474,14 @@ pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
                 counts = [0; 5];
             }
             let phase = phases.last_mut().expect("opened");
+            if let Some(last) = phase.steps.last_mut()
+                && *last + 1 == ix
+                && let Some(title) = completed_task_action(block)
+                && completed_task_action(&blocks[*last]) == Some(title)
+            {
+                *last = ix;
+                continue;
+            }
             phase.steps.push(ix);
             if is_tool(block)
                 && let Some(slot) = work_kind_slot(tool_kind(block))
@@ -2271,6 +2310,32 @@ mod tests {
             "Worked for 1m 4s"
         );
         assert_eq!(working_duration(None, Some("Opus"), false), "Opus working…");
+    }
+
+    #[test]
+    fn repeated_task_checks_keep_one_step_per_run_and_preserve_errors() {
+        let mut blocks: Vec<_> = (0..55)
+            .map(|_| tool("other", "Run manage_task", "completed"))
+            .collect();
+        blocks.extend([
+            tool("other", "Run manage_task", "failed"),
+            tool("other", "Manage task: status", "completed"),
+            tool("other", "Manage task: status", "completed"),
+            tool("other", "Manage task: kill", "completed"),
+            tool("other", "Run manage_task", "completed"),
+            tool("other", "Run manage_task", "in_progress"),
+        ]);
+        let phases = build_phases(&blocks, &(0..blocks.len()).collect::<Vec<_>>());
+        assert_eq!(phases[0].steps, [54, 55, 57, 58, 59, 60]);
+        assert_eq!(
+            task_run_label(&blocks, 54).unwrap(),
+            "Managed background tasks ×55"
+        );
+        assert_eq!(
+            task_run_label(&blocks, 57).unwrap(),
+            "Checked task status ×2"
+        );
+        assert_eq!(task_run_label(&blocks, 58), None);
     }
 
     #[test]

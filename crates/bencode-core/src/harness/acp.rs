@@ -1720,8 +1720,17 @@ impl ToolFields {
         ]
         .iter()
         .any(|key| input.get(*key).is_some_and(Value::is_string));
-        if !described && let Some(title) = &self.title {
-            input.insert("description".into(), json!(title));
+        if !described {
+            // agy can supply only a generic title, even for kill and send_input.
+            if (self.title.as_deref() == Some("Run manage_task")
+                || (self.title.is_none() && self.meta_name.as_deref() == Some("manage_task")))
+                && input.get("Action").is_some_and(non_empty)
+            {
+                let label = super::antigravity::tool_label("manage_task", &input);
+                input.insert("description".into(), Value::String(label));
+            } else if let Some(title) = &self.title {
+                input.insert("description".into(), json!(title));
+            }
         }
         Value::Object(input)
     }

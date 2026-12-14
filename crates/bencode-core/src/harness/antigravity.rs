@@ -57,10 +57,13 @@ pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
 // ACP
 // ---------------------------------------------------------------------------
 
-const ACP_BACKGROUND_NOTE: &str = "ACP execution note: This client runs one session/prompt per turn and \
-    does not auto-resume after end_turn. Never end your turn while waiting for a background \
-    command, subagent, schedule, or workflow you started; wait for all tasks to finish (or check \
-    them with manage_task) before giving your final reply.";
+// ACP can drain open tools after end_turn, but cannot ask the model to
+// interpret their results then. Prefer a blocking command over a polling loop.
+const ACP_BACKGROUND_NOTE: &str = "This client does not auto-resume after end_turn. \
+    Prefer blocking execution for commands whose results you need. For background work, \
+    use completion notifications or a blocking wait when available. Avoid repeated status \
+    polling. If checks are necessary, space them out with increasing delays. Verify required \
+    results before your final reply.";
 
 fn acp_session_meta() -> Option<Value> {
     Some(json!({
@@ -465,7 +468,7 @@ fn with_common_keys(name: &str, input: &Value) -> Value {
 }
 
 /// `manage_task` with `Action: kill` reads "Manage task: kill".
-fn tool_label(name: &str, params: &Map<String, Value>) -> String {
+pub(super) fn tool_label(name: &str, params: &Map<String, Value>) -> String {
     let mut label = name.replace('_', " ");
     if let Some(first) = label.get(..1) {
         label = first.to_uppercase() + &label[1..];
@@ -830,7 +833,7 @@ mod tests {
         assert!(
             requests[0]["params"]["_meta"]["antigravity"]["systemPrompt"]["append"]
                 .as_str()
-                .is_some_and(|s| s.contains("manage_task"))
+                .is_some_and(|s| s.contains("blocking execution") && !s.contains("manage_task"))
         );
     }
 
@@ -1407,6 +1410,22 @@ mod tests {
         let replies = sent(&mut parser);
         assert_eq!(replies[0]["id"], "3");
         assert_eq!(replies[0]["result"], json!({ "action": "decline" }));
+    }
+
+    #[test]
+    fn acp_task_actions_survive_generic_titles() {
+        let (mut parser, _) = opened(&acp_request(PermissionPolicy::Auto));
+        for action in ["status", "kill", "send_input"] {
+            let events = parser.parse_line(&update(json!({
+                "sessionUpdate": "tool_call", "toolCallId": action,
+                "kind": "other", "title": "Run manage_task",
+                "rawInput": { "Action": action, "TaskId": "task-1" }
+            })));
+            assert!(events.iter().any(|event| matches!(event,
+                AgentEvent::ToolCallStart { input, .. }
+                    if input["description"] == format!("Manage task: {action}")
+            )));
+        }
     }
 
     #[test]

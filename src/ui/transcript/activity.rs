@@ -933,7 +933,9 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let state = turns::tool_state(block);
         let failed = state == ToolState::Failed;
-        let (verb, target, file) = tool_label(block, trail.cwd);
+        let (verb, target, file) = turns::task_run_label(trail.blocks, ix)
+            .map(|label| (None, label, None))
+            .unwrap_or_else(|| tool_label(block, trail.cwd));
         let key = block.id.clone();
         let detail = turns::tool_detail(block)
             .filter(|_| failed)
