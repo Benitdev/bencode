@@ -38,6 +38,7 @@ pub mod frost;
 pub mod git_changes_panel;
 pub mod git_menus;
 pub mod glass;
+mod harness_sky;
 pub mod harness_update_notice;
 pub mod icons;
 pub mod image_view;

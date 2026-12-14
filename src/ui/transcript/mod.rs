@@ -602,13 +602,18 @@ impl BenCodeApp {
                     let idle = (!running && !still)
                         .then(|| app.idle_figure_wake())
                         .flatten();
+                    // Thread art has a slower cadence than busy marks. Never
+                    // wake the floating chat for a main-window decoration.
+                    let sky = (!running && !still && !busy_marks)
+                        .then(|| crate::ui::harness_sky::next_frame(app.alerts.window_active))
+                        .flatten();
                     let watched = app.alerts.window_active && app.running_thread_in_view();
                     let step = clock_step(
                         running,
                         watched,
                         busy_marks,
                         still,
-                        idle,
+                        idle.into_iter().chain(sky).min(),
                         woken_by_busy,
                         crate::ui::spinner::until_step(crate::ui::spinner::FRAME),
                     );

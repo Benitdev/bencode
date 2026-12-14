@@ -1,8 +1,7 @@
 //! MonoCode `EmptySession`, dressed up: the harness' mark in a soft halo,
 //! a greeting for the time of day, the question over the centred composer,
 //! and starter prompts.
-//! It rises in once when the thread is opened (a one-shot transition; no
-//! loop runs while it sits there).
+//! The sky above the greeting uses the shared mark clock.
 
 use std::time::Duration;
 
@@ -17,6 +16,7 @@ use gpui::{
 use crate::app::BenCodeApp;
 use crate::db::SessionRow;
 use crate::ui::composer::DockProbe;
+use crate::ui::harness_sky::{self, Placement};
 use crate::ui::provider_icon::HarnessIcon;
 use crate::ui::scale::px;
 use crate::ui::theme::harness_color;
@@ -101,12 +101,15 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let dark = cx.theme().is_dark();
         let still = crate::ui::spinner::still(cx);
-        let model = if focused || session.model.is_empty() {
+        // Match the composer even while startup restores the focused tab
+        // and the global default still belongs to another harness.
+        let model = if session.model.is_empty() {
             &self.selected_model
         } else {
             &session.model
         };
         let tint = harness_color(model, colors);
+
         let project = std::path::Path::new(&session.cwd)
             .file_name()
             .and_then(|n| n.to_str())
@@ -196,9 +199,9 @@ impl BenCodeApp {
 
         let starters = self.render_starters(session, focused, cx);
 
-        // Centred by auto margins, not `justify_center`: a pane shorter than
-        // the content scrolls it from the top instead of pushing it up over
-        // the pane's header. The aurora and the pane's probe stay put.
+        // Equal flexible spacers keep the composer centered. The sky uses
+        // only the space left over above it, even as the input grows.
+        let spacer = || div().relative().flex_1().min_h(px(32.));
         div()
             .relative()
             .flex()
@@ -214,11 +217,16 @@ impl BenCodeApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .child(spacer().children(harness_sky::scene(
+                        model,
+                        &session.harness,
+                        Placement::Greeting,
+                        cx,
+                    )))
                     .child(
                         div()
                             .flex_shrink_0()
-                            .my_auto()
-                            .py_12()
+                            .py(px(16.))
                             .child(enter(mark, 0, "mark"))
                             .child(enter(
                                 div().relative().child(hello).child(headline),
@@ -227,7 +235,8 @@ impl BenCodeApp {
                             ))
                             .child(enter(composer, 2, "composer"))
                             .child(enter(starters, 3, "starters")),
-                    ),
+                    )
+                    .child(spacer()),
             )
             .when(focused, |el| {
                 el.child(self.dock_probe_canvas(DockProbe::Pane))

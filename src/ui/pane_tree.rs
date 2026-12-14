@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::app::BenCodeApp;
+use crate::ui::harness_sky::{self, Placement};
 
 /// What a chat pane sits in, which decides its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,16 +126,18 @@ impl BenCodeApp {
             .size_full()
             .min_w_0();
         let pane = self.glass(cx).card(pane, cx);
-        let header = in_split.then(|| {
-            self.sessions
-                .iter()
-                .find(|s| s.id == session_id)
-                .map(|session| self.render_pane_header(session, is_focused, cx))
-        });
+        let session = self.sessions.iter().find(|s| s.id == session_id);
+        let header = session
+            .filter(|_| in_split)
+            .map(|s| self.render_pane_header(s, is_focused, cx));
         let frame = self
             .with_pane_listeners(pane, session_id, cx)
             .children(self.render_chat_background(session_id, false, cx))
-            .children(header.flatten().map(|el| el.into_any_element()));
+            .children(
+                session
+                    .and_then(|s| harness_sky::scene(&s.model, &s.harness, Placement::Corner, cx)),
+            )
+            .children(header.map(|el| el.into_any_element()));
         let transcript = self.regions.transcript_element(session_id, cx);
         let composer = self.regions.composer_element(session_id, cx);
         frame
@@ -319,6 +322,14 @@ impl BenCodeApp {
         let frame = self
             .with_pane_listeners(pane, session_id, cx)
             .children(self.render_chat_background(session_id, empty, cx))
+            .when(!empty, |pane| {
+                pane.children(harness_sky::scene(
+                    &session.model,
+                    &session.harness,
+                    Placement::Corner,
+                    cx,
+                ))
+            })
             .when(place == PaneFrame::InSplit, |el| {
                 el.child(self.render_pane_header(session, is_focused, cx))
             });

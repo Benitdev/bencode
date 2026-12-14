@@ -35,6 +35,8 @@ pub enum Pace {
     /// Steps on every spinner frame (`spinner::FRAME`): spinners, pulses,
     /// shimmers, rings, working figures.
     Busy,
+    /// Decorative thread art. Only advances while the app is active.
+    Sky,
     /// Moves on its own sparse schedule (`idle_figure_wake`): a figure at
     /// rest that blinks, breathes or sparks without an agent running.
     Idle,
@@ -61,6 +63,7 @@ struct Registry {
     /// The shell paints its own marks inline, including menus and dialogs.
     shell_owner: Option<EntityId>,
     shell_busy: bool,
+    shell_sky: bool,
     /// Armed while `start_clock` is sleeping past `spinner::FRAME`, so a
     /// newly drawn `Pace::Busy` mark wakes it at once.
     wake_on_busy: bool,
@@ -72,11 +75,15 @@ struct Registry {
 
 impl Registry {
     fn record_busy(&mut self, owner: EntityId, in_region: bool, pace: Pace) -> bool {
-        if pace != Pace::Busy {
-            return false;
-        }
         let in_shell = self.shell_owner == Some(owner);
-        self.shell_busy |= in_shell;
+        match pace {
+            Pace::Sky => {
+                self.shell_sky |= in_shell;
+                return false;
+            }
+            Pace::Idle => return false,
+            Pace::Busy => self.shell_busy |= in_shell,
+        }
         (in_region || in_shell) && std::mem::take(&mut self.wake_on_busy)
     }
 }
@@ -146,6 +153,7 @@ pub fn begin_shell_frame(owner: EntityId) {
         let mut registry = registry.borrow_mut();
         registry.shell_owner = Some(owner);
         registry.shell_busy = false;
+        registry.shell_sky = false;
     });
 }
 
@@ -159,6 +167,19 @@ pub fn has_busy() -> bool {
                 .values()
                 .flatten()
                 .any(|slot| slot.pace == Pace::Busy)
+    })
+}
+
+/// A normal thread paints inline. A New Thread pane can be cached.
+pub(super) fn has_sky() -> bool {
+    REGISTRY.with(|registry| {
+        let registry = registry.borrow();
+        registry.shell_sky
+            || registry
+                .slots
+                .values()
+                .flatten()
+                .any(|slot| slot.pace == Pace::Sky)
     })
 }
 
@@ -200,7 +221,11 @@ pub fn idle_mark(build: impl Fn(&App) -> AnyElement + 'static, cx: &App) -> AnyE
     mark_at(Pace::Idle, build, cx)
 }
 
-fn mark_at(pace: Pace, build: impl Fn(&App) -> AnyElement + 'static, cx: &App) -> AnyElement {
+pub(super) fn mark_at(
+    pace: Pace,
+    build: impl Fn(&App) -> AnyElement + 'static,
+    cx: &App,
+) -> AnyElement {
     REGISTRY.with(|registry| registry.borrow_mut().created_in_render = true);
     let build: Build = Rc::new(build);
     BusyMark {
@@ -249,6 +274,15 @@ impl Element for BusyMark {
         window: &mut Window,
         cx: &mut App,
     ) -> bool {
+        if self.pace == Pace::Sky {
+            let visible = bounds.intersect(&window.content_mask().bounds);
+            if visible.size.width <= Pixels::ZERO
+                || visible.size.height <= Pixels::ZERO
+                || bounds.size.height < crate::ui::harness_sky::min_height()
+            {
+                return false;
+            }
+        }
         let owner = window.current_view();
         let mut wake = false;
         let left = REGISTRY.with(|registry| {
@@ -435,6 +469,26 @@ mod tests {
         assert!(has_busy());
         forget_region(view);
         assert!(!has_busy());
+    }
+
+    #[test]
+    fn skies_do_not_keep_the_busy_clock_running() {
+        let shell = EntityId::from(9003u64);
+        let pane = EntityId::from(9004u64);
+        begin_shell_frame(shell);
+        REGISTRY.with(|registry| {
+            assert!(!registry.borrow_mut().record_busy(shell, false, Pace::Sky));
+        });
+        assert!(has_sky());
+        assert!(!has_busy());
+        begin_shell_frame(shell);
+        assert!(!has_sky());
+        register_region(pane);
+        push_slot(pane, Pace::Sky);
+        assert!(has_sky());
+        assert!(!has_busy());
+        forget_region(pane);
+        assert!(!has_sky());
     }
 
     #[test]
