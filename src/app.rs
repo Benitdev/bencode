@@ -352,6 +352,7 @@ pub struct BenCodeApp {
     pub question_focus: gpui::FocusHandle,
     /// Where the prompt's `@`s are, for the file icons drawn over them.
     pub mention_marks: Vec<crate::ui::composer::MentionMark>,
+    pub videos: crate::browser::video::Videos,
     /// Pictures open as file pane tabs, by full path.
     pub image_tabs: HashMap<String, crate::ui::image_view::ImageTab>,
     /// The image shown full-window (MonoCode `ImageLightbox`).
@@ -1605,6 +1606,7 @@ impl BenCodeApp {
             window_background: None,
             native_glass: None,
             native_glass_failed: false,
+            videos: Default::default(),
             image_tabs: HashMap::new(),
             lightbox: None,
             lightbox_menu: None,

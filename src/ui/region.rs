@@ -557,6 +557,7 @@ impl BenCodeApp {
             // A group: each pane is a region of its own.
             Region::Chat => div().into_any_element(),
             Region::FilePane => {
+                self.videos.settle(&self.file_pane);
                 self.browser.drawn.set(None);
                 let pane = self.render_file_pane(cx).into_any_element();
                 self.browser.hide_undrawn();
@@ -587,6 +588,7 @@ impl BenCodeApp {
         }
         self.file_pane_drawn = drawn.contains(&Region::FilePane);
         if !self.file_pane_drawn {
+            self.videos.hide();
             self.browser.drawn.set(None);
             self.browser.hide_undrawn();
         }

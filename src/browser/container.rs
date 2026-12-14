@@ -98,7 +98,14 @@ impl Container {
     pub fn fill(&self, page: &wry::WebView) {
         let page = page.webview();
         let page: Id = &*page as *const _ as Id;
+        unsafe { self.attach(page, false) }
+    }
+
+    pub(super) unsafe fn attach(&self, page: Id, add: bool) {
         unsafe {
+            if add {
+                let _: () = msg_send![self.view, addSubview: page];
+            }
             let bounds: Rect = msg_send![self.view, bounds];
             let _: () = msg_send![page, setFrame: bounds];
             let _: () = msg_send![page, setAutoresizingMask: FILL];

@@ -565,6 +565,7 @@ fn entries_for(tab: &PaneTab, store: &CheckpointStore) -> Result<(String, Vec<En
     match tab {
         PaneTab::File { .. }
         | PaneTab::Image { .. }
+        | PaneTab::Video { .. }
         | PaneTab::Browser { .. }
         | PaneTab::FileHistory { .. }
         | PaneTab::WorkItem { .. }

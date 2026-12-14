@@ -18,6 +18,7 @@ pub mod scripts;
 pub mod scripts_ext;
 #[cfg(target_os = "macos")]
 mod snapshot;
+pub mod video;
 
 const MCP_ARG: &str = "--browser-mcp";
 

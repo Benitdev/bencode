@@ -296,6 +296,13 @@ impl BenCodeApp {
             self.sync_selection(cx);
         }
         let abs_path = resolve_path(&self.workspace(cx).cwd, path);
+        if crate::browser::video::is_video(&abs_path) {
+            self.editor.reveal = None;
+            let path = abs_path.to_string_lossy().into_owned();
+            self.videos.open(&path, window);
+            self.open_pane_tab(PaneTab::Video { path }, true, cx);
+            return;
+        }
         if crate::ui::image_view::is_image_path(path) {
             self.editor.reveal = None;
             self.open_image_tab(abs_path, cx);

@@ -13,6 +13,8 @@ pub enum PaneTab {
     File { path: String },
     /// A picture, shown rather than edited, by its full path.
     Image { path: String },
+    /// A local video, keyed by full path.
+    Video { path: String },
     /// One file's working-tree diff, from a Changes row.
     Review {
         cwd: String,
@@ -77,6 +79,7 @@ impl PaneTab {
     pub fn key(&self) -> String {
         match self {
             Self::File { path } => format!("file:{path}"),
+            Self::Video { path } => format!("video:{path}"),
             Self::Image { path } => format!("image:{path}"),
             Self::Review { cwd, path, .. } => format!("review:{cwd}:{path}"),
             Self::Changes { cwd, .. } => format!("changes:{cwd}"),
@@ -108,6 +111,7 @@ impl PaneTab {
             self,
             Self::File { .. }
                 | Self::Image { .. }
+                | Self::Video { .. }
                 | Self::Browser { .. }
                 | Self::FileHistory { .. }
                 | Self::WorkItem { .. }
@@ -121,6 +125,7 @@ impl PaneTab {
         match self {
             Self::File { .. }
             | Self::Image { .. }
+            | Self::Video { .. }
             | Self::Browser { .. }
             | Self::WorkItem { .. }
             | Self::Terminal { .. }
@@ -145,7 +150,7 @@ impl PaneTab {
     /// MonoCode `surfaceTabPresentation`: the tab's label and tooltip.
     pub fn label(&self) -> (String, String) {
         match self {
-            Self::File { path } | Self::Image { path } => {
+            Self::File { path } | Self::Image { path } | Self::Video { path } => {
                 (basename(path).to_string(), path.clone())
             }
             Self::Review { path, .. } => (
