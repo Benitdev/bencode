@@ -1374,13 +1374,48 @@ impl Draw<'_> {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
+        let weights = column_weights(head, rows);
+        let mut lines = Vec::with_capacity(rows.len() + 1);
+        for (ix, row) in std::iter::once(head)
+            .chain(rows.iter().map(Vec::as_slice))
+            .enumerate()
+        {
+            lines.push(self.table_line(
+                TableLine {
+                    aligns,
+                    weights: &weights,
+                    row,
+                    ix,
+                },
+                joint,
+                window,
+                cx,
+            ));
+        }
+        self.table_shell(true, true)
+            .children(lines)
+            .into_any_element()
+    }
+
+    fn table_line(
+        &self,
+        line: TableLine<'_>,
+        joint: Joint,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> gpui::Div {
+        let TableLine {
+            aligns,
+            weights,
+            row,
+            ix,
+        } = line;
         let look = self.look;
         let cell_ink = if look.tone == Tone::Answer {
             look.body
         } else {
             look.fg.opacity(0.65)
         };
-        let weights = column_weights(head, rows);
         // Cells go in reading order, so a copy reads row by row.
         let cell =
             |inline: &Inline, row: usize, column: usize, window: &mut Window, cx: &mut App| {
@@ -1416,34 +1451,117 @@ impl Draw<'_> {
                         cx,
                     )))
             };
-        let mut lines = Vec::with_capacity(rows.len() + 1);
-        for (ix, row) in std::iter::once(head)
-            .chain(rows.iter().map(Vec::as_slice))
-            .enumerate()
-        {
-            let cells: Vec<_> = row
-                .iter()
-                .enumerate()
-                .map(|(column, inline)| cell(inline, ix, column, window, cx))
-                .collect();
-            lines.push(
-                div()
-                    .flex()
-                    .when(ix > 0, |el| {
-                        el.border_t_1().border_color(look.fg.fill(Fill::Hover))
-                    })
-                    .children(cells),
-            );
-        }
         div()
-            .rounded(px(10.0))
-            .border_1()
+            .flex()
+            .when(ix > 0, |el| {
+                el.border_t_1().border_color(look.fg.fill(Fill::Hover))
+            })
+            .children(
+                row.iter()
+                    .enumerate()
+                    .map(|(column, inline)| cell(inline, ix, column, window, cx)),
+            )
+    }
+
+    fn table_shell(&self, first: bool, last: bool) -> gpui::Div {
+        let look = self.look;
+        div()
+            .border_x_1()
+            .when(first, |el| el.border_t_1().rounded_t(px(10.0)))
+            .when(last, |el| el.border_b_1().rounded_b(px(10.0)))
             .border_color(look.shell_border)
             .bg(look.shell_bg)
             .overflow_hidden()
             .text_size(Text::Base.px())
             .line_height(px(18.0))
-            .children(lines)
+    }
+}
+
+struct TableLine<'a> {
+    aligns: &'a [Alignment],
+    weights: &'a [f32],
+    row: &'a [Inline],
+    ix: usize,
+}
+
+/// Variable-height preview items. A table shares one width calculation across
+/// all its rows, even when the widest cell is outside the viewport.
+pub(crate) struct PreviewDocument {
+    blocks: Vec<Block>,
+    weights: Vec<Vec<f32>>,
+    items: Vec<(usize, usize)>,
+}
+
+impl PreviewDocument {
+    pub(crate) fn new(body: &str) -> Self {
+        let blocks = parse(body);
+        let mut items = Vec::new();
+        let mut weights = Vec::new();
+        for (part, block) in blocks.iter().enumerate() {
+            items.push((part, 0));
+            if let Block::Table { head, rows, .. } = block {
+                weights.push(column_weights(head, rows));
+                items.extend((1..=rows.len()).map(|row| (part, row)));
+            } else {
+                weights.push(Vec::new());
+            }
+        }
+        Self {
+            blocks,
+            weights,
+            items,
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(crate) fn render_item(
+        &self,
+        index: usize,
+        id: ElementId,
+        open: &Option<OnOpenFile>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let (part, ix) = self.items[index];
+        let block = &self.blocks[part];
+        let look = Look::new(Tone::Answer, window, cx);
+        let draw = Draw {
+            id: &id,
+            look: &look,
+            open,
+            select: None,
+            next: Default::default(),
+            seq: Default::default(),
+        };
+        let gap = if ix == 0 && part > 0 {
+            gap_before(self.blocks.get(part - 1), block, look.tone)
+        } else {
+            0.0
+        };
+        let child = if let Block::Table { aligns, head, rows } = block {
+            let row = if ix == 0 { head } else { &rows[ix - 1] };
+            let line = TableLine {
+                aligns,
+                weights: &self.weights[part],
+                row,
+                ix,
+            };
+            draw.table_shell(ix == 0, ix == rows.len())
+                .child(draw.table_line(line, Joint::Block, window, cx))
+                .into_any_element()
+        } else {
+            draw.block(block, false, 0.0, Joint::Block, window, cx)
+        };
+        div()
+            .min_w_0()
+            .pt(px(gap))
+            .text_size(px(BODY_SIZE))
+            .line_height(px(BODY_LEADING))
+            .text_color(look.body)
+            .child(child)
             .into_any_element()
     }
 }
@@ -1840,6 +1958,15 @@ mod layout_tests {
             },
             font,
         }
+    }
+
+    #[test]
+    fn preview_table_rows_share_widths_and_keep_block_order() {
+        let document = PreviewDocument::new(
+            "# Before\n\n| A | B |\n|---|---|\n| 1 | 入荷 |\n| 2 | 123456789 |\n\nAfter",
+        );
+        assert_eq!(document.items, [(0, 0), (1, 0), (1, 1), (1, 2), (2, 0)]);
+        assert_eq!(document.weights[1], [4.0, 9.0]);
     }
 
     #[test]

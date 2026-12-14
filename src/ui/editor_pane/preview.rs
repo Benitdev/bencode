@@ -17,7 +17,28 @@ use gpui::{
 use crate::app::BenCodeApp;
 use crate::ui::scale::px;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
-use crate::ui::transcript::markdown::AgentMarkdown;
+use crate::ui::transcript::markdown::{OnOpenFile, PreviewDocument};
+
+pub(super) struct PreviewCache {
+    source: String,
+    document: Rc<PreviewDocument>,
+    metadata: Option<SharedString>,
+    list: gpui::ListState,
+}
+
+impl PreviewCache {
+    fn new(source: &str) -> Self {
+        let (metadata, body) = split_frontmatter(source);
+        let document = Rc::new(PreviewDocument::new(body));
+        let count = document.len() + usize::from(metadata.is_some());
+        Self {
+            source: source.to_owned(),
+            document,
+            metadata: metadata.map(|m| m.to_owned().into()),
+            list: gpui::ListState::new(count, gpui::ListAlignment::Top, px(100.0)),
+        }
+    }
+}
 
 /// How a previewable file is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -114,16 +135,23 @@ impl BenCodeApp {
     pub(super) fn render_markdown_preview(
         &self,
         path: &str,
-        text: &str,
+        handle: &super::EditorHandle,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let (metadata, body) = split_frontmatter(text);
+        let text = handle.entity.read(cx).text();
+        let mut cache = handle.preview.borrow_mut();
+        if let Some(old) = cache.as_mut()
+            && old.source != text
+        {
+            let anchor = old.list.logical_scroll_top();
+            *old = PreviewCache::new(text);
+            old.list.scroll_to(anchor);
+        }
+        let cache = cache.get_or_insert_with(|| PreviewCache::new(text));
+        let document = cache.document.clone();
+        let metadata = cache.metadata.clone();
         let app = cx.entity().downgrade();
-        let markdown = AgentMarkdown::new(
-            SharedString::from(format!("file-preview:{path}")),
-            body.to_string(),
-        )
-        .on_open_file(Rc::new(move |path, line, window, cx| {
+        let open_file: Option<OnOpenFile> = Some(Rc::new(move |path, line, window, cx| {
             let opened = app.update(cx, |this, cx| {
                 this.open_file_reference(path, line, window, cx)
             });
@@ -131,25 +159,49 @@ impl BenCodeApp {
                 log::debug!("preview file link after app drop: {err:#}");
             }
         }));
-        div()
-            .id(SharedString::from(format!("file-preview-scroll:{path}")))
-            .size_full()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .px(px(24.0))
-                    .py(px(32.0))
-                    .children(metadata.map(|m| self.render_properties(path, m, cx)))
-                    .child(markdown),
-            )
-            .into_any_element()
+        let open = self.editor.properties_open.contains(path);
+        let path = path.to_owned();
+        let app = cx.entity().downgrade();
+        gpui::list(cache.list.clone(), move |index, window, cx| {
+            let mut item = div()
+                .w_full()
+                .px(px(24.0))
+                .when(index == 0, |el| el.pt(px(32.0)));
+            if let Some(metadata) = &metadata
+                && index == 0
+            {
+                return item
+                    .child(Self::render_properties(
+                        &path,
+                        metadata.clone(),
+                        open,
+                        app.clone(),
+                        cx,
+                    ))
+                    .into_any_element();
+            }
+            let part = index - usize::from(metadata.is_some());
+            if part + 1 == document.len() {
+                item = item.pb(px(32.0));
+            }
+            let id = SharedString::from(format!("file-preview:{path}:{part}"));
+            item.child(document.render_item(part, id.into(), &open_file, window, cx))
+                .into_any_element()
+        })
+        .size_full()
+        .into_any_element()
     }
 
-    /// MonoCode's "Properties" `<details>`: the frontmatter as written.
-    fn render_properties(&self, path: &str, metadata: &str, cx: &Context<Self>) -> AnyElement {
+    fn render_properties(
+        path: &str,
+        metadata: SharedString,
+        open: bool,
+        app: gpui::WeakEntity<Self>,
+        cx: &gpui::App,
+    ) -> AnyElement {
         let theme = cx.theme();
         let fg = theme.colors.fg;
-        let open = self.editor.properties_open.contains(path);
+
         let key = path.to_string();
         let summary = div()
             .id(SharedString::from(format!(
@@ -175,12 +227,14 @@ impl BenCodeApp {
                 .color(fg.ink(Ink::Secondary)),
             )
             .child("Properties")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.editor.properties_open.remove(&key) {
-                    this.editor.properties_open.insert(key.clone());
-                }
-                this.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
-            }));
+            .on_click(move |_, _, cx| {
+                let _ = app.update(cx, |this, cx| {
+                    if !this.editor.properties_open.remove(&key) {
+                        this.editor.properties_open.insert(key.clone());
+                    }
+                    this.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
+                });
+            });
         div()
             .mb(px(24.0))
             .rounded(px(8.0))
@@ -199,7 +253,7 @@ impl BenCodeApp {
                         .text_size(Text::Base.px())
                         .line_height(px(20.0))
                         .text_color(fg.ink(Ink::Body))
-                        .child(metadata.to_string()),
+                        .child(metadata),
                 )
             })
             .into_any_element()

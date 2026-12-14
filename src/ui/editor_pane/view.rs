@@ -55,8 +55,7 @@ impl BenCodeApp {
             if is_markdown_path(&file.path)
                 && self.file_view_mode(&file.path) == FileViewMode::Preview
             {
-                let text = file.handle.entity.read(cx).text();
-                return self.render_markdown_preview(&file.path, text, cx);
+                return self.render_markdown_preview(&file.path, &file.handle, cx);
             }
             // ⌘-click: the editor places the caret, then the caret's
             // observer goes to the definition (`app/go_to_definition.rs`).

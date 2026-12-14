@@ -35,6 +35,7 @@ pub struct EditorHandle {
     pub abs_path: PathBuf,
     /// `content_hash` of the file as last read from or written to disk.
     pub disk_hash: u64,
+    preview: std::cell::RefCell<Option<preview::PreviewCache>>,
     _changes: Subscription,
     _selection: Subscription,
 }
@@ -448,6 +449,7 @@ impl BenCodeApp {
             entity,
             abs_path,
             disk_hash: disk_sync::content_hash(text),
+            preview: Default::default(),
             _changes: changes,
             _selection: selection,
         }
