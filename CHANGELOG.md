@@ -4,6 +4,20 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.30] - 2026-12-14
+
+- **Each harness has its own pixel art.** The animation above the New Thread
+  greeting moves to the corner of the chat after your first message. It
+  stays still when Reduce Motion is on.
+- **Open the worktree that already has your branch.** The branch picker
+  marks branches checked out elsewhere and lets you jump to their worktree.
+- **Keep context when a session is lost.** If an ACP agent cannot restore a
+  conversation, BenCode can send a recap to the new session and shows a
+  notice in the thread.
+- **Codex workspace limits.** BenCode recognizes workspace credit limits
+  and spending caps as usage limits.
+- The selected tab in the model picker now uses the theme’s selection color.
+
 ## [0.2.29] - 2026-12-11
 
 - **Bots can launch models across local accounts.** Bots discover each
