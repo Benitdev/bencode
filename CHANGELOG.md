@@ -4,6 +4,21 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.31] - 2026-12-14
+
+- **Play local videos in native tabs.** Open `.mp4`, `.mov`, and `.m4v` files
+  directly in a file tab on macOS with native playback controls.
+- **Faster Markdown preview for large files.** Markdown previews now
+  virtualize blocks and table rows so long documents and large tables scroll
+  smoothly.
+- **Workspace start shortcuts and refined pickers.** When no thread is open,
+  BenCode shows quick actions for New Thread, Search, Go to File, and Command
+  Palette with their shortcuts. Quick Open, Search, and Settings also share a
+  clearer active-row selection cue, shortcut footer, and lighter transitions.
+- **Quieter Antigravity activity.** BenCode now asks agy to wait for required
+  results and avoid frequent polling. Consecutive successful task checks
+  share one row. Find in Conversation takes you to that row for each match.
+
 ## [0.2.30] - 2026-12-14
 
 - **Each harness has its own pixel art.** The animation above the New Thread
