@@ -194,7 +194,7 @@ pub fn row_shows(row: &Row, turns: &[turns::TurnLayout], block: usize) -> bool {
             else {
                 return false;
             };
-            p.headline == Some(block) || (!*open && p.steps.contains(&block))
+            p.headline == Some(block) || (!*open && p.contains(block))
         }
         Row::ActivityStep {
             turn,
@@ -207,7 +207,7 @@ pub fn row_shows(row: &Row, turns: &[turns::TurnLayout], block: usize) -> bool {
             .get(*item)
             .and_then(|phases| phases.get(*phase))
             .and_then(|p| p.steps.get(*step))
-            .is_some_and(|&ix| ix == block),
+            .is_some_and(|step| step.covers(block)),
         Row::ProseBlock { block: b, .. } | Row::Subagent { block: b, .. } => *b == block,
         _ => false,
     }
@@ -444,16 +444,13 @@ impl BenCodeApp {
             self.transcript_ui
                 .open_folds
                 .insert(turn.id(&session.blocks).to_string());
-            let group = turn.items.iter().find_map(|item| match item {
-                Item::Activity(group) if group.contains(&block) => Some(group),
-                _ => None,
-            });
-            if let Some(group) = group {
-                for phase in turns::build_phases(&session.blocks, group) {
-                    if phase.steps.contains(&block) || phase.headline == Some(block) {
-                        self.transcript_ui.set_phase_open(phase.id, true);
-                    }
-                }
+            if let Some(phase) = turn
+                .phases
+                .iter()
+                .flatten()
+                .find(|phase| phase.contains(block))
+            {
+                self.transcript_ui.set_phase_open(phase.id.clone(), true);
             }
         }
         self.sync_transcript_list_for(&session_id);
@@ -622,6 +619,42 @@ mod tests {
 
     fn block(id: &str, role: &str, text: &str) -> Arc<Block> {
         Arc::new(Block::new(id, role, text))
+    }
+
+    #[test]
+    fn grouped_task_matches_land_on_the_same_step() {
+        let mut blocks = vec![
+            block("u", "user", "go"),
+            block("r", "reasoning", "checking"),
+        ];
+        for i in 0..55 {
+            let mut b = block(&format!("t{i}"), "tool", "");
+            Arc::make_mut(&mut b).tool = Some(json!({
+                "kind":"other","title":"Run manage_task","status":"completed","detail":format!("result-{i}")
+            }));
+            blocks.push(b);
+        }
+        let turns = turns::layout_turns(&blocks, true, false);
+        let matches = find_blocks(&blocks, "manage_task");
+        assert_eq!(matches.len(), 55);
+        let phase = &turns[0].phases[1][0];
+        assert!(matches.iter().all(|&ix| phase.contains(ix)));
+        assert_eq!(find_blocks(&blocks, "result-17"), [19]);
+        for collapsed in [false, true] {
+            let rows = turns::build_rows_with(
+                &blocks,
+                &turns,
+                &Default::default(),
+                &Default::default(),
+                collapsed,
+                |_| 1,
+                false,
+            );
+            let target = find_target_row(&rows, &turns, 56, None).unwrap();
+            for &ix in &matches {
+                assert_eq!(find_target_row(&rows, &turns, ix, None), Some(target));
+            }
+        }
     }
 
     #[test]

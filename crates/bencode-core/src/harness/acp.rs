@@ -139,6 +139,14 @@ enum Step {
     Compact,
 }
 
+// An ACP start can precede its raw input. Retain the tool identity needed
+// to interpret a later action even when the update omits both name and title.
+enum ToolStart {
+    AwaitingInput,
+    AwaitingTaskAction,
+    WithInput,
+}
+
 pub struct AcpParser {
     dialect: &'static Dialect,
     cwd: String,
@@ -174,7 +182,7 @@ pub struct AcpParser {
     /// the prompt's own result both carry them).
     metrics_reported: bool,
     /// Tool calls started, and whether their start carried an input yet.
-    tools: HashMap<String, bool>,
+    tools: HashMap<String, ToolStart>,
     finished_tools: HashSet<String>,
     /// Follow-ups handed to the running turn, by request id, until Grok
     /// acknowledges them; one it refuses becomes a prompt of its own.
@@ -744,17 +752,38 @@ impl AcpParser {
     /// Starts a call once, and again when its first start had no input (the
     /// transcript retitles it).
     fn start_tool(&mut self, id: &str, fields: &ToolFields, events: &mut Vec<AgentEvent>) {
-        let has_input = fields.input.is_some();
-        match self.tools.get(id) {
-            Some(true) => return,
-            Some(false) if !has_input => return,
-            _ => {}
+        let previous = self.tools.get(id);
+        if matches!(previous, Some(ToolStart::WithInput)) {
+            return;
         }
-        self.tools.insert(id.to_string(), has_input);
+        let task =
+            fields.is_manage_task() || matches!(previous, Some(ToolStart::AwaitingTaskAction));
+        let state = if task
+            && !fields.input.as_ref().is_some_and(|input| {
+                input
+                    .get("Action")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+            }) {
+            ToolStart::AwaitingTaskAction
+        } else if fields.input.is_some() {
+            ToolStart::WithInput
+        } else {
+            ToolStart::AwaitingInput
+        };
+        if previous.is_some() && !matches!(state, ToolStart::WithInput) {
+            if matches!(state, ToolStart::AwaitingTaskAction)
+                && let Some(start) = self.tools.get_mut(id)
+            {
+                *start = state;
+            }
+            return;
+        }
+        self.tools.insert(id.to_string(), state);
         events.push(AgentEvent::ToolCallStart {
             id: id.to_string(),
             name: fields.name(),
-            input: fields.summary_input(),
+            input: fields.summary_input(task),
         });
     }
 
@@ -853,7 +882,7 @@ impl AcpParser {
             self.respond(id, selected(&option));
             return;
         }
-        let input = fields.summary_input();
+        let input = fields.summary_input(fields.is_manage_task());
         let request_id = json!({
             "id": id,
             "allow": option_id(true, &options),
@@ -1675,11 +1704,19 @@ impl ToolFields {
         }
     }
 
+    fn is_manage_task(&self) -> bool {
+        self.meta_name.as_deref() == Some("manage_task")
+            || matches!(
+                self.title.as_deref(),
+                Some("Run manage_task" | "manage_task")
+            )
+    }
+
     /// The call's input, with the agent's spellings (Grok's, Antigravity's
     /// `CommandLine`, `Path`, `TargetFile`, …) also under the keys the
     /// transcript's one-line summary and the review's edit tracking read, and
     /// the call's title when nothing else describes it.
-    pub(crate) fn summary_input(&self) -> Value {
+    fn summary_input(&self, task: bool) -> Value {
         let mut input = self.input.clone().unwrap_or_default();
         let aliases: [(&str, &[&str]); 7] = [
             ("command", &["CommandLine"]),
@@ -1722,10 +1759,7 @@ impl ToolFields {
         .any(|key| input.get(*key).is_some_and(Value::is_string));
         if !described {
             // agy can supply only a generic title, even for kill and send_input.
-            if (self.title.as_deref() == Some("Run manage_task")
-                || (self.title.is_none() && self.meta_name.as_deref() == Some("manage_task")))
-                && input.get("Action").is_some_and(non_empty)
-            {
+            if task && input.get("Action").is_some_and(non_empty) {
                 let label = super::antigravity::tool_label("manage_task", &input);
                 input.insert("description".into(), Value::String(label));
             } else if let Some(title) = &self.title {

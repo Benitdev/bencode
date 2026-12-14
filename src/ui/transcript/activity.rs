@@ -638,7 +638,7 @@ impl BenCodeApp {
         let Some(phase) = phases.get(phase_ix) else {
             return div().into_any_element();
         };
-        let Some(&block_ix) = phase.steps.get(step_ix) else {
+        let Some(&phase_step) = phase.steps.get(step_ix) else {
             return div().into_any_element();
         };
         let done = folded || turn.activity_done(item);
@@ -646,11 +646,11 @@ impl BenCodeApp {
         let mut trail = Trail::of(session);
         trail.virtualized = true;
         let body = if lone {
-            let icon =
-                phase_icon_for(phase.kind).filter(|_| !turns::is_subagent(&trail.blocks[block_ix]));
-            self.render_step(trail, block_ix, active, icon, cx)
+            let icon = phase_icon_for(phase.kind)
+                .filter(|_| !turns::is_subagent(&trail.blocks[phase_step.block]));
+            self.render_step(trail, phase_step, active, icon, cx)
         } else {
-            let step = self.render_step(trail, block_ix, active, None, cx);
+            let step = self.render_step(trail, phase_step, active, None, cx);
             on_rail(step, rails.phase.unwrap_or(Rail::Through), px(0.0), cx).into_any_element()
         };
         Self::wrap_activity_row(body, rails.fold, top_gap, last_in_fold, cx)
@@ -761,7 +761,7 @@ impl BenCodeApp {
             // A lone call the agent never introduced is not a group. A run
             // brings its own figure.
             let icon = phase_icon_for(phase.kind)
-                .filter(|_| !turns::is_subagent(&trail.blocks[phase.steps[0]]));
+                .filter(|_| !turns::is_subagent(&trail.blocks[phase.steps[0].block]));
             return self.render_step(trail, phase.steps[0], active, icon, cx);
         }
         let open = self
@@ -790,11 +790,12 @@ impl BenCodeApp {
     pub(super) fn render_step(
         &self,
         trail: Trail<'_>,
-        ix: usize,
+        step: turns::PhaseStep,
         live: bool,
         leading_icon: Option<IconName>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ix = step.block;
         let block = &trail.blocks[ix];
         // A settled turn's runs are work like any call, but still open onto
         // their own trail.
@@ -805,7 +806,7 @@ impl BenCodeApp {
                 self.render_subagent_row(trail, ix, live, cx)
             }
         } else if turns::is_tool(block) {
-            self.render_tool_row(trail, ix, live, leading_icon, cx)
+            self.render_tool_row(trail, step, live, leading_icon, cx)
         } else if turns::is_thinking(block) || turns::is_prose(block) {
             self.render_thought_row(trail, ix, leading_icon, cx)
         } else {
@@ -924,16 +925,18 @@ impl BenCodeApp {
     fn render_tool_row(
         &self,
         trail: Trail<'_>,
-        ix: usize,
+        step: turns::PhaseStep,
         live: bool,
         leading_icon: Option<IconName>,
         cx: &Context<Self>,
     ) -> AnyElement {
+        let ix = step.block;
         let block = &trail.blocks[ix];
         let colors = &cx.theme().colors;
         let state = turns::tool_state(block);
         let failed = state == ToolState::Failed;
-        let (verb, target, file) = turns::task_run_label(trail.blocks, ix)
+        let (verb, target, file) = step
+            .task_run_label(trail.blocks)
             .map(|label| (None, label, None))
             .unwrap_or_else(|| tool_label(block, trail.cwd));
         let key = block.id.clone();

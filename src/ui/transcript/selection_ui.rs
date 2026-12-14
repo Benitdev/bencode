@@ -210,8 +210,11 @@ impl BenCodeApp {
                 } => {
                     if let Some(b) = session.blocks.get(*block)
                         && let Some(cached) = view.subagent_cache.get(&b.id)
-                        && let Some(&step_ix) =
-                            cached.phases.get(*phase).and_then(|p| p.steps.get(*step))
+                        && let Some(step_ix) = cached
+                            .phases
+                            .get(*phase)
+                            .and_then(|p| p.steps.get(*step))
+                            .map(|s| s.block)
                         && let Some(step_block) = cached.steps.get(step_ix)
                         && (turns::is_thinking(step_block) || turns::is_prose(step_block))
                         && self.expanded_reasoning.contains(&step_block.id)

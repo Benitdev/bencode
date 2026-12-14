@@ -357,7 +357,7 @@ impl BenCodeApp {
         let Some(phase) = phases.get(phase_ix) else {
             return div().into_any_element();
         };
-        let Some(&block_ix) = phase.steps.get(step_ix) else {
+        let Some(&phase_step) = phase.steps.get(step_ix) else {
             return div().into_any_element();
         };
         let step_trail = Trail {
@@ -368,10 +368,10 @@ impl BenCodeApp {
         };
         if lone {
             let icon = super::activity::phase_icon_for(phase.kind)
-                .filter(|_| !turns::is_subagent(&step_blocks[block_ix]));
-            self.render_step(step_trail, block_ix, active, icon, cx)
+                .filter(|_| !turns::is_subagent(&step_blocks[phase_step.block]));
+            self.render_step(step_trail, phase_step, active, icon, cx)
         } else {
-            let step = self.render_step(step_trail, block_ix, active, None, cx);
+            let step = self.render_step(step_trail, phase_step, active, None, cx);
             let more = step_ix + 1 < phase.steps.len();
             super::activity::on_rail(step, turns::Rail::branch(more), px(0.0), cx)
                 .into_any_element()

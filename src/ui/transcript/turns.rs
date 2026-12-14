@@ -364,7 +364,36 @@ pub struct Phase {
     pub kind: WorkKind,
     /// The agent's own line titling the group, if it wrote one.
     pub headline: Option<usize>,
-    pub steps: Vec<usize>,
+    pub steps: Vec<PhaseStep>,
+}
+
+impl Phase {
+    pub fn contains(&self, block: usize) -> bool {
+        self.headline == Some(block) || self.steps.iter().any(|step| step.covers(block))
+    }
+}
+
+/// The final block represents the step. Only ignored whitespace may fall
+/// between its members, so the source span and the visible count can differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhaseStep {
+    first: usize,
+    pub block: usize,
+    count: usize,
+}
+
+impl PhaseStep {
+    fn new(block: usize) -> Self {
+        Self {
+            first: block,
+            block,
+            count: 1,
+        }
+    }
+
+    pub fn covers(self, block: usize) -> bool {
+        (self.first..=self.block).contains(&block)
+    }
 }
 
 fn open_phase(
@@ -411,28 +440,26 @@ fn completed_task_action(block: &Block) -> Option<&str> {
         return None;
     }
     let title = tool_target(block);
-    (matches!(title, "Run manage_task" | "Manage task: status")
-        && tool_state(block) == ToolState::Done)
+    (matches!(
+        title,
+        "Run manage_task" | "Manage task: status" | "Manage task: list"
+    ) && tool_state(block) == ToolState::Done)
         .then_some(title)
 }
 
-pub(super) fn task_run_label(blocks: &[Arc<Block>], ix: usize) -> Option<String> {
-    let title = completed_task_action(&blocks[ix])?;
-    let previous = blocks[..ix]
-        .iter()
-        .rev()
-        .take_while(|b| completed_task_action(b) == Some(title))
-        .count();
-    let label = if title == "Manage task: status" {
-        "Checked task status"
-    } else {
-        "Managed background tasks"
-    };
-    Some(if previous == 0 {
-        label.to_string()
-    } else {
-        format!("{label} ×{}", previous + 1)
-    })
+impl PhaseStep {
+    pub(super) fn task_run_label(self, blocks: &[Arc<Block>]) -> Option<String> {
+        let label = match completed_task_action(&blocks[self.block])? {
+            "Manage task: status" => "Checked task status",
+            "Manage task: list" => "Listed background tasks",
+            _ => "Managed background tasks",
+        };
+        Some(if self.count == 1 {
+            label.to_string()
+        } else {
+            format!("{label} ×{}", self.count)
+        })
+    }
 }
 
 /// MonoCode `buildActivityPhases`: thinking and tool calls group under the
@@ -447,7 +474,11 @@ pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
                 open_phase(&mut phases, blocks, WorkKind::Think, None, ix);
                 counts = [0; 5];
             }
-            phases.last_mut().expect("opened").steps.push(ix);
+            phases
+                .last_mut()
+                .expect("opened")
+                .steps
+                .push(PhaseStep::new(ix));
         } else if is_prose(block) {
             let narrating = phases
                 .last()
@@ -457,7 +488,7 @@ pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
                     phase.headline = Some(ix);
                     phase.kind = WorkKind::Note;
                 }
-                Some(phase) if narrating => phase.steps.push(ix),
+                Some(phase) if narrating => phase.steps.push(PhaseStep::new(ix)),
                 _ => {
                     open_phase(&mut phases, blocks, WorkKind::Note, Some(ix), ix);
                     counts = [0; 5];
@@ -475,14 +506,15 @@ pub fn build_phases(blocks: &[Arc<Block>], group: &[usize]) -> Vec<Phase> {
             }
             let phase = phases.last_mut().expect("opened");
             if let Some(last) = phase.steps.last_mut()
-                && *last + 1 == ix
                 && let Some(title) = completed_task_action(block)
-                && completed_task_action(&blocks[*last]) == Some(title)
+                && completed_task_action(&blocks[last.block]) == Some(title)
+                && blocks[last.block + 1..ix].iter().all(|b| is_ignored(b))
             {
-                *last = ix;
+                last.block = ix;
+                last.count += 1;
                 continue;
             }
-            phase.steps.push(ix);
+            phase.steps.push(PhaseStep::new(ix));
             if is_tool(block)
                 && let Some(slot) = work_kind_slot(tool_kind(block))
             {
@@ -571,10 +603,18 @@ fn kind_summary(kind: WorkKind, tools: &[&Block], now: bool) -> String {
 /// MonoCode `workSummaryLine`: one clause per kind of work, in the order the
 /// agent first did it; the clause for the call in flight is present tense.
 pub fn work_summary(blocks: &[Arc<Block>], steps: &[usize], live: bool) -> String {
+    summarize_steps(blocks, steps.iter().copied(), live)
+}
+
+fn summarize_steps(
+    blocks: &[Arc<Block>],
+    steps: impl Iterator<Item = usize>,
+    live: bool,
+) -> String {
     let mut buckets: [Vec<&Block>; 5] = Default::default();
     let mut order: Vec<usize> = Vec::with_capacity(5);
     let mut last_slot: Option<usize> = None;
-    for &ix in steps {
+    for ix in steps {
         let block = &*blocks[ix];
         if !is_tool(block) {
             continue;
@@ -636,7 +676,7 @@ pub fn phase_title(blocks: &[Arc<Block>], phase: &Phase, live: bool) -> String {
             summary
         };
     }
-    work_summary(blocks, &phase.steps, live)
+    summarize_steps(blocks, phase.steps.iter().map(|s| s.block), live)
 }
 
 /// MonoCode `formatElapsed`: "12s", "1m 4s", "3m".
@@ -826,7 +866,7 @@ fn first_block(item: &Item) -> usize {
 fn phase_first_block(phase: &Phase) -> usize {
     phase
         .headline
-        .or_else(|| phase.steps.first().copied())
+        .or_else(|| phase.steps.first().map(|s| s.first))
         .unwrap_or(0)
 }
 
@@ -858,7 +898,7 @@ pub fn row_source(row: &Row, turns: &[TurnLayout]) -> Option<RowSource> {
             let at = p
                 .steps
                 .get(step)
-                .copied()
+                .map(|s| s.block)
                 .unwrap_or_else(|| phase_first_block(p));
             (turn, at, 1, RowKind::Content)
         }
@@ -1116,6 +1156,9 @@ impl LayoutKey {
                 // ACP updates can refine a tool's `kind` in place (`Other` ->
                 // `Edit`), which changes its phase icon or promotes it to a subagent.
                 kind.hash(&mut hasher);
+                if kind == WorkKind::Other {
+                    completed_task_action(block).hash(&mut hasher);
+                }
                 let state = tool_state(block);
                 // A failed run keeps its own row once the turn settles.
                 (block.role == "tool" && kind == WorkKind::Agent && state == ToolState::Failed)
@@ -1592,7 +1635,7 @@ fn emit_item_rows<'a>(
                 let top_gap = phase_ix > 0;
                 let is_last_phase = phase_ix == last_phase_ix;
                 if phase.headline.is_none() && phase.steps.len() == 1 {
-                    let block_ix = phase.steps[0];
+                    let block_ix = phase.steps[0].block;
                     let sub = is_subagent(&blocks[block_ix])
                         .then(|| subagent_info(block_ix))
                         .flatten();
@@ -1638,7 +1681,8 @@ fn emit_item_rows<'a>(
                 });
                 if open {
                     let last_step_ix = phase.steps.len().saturating_sub(1);
-                    for (step_ix, &block_ix) in phase.steps.iter().enumerate() {
+                    for (step_ix, step) in phase.steps.iter().enumerate() {
+                        let block_ix = step.block;
                         let sub = is_subagent(&blocks[block_ix])
                             .then(|| subagent_info(block_ix))
                             .flatten();
@@ -2313,6 +2357,47 @@ mod tests {
     }
 
     #[test]
+    fn live_task_completion_invalidates_rows_without_prose() {
+        let check = |state| tool("other", "Manage task: status", state);
+        let mut blocks = [check("completed"), check("in_progress")];
+        let key =
+            |blocks: &[Arc<Block>]| LayoutKey::new(blocks, true, false, &HashSet::new(), false);
+        let pending = key(&blocks);
+        blocks[1] = check("completed");
+        assert_ne!(pending, key(&blocks));
+        let turns = layout_turns(&blocks, true, false);
+        let rows = build_rows(&blocks, &turns, &HashSet::new(), false);
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r, Row::ActivityStep { lone: true, .. }))
+        );
+        let done = key(&blocks);
+        blocks[1] = tool("other", "Manage task: kill", "completed");
+        assert_ne!(done, key(&blocks));
+    }
+
+    #[test]
+    fn task_counts_follow_the_group_and_skip_only_blank_prose() {
+        let check = || tool("other", "Manage task: list", "completed");
+        let blocks = [
+            check(),
+            check(),
+            block("assistant", " "),
+            block("reasoning", " "),
+            check(),
+        ];
+        let phases = build_phases(&blocks, &[1, 4]);
+        let steps = &phases[0].steps;
+        assert_eq!(steps.len(), 1);
+        assert_eq!(
+            steps[0].task_run_label(&blocks).as_deref(),
+            Some("Listed background tasks ×2")
+        );
+        assert!(!phases[0].contains(0));
+        assert_eq!(build_phases(&blocks, &[0, 4])[0].steps.len(), 2);
+    }
+
+    #[test]
     fn repeated_task_checks_keep_one_step_per_run_and_preserve_errors() {
         let mut blocks: Vec<_> = (0..55)
             .map(|_| tool("other", "Run manage_task", "completed"))
@@ -2326,16 +2411,20 @@ mod tests {
             tool("other", "Run manage_task", "in_progress"),
         ]);
         let phases = build_phases(&blocks, &(0..blocks.len()).collect::<Vec<_>>());
-        assert_eq!(phases[0].steps, [54, 55, 57, 58, 59, 60]);
+        let steps = &phases[0].steps;
         assert_eq!(
-            task_run_label(&blocks, 54).unwrap(),
+            steps.iter().map(|s| s.block).collect::<Vec<_>>(),
+            [54, 55, 57, 58, 59, 60]
+        );
+        assert_eq!(
+            steps[0].task_run_label(&blocks).unwrap(),
             "Managed background tasks ×55"
         );
         assert_eq!(
-            task_run_label(&blocks, 57).unwrap(),
+            steps[2].task_run_label(&blocks).unwrap(),
             "Checked task status ×2"
         );
-        assert_eq!(task_run_label(&blocks, 58), None);
+        assert_eq!(steps[3].task_run_label(&blocks), None);
     }
 
     #[test]
