@@ -401,7 +401,7 @@ mod tests {
     fn dispatch_steers_preserves_send_order_while_waiting_on_acks_concurrently() {
         harness::runtime::runtime().block_on(async {
             let (steer_tx, steer_rx) = mpsc::unbounded_channel();
-            let (in_flight_tx, in_flight_rx) = watch::channel(0usize);
+            let (in_flight_tx, mut in_flight_rx) = watch::channel(0usize);
             let sent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
             let (release_a_tx, release_a_rx) = oneshot::channel::<bool>();
             let release_a = Arc::new(std::sync::Mutex::new(Some(release_a_rx)));
@@ -465,12 +465,20 @@ mod tests {
                 *sent.lock().unwrap(),
                 vec!["A".to_string(), "B".to_string()]
             );
-            assert_eq!(*in_flight_rx.borrow(), 1);
+            // The ACK wakes this task before the detached sender drops its
+            // guard. Observe both transitions without relying on scheduling.
+            async fn wait_for_count(rx: &mut watch::Receiver<usize>, count: usize) {
+                tokio::time::timeout(Duration::from_secs(2), rx.wait_for(|&n| n == count))
+                    .await
+                    .expect("in-flight count did not settle")
+                    .unwrap();
+            }
+            wait_for_count(&mut in_flight_rx, 1).await;
 
             release_a_tx.send(true).unwrap();
             assert_eq!(ack_a_rx.await, Ok(true));
             dispatcher.await.unwrap();
-            assert_eq!(*in_flight_rx.borrow(), 0);
+            wait_for_count(&mut in_flight_rx, 0).await;
         });
     }
 }
