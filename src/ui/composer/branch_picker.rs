@@ -209,7 +209,9 @@ impl BenCodeApp {
             .iter()
             .position(|row| row.selected);
         self.branch_picker.active = selected.unwrap_or(0);
-        self.picker_scroll.scroll_to_item(self.branch_picker.active);
+        self.composer_menus
+            .branch_list
+            .reveal(self.branch_picker.active);
         focus_later(
             gpui::Focusable::focus_handle(self.branch_search_input.read(cx), cx),
             cx,
@@ -220,7 +222,7 @@ impl BenCodeApp {
     /// The search changed: back to the top, the error cleared.
     pub fn on_branch_query_changed(&mut self, cx: &mut Context<Self>) {
         self.branch_picker.active = 0;
-        self.picker_scroll.scroll_to_item(0);
+        self.composer_menus.branch_list.reveal(0);
         self.branch_picker.error = None;
         self.redraw_composer(cx);
     }
@@ -261,7 +263,9 @@ impl BenCodeApp {
             "escape" => self.close_branch_picker(true, cx),
             _ => return false,
         }
-        self.picker_scroll.scroll_to_item(self.branch_picker.active);
+        self.composer_menus
+            .branch_list
+            .reveal(self.branch_picker.active);
         self.redraw_composer(cx);
         true
     }
@@ -383,58 +387,70 @@ impl BenCodeApp {
                 .child(text)
         });
         let busy = ui.busy;
-        let list = rows.into_iter().enumerate().map(|(ix, row)| {
-            let highlighted = ix == ui.active || row.selected;
-            let picked = row.clone();
-            let badge = row
-                .remote
-                .or_else(|| row.worktree.as_ref().map(|wt| wt.badge_label().to_string()));
-            div()
-                .id(("branch-row", ix))
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap_2()
-                .h(px(ROW_HEIGHT))
-                .px_2()
-                .rounded(px(8.0))
-                .text_size(Text::Md.px())
-                .text_color(fg)
-                .ghost_surface(highlighted, fg)
-                .when(busy, |el| el.opacity(0.6))
-                .when(!busy, |el| {
-                    el.cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.pick_branch_row(kind, picked.clone(), cx)
-                        }))
-                })
-                .child(if row.selected {
-                    Icon::new(IconName::Check).size(IconSize::Xs).color(fg)
-                } else {
-                    Icon::new(IconName::GitBranch)
-                        .size(IconSize::Xs)
-                        .color(fg.ink(Ink::Secondary))
-                })
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .when(row.selected, |el| el.font_weight(FontWeight::MEDIUM))
-                        .child(SharedString::from(row.label)),
-                )
-                .children(badge.map(|badge| {
-                    div()
-                        .flex_none()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded(px(4.0))
-                        .bg(fg.fill(Fill::Hover))
-                        .text_size(Text::Xs.px())
-                        .text_color(fg.ink(Ink::Muted))
-                        .child(SharedString::from(badge))
-                }))
-        });
+        let active = ui.active;
+        let list_height =
+            px((rows.len() as f32 * ROW_HEIGHT + 12.)
+                .clamp(MENU_MIN_HEIGHT - 42., MENU_MAX_HEIGHT));
+        let list = self.composer_menus.branch_list.render(
+            "branch-picker-list",
+            rows,
+            px(ROW_HEIGHT),
+            cx,
+            move |_, ix, row, cx| {
+                let highlighted = ix == active || row.selected;
+                let picked = row.clone();
+                let badge = row
+                    .remote
+                    .clone()
+                    .or_else(|| row.worktree.as_ref().map(|wt| wt.badge_label().to_string()));
+                div()
+                    .id(("branch-row", ix))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .h(px(ROW_HEIGHT))
+                    .px_2()
+                    .rounded(px(8.0))
+                    .text_size(Text::Md.px())
+                    .text_color(fg)
+                    .ghost_surface(highlighted, fg)
+                    .when(busy, |el| el.opacity(0.6))
+                    .when(!busy, |el| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pick_branch_row(kind, picked.clone(), cx)
+                            }))
+                    })
+                    .child(if row.selected {
+                        Icon::new(IconName::Check).size(IconSize::Xs).color(fg)
+                    } else {
+                        Icon::new(IconName::GitBranch)
+                            .size(IconSize::Xs)
+                            .color(fg.ink(Ink::Secondary))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(row.selected, |el| el.font_weight(FontWeight::MEDIUM))
+                            .child(SharedString::from(row.label.clone())),
+                    )
+                    .children(badge.map(|badge| {
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(fg.fill(Fill::Hover))
+                            .text_size(Text::Xs.px())
+                            .text_color(fg.ink(Ink::Muted))
+                            .child(SharedString::from(badge))
+                    }))
+                    .into_any_element()
+            },
+        );
         let error = ui.error.clone().map(|error| {
             div()
                 .id("branch-picker-error")
@@ -505,14 +521,13 @@ impl BenCodeApp {
             .child(search)
             .child(
                 div()
-                    .id("branch-picker-list")
-                    .flex_1()
+                    .h(list_height)
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.picker_scroll)
                     .p(px(6.0))
-                    .children(list)
-                    .children(empty),
+                    .map(|el| match empty {
+                        Some(empty) => el.child(empty),
+                        None => el.child(list),
+                    }),
             )
             .children(error)
             .children(create);

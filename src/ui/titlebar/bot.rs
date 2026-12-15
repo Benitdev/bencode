@@ -125,6 +125,40 @@ fn list_child_index(entry_ix: usize, has_home: bool) -> usize {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChatRow {
+    Home,
+    Divider,
+    Heading,
+    Item(usize),
+}
+
+impl ChatRow {
+    fn height(self) -> f32 {
+        match self {
+            Self::Home => 34.,
+            Self::Divider => 9.,
+            Self::Heading => 24.,
+            Self::Item(_) => 50.,
+        }
+    }
+}
+
+fn chat_rows(count: usize, has_home: bool) -> Vec<ChatRow> {
+    let mut rows = Vec::with_capacity(count + 2);
+    if has_home {
+        rows.push(ChatRow::Home);
+    }
+    if count > usize::from(has_home) {
+        if has_home {
+            rows.push(ChatRow::Divider);
+        }
+        rows.push(ChatRow::Heading);
+        rows.extend((usize::from(has_home)..count).map(ChatRow::Item));
+    }
+    rows
+}
+
 fn unread_badge(count: usize, accent: Hsla) -> impl IntoElement {
     div()
         .flex_none()
@@ -278,7 +312,11 @@ impl BenCodeApp {
         search.update(cx, |input, cx| input.set_text("", cx));
         self.bots.item_chats.picker.open = true;
         self.bots.item_chats.picker.active = None;
-        self.bots.item_chats.picker.scroll.scroll_to_item(0);
+        self.bots
+            .item_chats
+            .picker
+            .scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
         if searchable {
             focus_later(search.read(cx).focus_handle(cx), cx);
         } else {
@@ -306,7 +344,11 @@ impl BenCodeApp {
         }
         let query = self.bot_chat_picker_query(cx);
         self.bots.item_chats.picker.active = (!query.trim().is_empty()).then_some(0);
-        self.bots.item_chats.picker.scroll.scroll_to_item(0);
+        self.bots
+            .item_chats
+            .picker
+            .scroll
+            .scroll_to_item(0, gpui::ScrollStrategy::Top);
         self.redraw_regions(&[Region::Titlebar], cx);
     }
 
@@ -341,11 +383,10 @@ impl BenCodeApp {
                     let has_home = entries
                         .first()
                         .is_some_and(|entry| matches!(entry.kind, BotChatEntryKind::Home));
-                    self.bots
-                        .item_chats
-                        .picker
-                        .scroll
-                        .scroll_to_item(list_child_index(ix, has_home));
+                    self.bots.item_chats.picker.scroll.scroll_to_item(
+                        list_child_index(ix, has_home),
+                        gpui::ScrollStrategy::Nearest,
+                    );
                 }
                 self.redraw_regions(&[Region::Titlebar], cx);
                 true
@@ -803,35 +844,6 @@ impl BenCodeApp {
             .is_some_and(|entry| matches!(entry.kind, BotChatEntryKind::Home));
         let item_count = entries.len().saturating_sub(usize::from(has_home));
 
-        let mut rows: Vec<AnyElement> = Vec::with_capacity(entries.len() + 2);
-        for (ix, entry) in entries.iter().enumerate() {
-            if matches!(entry.kind, BotChatEntryKind::Item { .. }) && ix == usize::from(has_home) {
-                if has_home {
-                    rows.push(
-                        div()
-                            .my_1()
-                            .h(px(1.0))
-                            .bg(fg.fill(Fill::Strong))
-                            .into_any_element(),
-                    );
-                }
-                rows.push(
-                    gpui::component::h_flex()
-                        .justify_between()
-                        .px_2()
-                        .pt_1()
-                        .pb(px(4.0))
-                        .text_size(Text::Xs.px())
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(fg.ink(Ink::Muted))
-                        .child("Work items")
-                        .child(item_count.to_string())
-                        .into_any_element(),
-                );
-            }
-            rows.push(self.render_bot_chat_row(&bot.id, ix, entry, active, cx));
-        }
-
         let search_row = searchable.then(|| {
             let search_focus = picker.search_input.read(cx).focus_handle(cx);
             div()
@@ -860,24 +872,65 @@ impl BenCodeApp {
                 )
         });
 
-        let list = div()
-            .id("bot-chat-picker-list")
-            .max_h(px(CHAT_PICKER_MAX_HEIGHT))
-            .overflow_y_scroll()
-            .track_scroll(&picker.scroll)
-            .p_1()
-            .when(rows.is_empty(), |el| {
-                el.child(
-                    div()
-                        .px_2()
-                        .py_3()
-                        .text_center()
-                        .text_size(Text::Base.px())
-                        .text_color(fg.ink(Ink::Secondary))
-                        .child("No matching chats"),
-                )
-            })
-            .children(rows);
+        let list = if entries.is_empty() {
+            div()
+                .px_2()
+                .py_3()
+                .text_center()
+                .text_size(Text::Base.px())
+                .text_color(fg.ink(Ink::Secondary))
+                .child("No matching chats")
+        } else {
+            let rows = chat_rows(entries.len(), has_home);
+            let height = rows.iter().map(|row| row.height()).sum::<f32>() + 8.;
+            let sizes = rows
+                .iter()
+                .map(|row| gpui::size(px(0.), px(row.height())))
+                .collect::<Vec<_>>();
+            let bot_id = bot.id.clone();
+            let list = gpui::component::v_virtual_list(
+                cx.entity(),
+                "bot-chat-picker-list",
+                std::rc::Rc::new(sizes),
+                move |app, range, _, cx| {
+                    range
+                        .map(|index| {
+                            let row = rows[index];
+                            let content = match row {
+                                ChatRow::Home => {
+                                    app.render_bot_chat_row(&bot_id, 0, &entries[0], active, cx)
+                                }
+                                ChatRow::Item(ix) => {
+                                    app.render_bot_chat_row(&bot_id, ix, &entries[ix], active, cx)
+                                }
+                                ChatRow::Divider => {
+                                    div().h(px(1.)).bg(fg.fill(Fill::Strong)).into_any_element()
+                                }
+                                ChatRow::Heading => gpui::component::h_flex()
+                                    .justify_between()
+                                    .px_2()
+                                    .text_size(Text::Xs.px())
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg.ink(Ink::Muted))
+                                    .child("Work items")
+                                    .child(item_count.to_string())
+                                    .into_any_element(),
+                            };
+                            gpui::component::v_flex()
+                                .justify_center()
+                                .h(px(row.height()))
+                                .w_full()
+                                .child(content)
+                        })
+                        .collect()
+                },
+            )
+            .track_scroll(&picker.scroll);
+            div()
+                .p(px(4.))
+                .h(px(height.min(CHAT_PICKER_MAX_HEIGHT)))
+                .child(list)
+        };
 
         let panel = popover_surface(
             div()
@@ -1040,6 +1093,26 @@ mod tests {
         assert_eq!(step_active(None, 3, -1), Some(2));
         assert_eq!(step_active(Some(2), 3, 1), Some(0));
         assert_eq!(step_active(Some(0), 3, -1), Some(2));
+    }
+
+    #[test]
+    fn virtual_chat_rows_match_keyboard_indices() {
+        for home in [true, false] {
+            for count in [1, 2, 100] {
+                let rows = chat_rows(count, home);
+                for ix in 0..count {
+                    assert_eq!(
+                        rows[list_child_index(ix, home)],
+                        if home && ix == 0 {
+                            ChatRow::Home
+                        } else {
+                            ChatRow::Item(ix)
+                        }
+                    );
+                }
+            }
+        }
+        assert!(chat_rows(0, false).is_empty());
     }
 
     #[test]
