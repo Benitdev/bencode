@@ -344,7 +344,7 @@ impl BenCodeApp {
         let working = state.status == BotStatus::Working;
         let selected = self.surface.is_none() && self.bots.view.as_deref() == Some(&bot.id);
         let label = if working {
-            crate::ui::spinner::shimmer(name.clone(), cx)
+            crate::ui::spinner::sidebar_shimmer(name.clone(), cx)
         } else {
             name.clone().into_any_element()
         };

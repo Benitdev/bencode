@@ -439,7 +439,7 @@ impl BenCodeApp {
             card.path.clone(),
         );
         let label = if card.busy {
-            crate::ui::spinner::shimmer(name, cx)
+            crate::ui::spinner::sidebar_shimmer(name, cx)
         } else {
             name.into_any_element()
         };

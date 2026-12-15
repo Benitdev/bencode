@@ -172,7 +172,14 @@ fn pulse_at(t: f32) -> f32 {
 /// bencode-ui `ShimmerText`: a band of light sweeping `text` while it waits, a
 /// busy mark (`ui/marks.rs`).
 pub fn shimmer(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
-    let text = text.into();
+    shimmer_label(text.into(), false, cx)
+}
+
+pub fn sidebar_shimmer(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
+    shimmer_label(text.into(), true, cx)
+}
+
+fn shimmer_label(text: gpui::SharedString, sidebar: bool, cx: &App) -> AnyElement {
     let dim = cx.theme().colors.fg_subtle;
     let layout_el = div()
         .whitespace_nowrap()
@@ -182,15 +189,32 @@ pub fn shimmer(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
     if still(cx) {
         return layout_el;
     }
-    crate::ui::marks::mark_with_layout(layout_el, move |cx| shimmer_overlay(text.clone(), cx), cx)
+    crate::ui::marks::mark_with_layout(
+        layout_el,
+        move |cx| shimmer_overlay(text.clone(), sidebar, cx),
+        cx,
+    )
 }
 
 const SHIMMER_LAYOUT_CACHE_CAP: usize = 64;
 
-fn shimmer_overlay(text: gpui::SharedString, cx: &App) -> AnyElement {
+// Both edges of the quarter-width glow clear the label during the pause.
+fn sidebar_band(elapsed: Duration) -> f32 {
+    const SWEEP: Duration = Duration::from_millis(2700);
+    const PAUSE: Duration = Duration::from_millis(800);
+    let phase = cycle_at(elapsed, SWEEP + PAUSE);
+    let progress = phase * (SWEEP + PAUSE).as_secs_f32() / SWEEP.as_secs_f32();
+    -0.25 + 1.5 * progress.min(1.0)
+}
+
+fn shimmer_overlay(text: gpui::SharedString, sidebar: bool, cx: &App) -> AnyElement {
     let colors = &cx.theme().colors;
     let (dim, lit) = (colors.fg_subtle, colors.fg);
-    let band = -0.3 + 1.6 * cycle(SHIMMER);
+    let band = if sidebar {
+        sidebar_band(epoch().elapsed())
+    } else {
+        -0.3 + 1.6 * cycle(SHIMMER)
+    };
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
@@ -228,16 +252,29 @@ fn shimmer_overlay(text: gpui::SharedString, cx: &App) -> AnyElement {
                 cache.insert(key, Arc::clone(&shaped));
                 shaped
             });
-            let runs: Vec<DecorationRun> = shimmer_runs(&text, band, |at| dim.mix(&lit, at))
-                .into_iter()
-                .map(|(range, color)| DecorationRun {
-                    len: range.len() as u32,
-                    color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                })
-                .collect();
+            // The mark layer restores the row's clip mask. Ignore the hidden
+            // suffix when timing the sweep, but still decorate every byte.
+            let visible = if sidebar {
+                let width = bounds.intersect(&window.content_mask().bounds).size.width;
+                if width < layout.width {
+                    layout.closest_index_for_x(width)
+                } else {
+                    text.len()
+                }
+            } else {
+                text.len()
+            };
+            let runs: Vec<DecorationRun> =
+                visible_shimmer_runs(&text, visible, band, |at| dim.mix(&lit, at))
+                    .into_iter()
+                    .map(|(range, color)| DecorationRun {
+                        len: range.len() as u32,
+                        color,
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    })
+                    .collect();
             let painted = layout.paint(
                 bounds.origin,
                 line_height,
@@ -254,6 +291,19 @@ fn shimmer_overlay(text: gpui::SharedString, cx: &App) -> AnyElement {
     )
     .size_full()
     .into_any_element()
+}
+
+fn visible_shimmer_runs(
+    text: &str,
+    visible: usize,
+    band: f32,
+    ink: impl Fn(f32) -> Hsla,
+) -> Vec<(Range<usize>, Hsla)> {
+    let mut runs = shimmer_runs(&text[..visible], band, &ink);
+    if visible < text.len() {
+        runs.push((visible..text.len(), ink(0.0)));
+    }
+    runs
 }
 
 /// Each grapheme of `text` lit by how near it sits to `band` (0 at the
@@ -395,6 +445,23 @@ mod tests {
         assert_eq!(pulse_at(0.0), 1.0);
         assert!((pulse_at(0.5) - 0.5).abs() < 1e-6);
         assert!((pulse_at(1.0) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sidebar_sweep_ignores_clipped_text_and_rests_between_passes() {
+        let band = |ms| sidebar_band(Duration::from_millis(ms));
+        assert_eq!(band(0), -0.25);
+        assert!((band(1350) - 0.5).abs() < 1e-6);
+        assert_eq!(band(2700), 1.25);
+        assert_eq!(band(3499), 1.25);
+        assert_eq!(band(3500), band(0));
+        let ink = |lit| gpui::hsla(0.0, 0.0, lit, 1.0);
+        let prefix = "mở📄";
+        let long = format!("{prefix} thêm nội dung bị ẩn");
+        let short = visible_shimmer_runs(prefix, prefix.len(), band(1350), ink);
+        let clipped = visible_shimmer_runs(&long, prefix.len(), band(1350), ink);
+        assert_eq!(short, clipped[..short.len()]);
+        assert_eq!(clipped.last(), Some(&(prefix.len()..long.len(), ink(0.0))));
     }
 
     #[test]

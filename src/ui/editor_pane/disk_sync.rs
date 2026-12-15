@@ -86,6 +86,7 @@ impl BenCodeApp {
         entity.update(cx, |editor, cx| editor.set_text(text, cx));
         self.editor.files.mark_reloaded(path, lines);
         if let Some(file) = self.editor.files.get_handle_mut(path) {
+            file.csv_preview.get_mut().take();
             file.disk_hash = hash;
         }
         self.editor.disk_conflicts.remove(path);
