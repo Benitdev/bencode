@@ -51,6 +51,8 @@ pub(super) fn bar_color(used_percent: f64, colors: &Palette) -> Hsla {
 }
 
 /// A rounded track filled to `used_percent`.
+/// Kit `Progress` tints its track with the bar's color, so the track would
+/// turn warning or danger past 80%; BenCode keeps it neutral.
 pub(super) fn usage_bar(used_percent: f64, height: f32, colors: &Palette) -> gpui::Div {
     let used = clamp_used_percent(used_percent);
     div()
