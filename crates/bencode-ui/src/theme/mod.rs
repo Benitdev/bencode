@@ -141,6 +141,18 @@ impl Theme {
             c.danger = colors.danger;
             c.switch = colors.border_strong;
             c.switch_thumb = colors.on_accent;
+            // Kit's defaults are an opaque white/near-black sheet; tables sit
+            // on BenCode's glass like every other block.
+            c.table = gpui::transparent_black();
+            c.table_head = gpui::transparent_black();
+            c.table_foot = gpui::transparent_black();
+            c.table_even = gpui::transparent_black();
+            c.table_head_foreground = colors.fg_muted;
+            c.table_foot_foreground = colors.fg_muted;
+            c.table_hover = colors.hover;
+            c.table_active = colors.selection;
+            c.table_active_border = colors.focus;
+            c.table_row_border = colors.border;
         });
     }
 
