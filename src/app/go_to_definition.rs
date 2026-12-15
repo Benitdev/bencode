@@ -24,7 +24,7 @@ pub struct DefinitionPicker {
     pub name: String,
     /// The folder the candidates are relative to.
     pub root: String,
-    pub items: Vec<Definition>,
+    pub items: Arc<[Definition]>,
 }
 
 #[derive(Default)]
@@ -167,7 +167,7 @@ impl BenCodeApp {
                         this.definition.picker = Some(DefinitionPicker {
                             name,
                             root,
-                            items: found,
+                            items: found.into(),
                         });
                         cx.notify();
                     }

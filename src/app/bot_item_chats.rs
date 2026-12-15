@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use bencode_ui::forms::TextInput;
-use gpui::{Context, Entity, ScrollHandle};
+use gpui::{Context, Entity, component::VirtualListScrollHandle};
 
 use super::BenCodeApp;
 use crate::db::bot_item_chats::{BotItemChat, ChatSummary};
@@ -22,7 +22,7 @@ pub(super) fn is_item_chat_id(id: &str) -> bool {
 pub(crate) struct ChatPicker {
     pub open: bool,
     pub active: Option<usize>,
-    pub scroll: ScrollHandle,
+    pub scroll: VirtualListScrollHandle,
     pub search_input: Entity<TextInput>,
 }
 
@@ -48,7 +48,7 @@ impl State {
             picker: ChatPicker {
                 open: false,
                 active: None,
-                scroll: ScrollHandle::new(),
+                scroll: VirtualListScrollHandle::new(),
                 search_input,
             },
         }

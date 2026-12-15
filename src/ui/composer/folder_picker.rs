@@ -19,6 +19,7 @@ use crate::ui::tokens::{Ink, InteractiveSurface as _, Text, Tone as _};
 
 /// MonoCode `max-h-[min(240px,40vh)]`.
 const LIST_MAX_HEIGHT: f32 = 240.0;
+const ROW_HEIGHT: f32 = 36.0;
 
 impl BenCodeApp {
     fn folder_rows(&self, cx: &Context<Self>) -> Vec<FolderTarget> {
@@ -40,6 +41,7 @@ impl BenCodeApp {
         }
         self.token_picker = None;
         self.folder_picker = Some(0);
+        self.composer_menus.folder_list.reveal(0);
         self.folder_search_input
             .update(cx, |input, cx| input.set_text("", cx));
         focus_later(self.folder_search_input.read(cx).focus_handle(cx), cx);
@@ -60,6 +62,7 @@ impl BenCodeApp {
     pub fn on_folder_query_changed(&mut self, cx: &mut Context<Self>) {
         if let Some(active) = &mut self.folder_picker {
             *active = 0;
+            self.composer_menus.folder_list.reveal(0);
         }
         self.redraw_composer(cx);
     }
@@ -80,7 +83,7 @@ impl BenCodeApp {
             _ => return false,
         }
         if let Some(active) = self.folder_picker {
-            self.picker_scroll.scroll_to_item(active);
+            self.composer_menus.folder_list.reveal(active);
         }
         self.redraw_composer(cx);
         true
@@ -103,14 +106,16 @@ impl BenCodeApp {
         let empty = rows
             .is_empty()
             .then(|| SharedString::from("Type a name to create the first folder"));
-        let rows = rows
-            .into_iter()
-            .enumerate()
-            .map(|(ix, target)| self.render_folder_row(ix, target, active == ix, cx))
-            .collect();
+        let list_height = px((rows.len() as f32 * ROW_HEIGHT + 8.).min(LIST_MAX_HEIGHT));
+        let rows = self.composer_menus.folder_list.render(
+            "folder-picker-list",
+            rows,
+            px(ROW_HEIGHT),
+            cx,
+            move |app, ix, row, cx| app.render_folder_row(ix, row, ix == active, cx),
+        );
         Some(
             SearchPopover {
-                scroll: &self.picker_scroll,
                 id: "folder-picker",
                 icon: IconName::Folder,
                 input: &self.folder_search_input,
@@ -120,7 +125,7 @@ impl BenCodeApp {
                 dismiss: |this, cx| {
                     this.close_folder_picker(true, cx);
                 },
-                list_max_height: px(LIST_MAX_HEIGHT),
+                list_height,
                 empty,
                 rows,
                 footer: None,
@@ -133,7 +138,7 @@ impl BenCodeApp {
     fn render_folder_row(
         &self,
         ix: usize,
-        target: FolderTarget,
+        target: &FolderTarget,
         active: bool,
         cx: &Context<Self>,
     ) -> AnyElement {
@@ -145,7 +150,7 @@ impl BenCodeApp {
             .items_center()
             .gap_2()
             .px_2()
-            .py_2()
+            .h(px(ROW_HEIGHT))
             .rounded(px(6.0))
             .text_size(Text::Md.px())
             .cursor_pointer()
@@ -153,7 +158,7 @@ impl BenCodeApp {
             .on_click(cx.listener(move |this, _, _, cx| this.pick_folder(ix, cx)));
         match target {
             FolderTarget::Existing(id) => {
-                let Some(folder) = self.project_folders().iter().find(|f| f.id == id) else {
+                let Some(folder) = self.project_folders().iter().find(|f| &f.id == id) else {
                     return row.into_any_element();
                 };
                 row.child(

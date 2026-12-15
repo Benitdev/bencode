@@ -129,6 +129,7 @@ impl BenCodeApp {
         let active = first_available(&self.mcp_rows(cx));
         if let Some(picker) = &mut self.mcp_picker {
             picker.active = active;
+            self.composer_menus.mcp_list.reveal(active);
         }
         self.redraw_composer(cx);
     }
@@ -153,7 +154,7 @@ impl BenCodeApp {
                 if let Some(picker) = &mut self.mcp_picker {
                     picker.active = active;
                 }
-                self.picker_scroll.scroll_to_item(active);
+                self.composer_menus.mcp_list.reveal(active);
                 self.redraw_composer(cx);
                 true
             }
@@ -232,17 +233,20 @@ impl BenCodeApp {
         } else {
             None
         };
-        let rows = rows
-            .into_iter()
-            .enumerate()
-            .map(|(ix, row)| {
-                self.render_mcp_row(ix, row, picker.active == ix, cx)
+        let active = picker.active;
+        let list_height = px((rows.len() as f32 * ROW_HEIGHT + 8.).min(LIST_MAX_HEIGHT));
+        let rows = self.composer_menus.mcp_list.render(
+            "mcp-picker-list",
+            rows,
+            px(ROW_HEIGHT),
+            cx,
+            move |app, ix, row, cx| {
+                app.render_mcp_row(ix, row, ix == active, cx)
                     .into_any_element()
-            })
-            .collect();
+            },
+        );
         Some(
             SearchPopover {
-                scroll: &self.picker_scroll,
                 id: "mcp-picker",
                 icon: IconName::Search,
                 input: &self.mcp_search_input,
@@ -256,7 +260,7 @@ impl BenCodeApp {
                 dismiss: |this, cx| {
                     this.close_mcp_picker(false, cx);
                 },
-                list_max_height: px(LIST_MAX_HEIGHT),
+                list_height,
                 empty: empty.map(SharedString::from),
                 rows,
                 footer: Some(footer_action(
@@ -274,7 +278,7 @@ impl BenCodeApp {
     fn render_mcp_row(
         &self,
         ix: usize,
-        row: PickerServer,
+        row: &PickerServer,
         active: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
