@@ -32,6 +32,15 @@ pub(super) fn ticket_line(item: &WorkItem) -> String {
     format!("{} {}", item.identifier, item.title)
 }
 
+pub(super) fn ticket_copied(window: &mut Window, cx: &mut gpui::App) {
+    use gpui::component::{WindowExt, notification::Notification};
+    struct TicketCopied;
+    window.push_notification(
+        Notification::success("Copied key and title").id::<TicketCopied>(),
+        cx,
+    );
+}
+
 impl BenCodeApp {
     /// The list takes the keyboard once the Inbox is drawn.
     pub(crate) fn focus_inbox_list(&self, cx: &mut gpui::App) {
@@ -116,9 +125,10 @@ impl BenCodeApp {
         }
     }
 
-    pub(crate) fn copy_selected_inbox_ticket(&self, cx: &mut Context<Self>) {
+    pub(crate) fn copy_selected_inbox_ticket(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(item) = self.selected_inbox_item(cx) {
             cx.write_to_clipboard(ClipboardItem::new_string(ticket_line(&item)));
+            ticket_copied(window, cx);
         }
     }
 

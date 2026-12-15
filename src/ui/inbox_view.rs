@@ -33,7 +33,7 @@ mod translate;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use bencode_ui::layout::resize_grip;
+use bencode_ui::layout::{SashLook, sash};
 use bencode_ui::primitives::{IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
@@ -1457,25 +1457,16 @@ impl BenCodeApp {
                     .child(self.render_inbox_toolbar(cx))
                     .child(div().flex_1().min_h_0().child(self.render_inbox_list(cx)))
                     .children(self.render_inbox_pick_bar(cx))
+                    // A zero-width strip on the list's right edge: the band
+                    // straddles it, as the old channel did.
                     .child(
-                        div()
-                            .id("inbox-resize")
-                            .group("inbox-resize")
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .right(px(-3.0))
-                            .w(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_col_resize()
-                            .child(resize_grip(
+                        div().absolute().top_0().bottom_0().right_0().w_0().child(
+                            sash::<(), gpui::EmptyView>(
                                 "inbox-resize",
                                 gpui::Axis::Horizontal,
+                                SashLook::Grip,
                                 resizing,
-                                cx,
-                            ))
+                            )
                             .tooltip(Tooltip::text("Resize inbox list"))
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1492,6 +1483,7 @@ impl BenCodeApp {
                                     cx.notify();
                                 }),
                             ),
+                        ),
                     ),
             )
             .child(

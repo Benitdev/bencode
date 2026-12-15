@@ -487,8 +487,6 @@ pub struct TranscriptUiState {
     /// (phases, thoughts, tool errors, long messages), so the transcript
     /// can make room for the row to shrink (`TranscriptView::slack`).
     pub reflow: u64,
-    /// Copy buttons showing their check.
-    pub copied: HashSet<String>,
 }
 
 impl TranscriptUiState {

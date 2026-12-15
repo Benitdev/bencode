@@ -10,8 +10,8 @@ use super::{
     listbox::chosen,
     options::{OnValues, Pick, Popup, Run, step},
     select::{
-        FIELD_GROUP, Filter, Picker, SEARCHABLE, field_chevron, field_frame, filter_row, matching,
-        measure_anchor, moved, typing_in,
+        FIELD_GROUP, Filter, Picker, SEARCHABLE, field_chevron, field_frame, filter_row,
+        filtered_choices, measure_anchor, moved, typing_in,
     },
 };
 use crate::{
@@ -160,25 +160,8 @@ impl RenderOnce for MultiSelect {
         } else {
             committed.clone()
         };
-        let typed = filter
-            .as_ref()
-            .filter(|_| picker.read(cx).open)
-            .map(|input| input.read(cx).text().to_string())
-            .unwrap_or_default();
-        if typed != picker.read(cx).query {
-            let first = matching(&all, &typed)
-                .iter()
-                .position(|&ix| !all[ix].disabled)
-                .unwrap_or(0);
-            picker.update(cx, |picker, _| {
-                picker.query = typed;
-                picker.highlighted = first;
-                picker.revealed = None;
-            });
-        }
-        let query = picker.read(cx).query.clone();
-        let shown = Rc::new(matching(&all, &query));
-        let rows: Rc<Vec<Choice>> = Rc::new(shown.iter().map(|&ix| all[ix].clone()).collect());
+        let filtered = filtered_choices(&all, filter.as_ref(), &picker, cx);
+        let rows = filtered.rows;
         let start = rows
             .iter()
             .position(|choice| !choice.disabled && selected.contains(&choice.value))
@@ -187,31 +170,32 @@ impl RenderOnce for MultiSelect {
         if picker.read(cx).highlighted >= rows.len() {
             picker.update(cx, |picker, _| picker.highlighted = start);
         }
-        let (open, highlighted, anchor, scroll) = {
-            let picker = picker.read(cx);
+        let (open, highlighted, anchor, scroll) = picker.update(cx, |picker, _| {
             (
                 picker.open,
                 picker.highlighted,
                 picker.anchor,
-                picker.scroll.clone(),
+                picker.scroll(filter.is_some()),
             )
-        };
-        let reveal = Picker::reveal(&picker, open, highlighted, cx);
+        });
         // Maps a row in the filtered view back to its index in `all`, so
         // selections outside the current filter stay intact.
         let toggle: Pick = {
             let (all, shown, selected, picker, commit) = (
                 all.clone(),
-                shown.clone(),
+                filtered.original,
                 selected.clone(),
                 picker.clone(),
                 commit.clone(),
             );
             Rc::new(move |ix, window, cx| {
-                let Some(&orig) = shown.get(ix) else {
+                let Some(orig) = shown
+                    .as_ref()
+                    .map_or(Some(ix), |indices| indices.get(ix).copied())
+                else {
                     return;
                 };
-                if all[orig].disabled {
+                if all.get(orig).is_none_or(|choice| choice.disabled) {
                     return;
                 }
                 let next = chosen(&all, &selected, orig, true);
@@ -434,13 +418,13 @@ impl RenderOnce for MultiSelect {
                     Popup {
                         id: (self.id, "list").into(),
                         anchor,
-                        rows: &rows,
+                        rows,
                         highlighted: Some(highlighted),
-                        checked: Some(&selected),
+                        checked: selected,
                         pick: toggle,
                         dismiss: Some(Rc::new(move |window, cx| close_list(window, cx))),
-                        scroll: Some(&scroll),
-                        reveal,
+                        scroll,
+                        filter,
                         header,
                         empty: Some(i18n::text(cx, "select.no_matches", &[])),
                     }

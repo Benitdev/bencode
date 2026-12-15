@@ -118,7 +118,18 @@ impl SettingsGroup {
 
     /// A line of quiet text in the card: an empty, loading or note state.
     pub fn note(self, text: impl Into<SharedString>) -> Self {
-        self.row(SettingsNote(text.into()))
+        self.row(SettingsNote {
+            text: text.into(),
+            live_id: None,
+        })
+    }
+
+    /// A line of quiet status text announced through Kit `LiveRegion`.
+    pub fn live_note(self, id: impl Into<gpui::ElementId>, text: impl Into<SharedString>) -> Self {
+        self.row(SettingsNote {
+            text: text.into(),
+            live_id: Some(id.into()),
+        })
     }
 }
 
@@ -186,6 +197,8 @@ impl RenderOnce for SettingsGroup {
 #[derive(IntoElement)]
 pub struct SettingsRow {
     label: SharedString,
+    live_id: Option<gpui::ElementId>,
+    live_description_id: Option<gpui::ElementId>,
     aside: Option<SharedString>,
     leading: Option<AnyElement>,
     description: Option<SharedString>,
@@ -200,6 +213,8 @@ impl SettingsRow {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            live_id: None,
+            live_description_id: None,
             aside: None,
             leading: None,
             description: None,
@@ -208,6 +223,18 @@ impl SettingsRow {
             control_width: None,
             control_fills: false,
         }
+    }
+
+    /// Announces label changes (such as loading status) through Kit `LiveRegion`.
+    pub fn live(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.live_id = Some(id.into());
+        self
+    }
+
+    /// Announces description changes (such as connection status) through Kit `LiveRegion`.
+    pub fn live_description(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.live_description_id = Some(id.into());
+        self
     }
 
     /// Monospace text after the label (a version, a key).
@@ -288,15 +315,28 @@ impl RenderOnce for SettingsRow {
                                     .items_baseline()
                                     .gap_2()
                                     .min_w_0()
-                                    .child(
-                                        gpui::component::label::Label::new(self.label.clone())
-                                            .id(self.label)
-                                            .line_height(window.text_style().line_height)
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(Text::Md.px())
-                                            .font_weight(FontWeight::MEDIUM),
-                                    )
+                                    .child(match self.live_id {
+                                        Some(id) => gpui::component::live_region::LiveRegion::new(
+                                            id, self.label,
+                                        )
+                                        .line_height(window.text_style().line_height)
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(Text::Md.px())
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(fg)
+                                        .into_any_element(),
+                                        None => {
+                                            gpui::component::label::Label::new(self.label.clone())
+                                                .id(self.label)
+                                                .line_height(window.text_style().line_height)
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(Text::Md.px())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .into_any_element()
+                                        }
+                                    })
                                     .children(self.aside.map(|aside| {
                                         div()
                                             .flex_none()
@@ -307,12 +347,23 @@ impl RenderOnce for SettingsRow {
                                     })),
                             )
                             .children(self.description.map(|text| {
-                                gpui::component::label::Label::new(text.clone())
-                                    .id(text)
-                                    .mt_1()
-                                    .text_size(Text::Base.px())
-                                    .line_height(relative(RELAXED))
-                                    .text_color(description_color)
+                                match self.live_description_id {
+                                    Some(id) => {
+                                        gpui::component::live_region::LiveRegion::new(id, text)
+                                            .mt_1()
+                                            .text_size(Text::Base.px())
+                                            .line_height(relative(RELAXED))
+                                            .text_color(description_color)
+                                            .into_any_element()
+                                    }
+                                    None => gpui::component::label::Label::new(text.clone())
+                                        .id(text)
+                                        .mt_1()
+                                        .text_size(Text::Base.px())
+                                        .line_height(relative(RELAXED))
+                                        .text_color(description_color)
+                                        .into_any_element(),
+                                }
                             })),
                     ),
             )
@@ -351,17 +402,31 @@ impl RenderOnce for SettingsRow {
 
 /// MonoCode's `px-4 py-3.5 text-[12px] text-content/45` paragraph.
 #[derive(IntoElement)]
-struct SettingsNote(SharedString);
+struct SettingsNote {
+    text: SharedString,
+    live_id: Option<gpui::ElementId>,
+}
 
 impl RenderOnce for SettingsNote {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .px_4()
-            .py(px(14.0))
-            .text_size(Text::Base.px())
-            .line_height(relative(RELAXED))
-            .text_color(cx.theme().colors.fg.ink(Ink::Muted))
-            .child(self.0)
+        let color = cx.theme().colors.fg.ink(Ink::Muted);
+        match self.live_id {
+            Some(id) => gpui::component::live_region::LiveRegion::new(id, self.text)
+                .px_4()
+                .py(px(14.0))
+                .text_size(Text::Base.px())
+                .line_height(relative(RELAXED))
+                .text_color(color)
+                .into_any_element(),
+            None => div()
+                .px_4()
+                .py(px(14.0))
+                .text_size(Text::Base.px())
+                .line_height(relative(RELAXED))
+                .text_color(color)
+                .child(self.text)
+                .into_any_element(),
+        }
     }
 }
 

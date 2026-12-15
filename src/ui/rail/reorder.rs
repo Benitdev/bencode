@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use bencode_ui::layout::resize_grip;
+use bencode_ui::layout::{SashLook, sash};
 use bencode_ui::theme::ActiveTheme;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, DragMoveEvent, FontWeight, Hsla,
@@ -162,25 +162,8 @@ impl BenCodeApp {
     /// Invisible resize channel on the rail's right edge: reveals a centered
     /// pill grip on hover or drag; a double click restores the default width.
     pub(super) fn render_rail_sash(&self, cx: &Context<Self>) -> impl IntoElement {
-        let dragging = self.rail_ui.drag_width.is_some();
-        div()
-            .id("rail-resize")
-            .group("rail-resize")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .right(px(-3.0))
-            .w(px(6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .child(resize_grip(
-                "rail-resize",
-                gpui::Axis::Horizontal,
-                dragging,
-                cx,
-            ))
+        let held = self.rail_ui.drag_width.is_some();
+        let handle = sash("rail-resize", gpui::Axis::Horizontal, SashLook::Grip, held)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _, cx| {
@@ -200,7 +183,16 @@ impl BenCodeApp {
                     );
                 }),
             )
-            .on_drag(RailResize, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .on_drag(RailResize, |drag, _, _, cx| cx.new(|_| drag.clone()));
+        // Kit straddles its parent's leading edge: a zero-width strip on the
+        // rail's right edge puts the band across it, as the old channel was.
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .right_0()
+            .w_0()
+            .child(handle)
     }
 
     /// Follows a row held over `list` (`ids` in shown order, the list's

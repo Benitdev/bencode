@@ -15,8 +15,6 @@ pub struct GitError {
     pub title: &'static str,
     /// git's output (or the error text) as it came.
     pub output: String,
-    /// Copy was pressed; the button says so.
-    pub copied: bool,
 }
 
 impl GitError {
@@ -24,7 +22,6 @@ impl GitError {
         Self {
             title,
             output: output.into(),
-            copied: false,
         }
     }
 
@@ -154,15 +151,6 @@ impl BenCodeApp {
             cx.notify();
         });
         let output = error.output.clone();
-        let copy = app_callback(cx, move |this, cx| {
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(output.clone()));
-            if let Some(error) = this.workspace_state.as_mut(cx).git_error.as_mut() {
-                error.copied = true;
-            }
-            cx.notify();
-        });
-        let copied = error.copied;
-
         let message = div()
             .flex()
             .items_start()
@@ -253,17 +241,18 @@ impl BenCodeApp {
                 .children(raw)
                 .children(hint)
                 .action(move |_| {
-                    Button::new(
+                    // Says Copied until the dialog closes.
+                    crate::ui::buttons::CopyButton::new(
                         "git-error-copy",
-                        if copied { "Copied" } else { "Copy output" },
+                        "Copy output",
+                        crate::ui::buttons::CopyLook::Labeled {
+                            size: None,
+                            variant: Some(ButtonVariant::Ghost),
+                            copied: Some("Copied".into()),
+                        },
                     )
-                    .variant(ButtonVariant::Ghost)
-                    .icon(if copied {
-                        IconName::Check
-                    } else {
-                        IconName::Copy
-                    })
-                    .on_click(move |_, window, cx| copy(window, cx))
+                    .shown_for(None)
+                    .value(output)
                 })
                 .action(|close| {
                     Button::new("git-error-ok", "OK")

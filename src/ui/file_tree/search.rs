@@ -6,6 +6,7 @@
 use bencode_ui::buttons::IconButton;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use gpui::component::{collapsible::Collapsible, live_region::LiveRegion};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, HighlightStyle, Hsla, IntoElement, SharedString,
@@ -89,6 +90,8 @@ impl BenCodeApp {
         }
         let stroke = fg.fill(Fill::Line);
         let search = &self.project_search;
+        let filtered = !search.include_input.read(cx).text().trim().is_empty()
+            || !search.exclude_input.read(cx).text().trim().is_empty();
         div()
             .id("project-search")
             .flex()
@@ -123,10 +126,40 @@ impl BenCodeApp {
                             .text_size(Text::Base.px())
                             .text_color(fg.ink(Ink::Secondary))
                             .child("Search in files"),
+                    )
+                    .when(filtered && !search.filters_open, |el| {
+                        el.child(
+                            div()
+                                .text_size(Text::Xs.px())
+                                .text_color(cx.theme().colors.accent)
+                                .child("Filtered"),
+                        )
+                    })
+                    .child(
+                        IconButton::new(
+                            "project-search-filters",
+                            if search.filters_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            },
+                        )
+                        .size(ControlSize::Md)
+                        .muted()
+                        .tooltip(if search.filters_open {
+                            "Hide file filters"
+                        } else {
+                            "Show file filters"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.project_search.filters_open = !this.project_search.filters_open;
+                            this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
+                        })),
                     ),
             )
             .child(
-                gpui::component::v_flex()
+                Collapsible::new()
+                    .open(search.filters_open)
                     .flex_none()
                     .gap_2()
                     .p_2()
@@ -139,8 +172,12 @@ impl BenCodeApp {
                             .child(self.render_project_search_toggle(SearchToggle::WholeWord, cx))
                             .child(self.render_project_search_toggle(SearchToggle::Regex, cx)),
                     )
-                    .child(field(&search.include_input, 11.0, fg))
-                    .child(field(&search.exclude_input, 11.0, fg)),
+                    .content(
+                        gpui::component::v_flex()
+                            .gap_2()
+                            .child(field(&search.include_input, 11.0, fg))
+                            .child(field(&search.exclude_input, 11.0, fg)),
+                    ),
             )
             .child(self.render_project_search_status(cx))
             .child(self.render_project_search_results(cx))
@@ -192,21 +229,23 @@ impl BenCodeApp {
                         .size(IconSize::Xs)
                         .color(fg.ink(Ink::Muted)),
                 )
-                .child("Searching…");
+                .child(LiveRegion::new("project-search-status", "Searching…"));
         }
         if let Some(error) = &search.error {
             return line.child(
-                div()
+                LiveRegion::new("project-search-status", error.clone())
                     .min_w_0()
                     .truncate()
-                    .text_color(colors.danger)
-                    .child(SharedString::from(error.clone())),
+                    .text_color(colors.danger),
             );
         }
         if search.searched.query.is_empty() {
             return line.child("Type to search across the project");
         }
-        line.child(search.rows.summary.clone())
+        line.child(LiveRegion::new(
+            "project-search-status",
+            search.rows.summary.clone(),
+        ))
     }
 
     fn render_project_search_results(&self, cx: &Context<Self>) -> impl IntoElement {

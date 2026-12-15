@@ -270,7 +270,6 @@ impl BenCodeApp {
         let label = artifact.map_or("Document", |a| a.kind.label());
         let noun = label.to_lowercase();
         let title = artifact.map_or_else(|| label.to_string(), |a| a.title.clone());
-        let copied = reader.is_some_and(|reader| reader.copied);
         let header = div()
             .flex()
             .flex_none()
@@ -298,7 +297,8 @@ impl BenCodeApp {
                     .text_color(fg)
                     .child(title),
             )
-            .when(artifact.is_some(), |el| {
+            .when_some(artifact, |el, artifact| {
+                let id = artifact.id.clone();
                 el.child(
                     IconButton::new("artifact-delete", IconName::Trash2)
                         .size(ControlSize::Sm)
@@ -306,24 +306,19 @@ impl BenCodeApp {
                         .tooltip(SharedString::from(format!("Delete {noun}")))
                         .on_click(cx.listener(|this, _, _, cx| this.request_delete_artifact(cx))),
                 )
-                .child(
-                    IconButton::new(
-                        "artifact-copy",
-                        if copied {
-                            IconName::Check
-                        } else {
-                            IconName::Copy
-                        },
+                // Says Copied for as long as the document stays open.
+                .child(crate::ui::buttons::copy_on_demand(
+                    crate::ui::buttons::copy_button(
+                        SharedString::from(format!("artifact-copy-{id}")),
+                        format!("Copy {noun}"),
                     )
-                    .size(ControlSize::Sm)
-                    .variant(ButtonVariant::Ghost)
-                    .tooltip(if copied {
-                        SharedString::from("Copied")
-                    } else {
-                        SharedString::from(format!("Copy {noun}"))
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_artifact(cx))),
-                )
+                    .shown_for(None),
+                    cx,
+                    move |app| {
+                        let artifact = app.artifacts.reader.as_ref()?.artifact.as_ref()?;
+                        (artifact.id == id).then(|| artifact.body.clone())
+                    },
+                ))
             })
             .child(
                 IconButton::new("artifact-hide", IconName::PanelRight)
@@ -332,21 +327,34 @@ impl BenCodeApp {
                     .tooltip("Hide overview")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_bot_overview(cx))),
             );
-        let status = |text: String, tone: f32| {
+        let status = |id: &'static str, text: String, tone: f32| {
             div()
                 .px_4()
                 .py_3()
                 .text_size(Text::Md.px())
                 .text_color(fg.opacity(tone))
-                .child(text)
+                .child(gpui::component::live_region::LiveRegion::new(id, text))
                 .into_any_element()
         };
         let error = reader.and_then(|reader| reader.error.clone());
         let body = match (reader, artifact) {
-            (Some(reader), _) if !reader.loaded => status("Loading document…".into(), 0.5),
+            (Some(reader), _) if !reader.loaded => {
+                status("artifact-reader-status", "Loading document…".into(), 0.5)
+            }
             (_, None) => match error {
-                Some(error) => status(error, 0.65),
-                None => status("This document is no longer available.".into(), 0.5),
+                Some(error) => div()
+                    .px_4()
+                    .py_3()
+                    .child(gpui::component::alert::Alert::error(
+                        "artifact-reader-error",
+                        error,
+                    ))
+                    .into_any_element(),
+                None => status(
+                    "artifact-reader-status",
+                    "This document is no longer available.".into(),
+                    0.5,
+                ),
             },
             (_, Some(artifact)) => match artifact.kind {
                 ArtifactKind::Document => {
@@ -364,11 +372,10 @@ impl BenCodeApp {
                         .py_3()
                         .child(markdown)
                         .children(error.map(|error| {
-                            div()
-                                .mt_3()
-                                .text_size(Text::Base.px())
-                                .text_color(fg.ink(Ink::Secondary))
-                                .child(error)
+                            div().mt_3().child(gpui::component::alert::Alert::error(
+                                "artifact-reader-error",
+                                error,
+                            ))
                         }));
                     crate::ui::scrollbar::Scrolled::new("artifact-scrollbar", scroll)
                         .into_any_element()

@@ -1596,6 +1596,7 @@ impl BenCodeApp {
                                 "{prefix}-file-{key}-{}",
                                 file.id
                             )))
+                            .aria_expanded(expanded)
                             .flex()
                             .flex_1()
                             .min_w_0()

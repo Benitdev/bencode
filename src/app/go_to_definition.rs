@@ -21,10 +21,17 @@ const MESSAGE_FOR: Duration = Duration::from_secs(5);
 
 /// Several candidates for one name, waiting for a pick.
 pub struct DefinitionPicker {
+    pub generation: u64,
     pub name: String,
     /// The folder the candidates are relative to.
     pub root: String,
-    pub items: Arc<[Definition]>,
+    pub items: Vec<Definition>,
+}
+
+impl DefinitionPicker {
+    pub fn selected(&self, value: &str) -> Option<&Definition> {
+        self.items.get(value.parse::<usize>().ok()?)
+    }
 }
 
 #[derive(Default)]
@@ -35,7 +42,7 @@ pub struct DefinitionState {
     cancel: Arc<AtomicBool>,
     /// The editor a ⌘-click is landing in: its caret's next move jumps.
     pub(crate) jump_on_click: Option<String>,
-    pub(crate) picker: Option<DefinitionPicker>,
+    pub(crate) picker: Option<Arc<DefinitionPicker>>,
     /// Why the last jump went nowhere, for that file's toolbar.
     message: Option<(String, String)>,
 }
@@ -164,11 +171,12 @@ impl BenCodeApp {
                         this.open_definition(&root, &best, window, cx);
                     }
                     _ => {
-                        this.definition.picker = Some(DefinitionPicker {
+                        this.definition.picker = Some(Arc::new(DefinitionPicker {
+                            generation,
                             name,
                             root,
-                            items: found.into(),
-                        });
+                            items: found,
+                        }));
                         cx.notify();
                     }
                 }
@@ -208,6 +216,34 @@ impl BenCodeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn definition_pick_uses_the_displayed_candidates_after_dismissal() {
+        let mut active = Some(Arc::new(DefinitionPicker {
+            generation: 1,
+            name: "foo".into(),
+            root: "/project".into(),
+            items: ["first.rs", "second.rs"]
+                .map(|file| Definition {
+                    relative: file.into(),
+                    line: 42,
+                    column: 4,
+                    len: 3,
+                    preview: "fn foo()".into(),
+                    score: 0,
+                })
+                .to_vec(),
+        }));
+        let displayed = active.clone().unwrap();
+        drop(active.take());
+        let found = displayed.selected("1").unwrap();
+        assert_eq!(
+            (&*found.relative, found.line, found.column),
+            ("second.rs", 42, 4)
+        );
+        assert!(displayed.selected("2").is_none());
+        assert!(displayed.selected("invalid").is_none());
+    }
 
     #[test]
     fn roots_are_the_workspace_when_the_file_is_in_it() {

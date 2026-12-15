@@ -675,11 +675,13 @@ impl BenCodeApp {
                     format!("{count} results")
                 };
                 el.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_color(fg.ink(Ink::Muted))
-                        .child(status),
+                    gpui::component::live_region::LiveRegion::new(
+                        "conversation-search-status",
+                        status,
+                    )
+                    .min_w_0()
+                    .truncate()
+                    .text_color(fg.ink(Ink::Muted)),
                 )
             })
     }

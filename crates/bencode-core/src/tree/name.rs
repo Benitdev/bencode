@@ -78,6 +78,13 @@ fn valid_segment(name: &str) -> bool {
 
 /// MonoCode `validateFileName` against the target folder's names.
 pub fn validate(raw: &str, siblings: &[String]) -> Option<NameIssue> {
+    validate_with(raw, |lower| {
+        siblings.iter().any(|s| s.to_lowercase() == lower)
+    })
+}
+
+/// The lookup receives the lowercase, normalized candidate.
+pub fn validate_with(raw: &str, exists: impl FnOnce(&str) -> bool) -> Option<NameIssue> {
     let name = well_formed(raw);
     if name.trim().is_empty() {
         return Some(NameIssue::Empty);
@@ -85,8 +92,7 @@ pub fn validate(raw: &str, siblings: &[String]) -> Option<NameIssue> {
     if name.starts_with(['/', '\\']) {
         return Some(NameIssue::Slash);
     }
-    let lower = name.to_lowercase();
-    if siblings.iter().any(|s| s.to_lowercase() == lower) {
+    if exists(&name.to_lowercase()) {
         return Some(NameIssue::Exists(name));
     }
     let parts = segments(&name);

@@ -11,6 +11,7 @@ pub mod bot_float;
 pub mod bot_overview;
 pub mod bot_settings;
 pub mod bots;
+mod breadcrumbs;
 pub mod browser_pane;
 pub mod browser_sign_in;
 pub mod buttons;

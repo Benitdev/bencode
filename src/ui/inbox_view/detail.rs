@@ -29,8 +29,8 @@ use bencode_ui::navigation::Tabs;
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled, div, list, prelude::*,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, list,
+    prelude::*,
 };
 
 use crate::ui::scale::px;
@@ -523,13 +523,9 @@ impl BenCodeApp {
                 source_label(item)
             )))
             .child(
-                IconButton::new("inbox-copy-ticket", IconName::Copy)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ControlSize::Sm)
-                    .tooltip("Copy key and title")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(ticket.clone()))
-                    }),
+                crate::ui::buttons::copy_button("inbox-copy-ticket", "Copy key and title")
+                    .value(ticket)
+                    .on_copied(super::keyboard::ticket_copied),
             )
             .child(div().flex_1())
             .child(elsewhere)
@@ -601,10 +597,10 @@ impl BenCodeApp {
             )
             .children(self.render_pr_action_status(item, cx))
             .children((self.inbox(cx).translations.error(&key)).map(|err| {
-                div()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger.opacity(0.9))
-                    .child(SharedString::from(err.to_string()))
+                gpui::component::alert::Alert::error(
+                    SharedString::from(format!("inbox-translate-error-{key}")),
+                    err.to_string(),
+                )
             }))
             .children(
                 self.backlog
@@ -618,10 +614,10 @@ impl BenCodeApp {
                             .filter(|_| item.provider == Provider::Jira)
                     })
                     .map(|err| {
-                        div()
-                            .text_size(Text::Base.px())
-                            .text_color(colors.danger.opacity(0.9))
-                            .child(SharedString::from(err))
+                        gpui::component::alert::Alert::error(
+                            SharedString::from(format!("inbox-issue-error-{key}")),
+                            err,
+                        )
                     }),
             )
             .when(item.kind == Kind::Pr && view == DetailView::Inbox, |el| {
@@ -949,13 +945,16 @@ impl BenCodeApp {
             None => div()
                 .text_size(Text::Md.px())
                 .text_color(fg.ink(Ink::Muted))
-                .child("Loading…")
+                .child(gpui::component::live_region::LiveRegion::new(
+                    "inbox-detail-loading",
+                    "Loading…",
+                ))
                 .into_any_element(),
-            Some(Err(err)) => div()
-                .text_size(Text::Base.px())
-                .text_color(colors.danger.opacity(0.9))
-                .child(SharedString::from(err.clone()))
-                .into_any_element(),
+            Some(Err(err)) => gpui::component::alert::Alert::error(
+                SharedString::from(format!("inbox-detail-error-{key}")),
+                err.clone(),
+            )
+            .into_any_element(),
             Some(Ok(d)) if shown(d).is_empty() => div()
                 .text_size(Text::Md.px())
                 .italic()

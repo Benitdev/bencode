@@ -135,6 +135,18 @@ fn quiet_button(
         )
 }
 
+/// [`quiet_button`]'s look on a copy button: the check in the same ink.
+fn quiet_copy(fg: Hsla) -> crate::ui::buttons::CopyLook {
+    crate::ui::buttons::CopyLook::Quiet {
+        side: None,
+        icon: IconSize::Sm,
+        ink: fg.ink(Ink::Muted),
+        hover_ink: Some(fg.ink(Ink::Body)),
+        hover_bg: fg.fill(Fill::Selected),
+        check: fg.ink(Ink::Muted),
+    }
+}
+
 /// `size-[3px] rounded-full bg-content/25`: what parts a turn's footer.
 fn footer_dot(fg: Hsla) -> impl IntoElement {
     div()
@@ -162,6 +174,7 @@ impl BotFloat {
                     "Say hello to {}, ask a question, or hand over some work.",
                     bot.name
                 ),
+                None,
                 cx,
             )
         } else {
@@ -438,7 +451,7 @@ impl BotFloat {
                     div()
                         .min_w_0()
                         .truncate()
-                        .child(crate::ui::spinner::shimmer(text.to_string(), cx)),
+                        .child(crate::ui::motion::shimmer_text(text.to_string(), cx)),
                 )
         };
         let frame = self.ticker.frame(Instant::now());
@@ -491,7 +504,6 @@ impl BotFloat {
         let fg = cx.theme().colors.fg;
         let shown = self.hovered_turn == Some(turn);
         let key = SharedString::from(format!("bot-float-copy-{ix}"));
-        let copied = self.is_copied(&key);
         div()
             .flex()
             .w_full()
@@ -517,17 +529,15 @@ impl BotFloat {
                                     .color(fg.ink(Ink::Muted)),
                             )
                         } else {
-                            let tip = if copied { "Copied" } else { "Copy response" };
-                            let icon = if copied {
-                                IconName::Check
-                            } else {
-                                IconName::Copy
-                            };
-                            el.child(quiet_button(key.clone(), icon, tip, cx).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.copy(key.clone(), copy.clone(), cx);
-                                }),
-                            ))
+                            el.child(
+                                crate::ui::buttons::CopyButton::new(
+                                    key,
+                                    "Copy response",
+                                    quiet_copy(fg),
+                                )
+                                .with_sound(&self.app)
+                                .value(copy),
+                            )
                         }
                     })
                     .child(
@@ -649,44 +659,41 @@ impl BotFloat {
             .map(|(at, file)| self.render_photo(ix, at, file, cx))
             .collect();
         let copy_key = SharedString::from(format!("bot-float-copy-message-{ix}"));
-        let copied = self.is_copied(&copy_key);
         let copy_text = text.to_string();
-        let actions =
-            (hovered && !compact && (!text.is_empty() || !files.is_empty() || at.is_some())).then(
-                || {
-                    // `.user-message-actions`: under the message, in the row's
-                    // gap, so showing them moves nothing.
+        let actions = (hovered
+            && !compact
+            && (!text.is_empty() || !files.is_empty() || at.is_some()))
+        .then(|| {
+            // `.user-message-actions`: under the message, in the row's
+            // gap, so showing them moves nothing.
+            div()
+                .absolute()
+                .top_full()
+                .right_0()
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .pt_1()
+                .when(!text.is_empty(), |el| {
+                    el.child(
+                        crate::ui::buttons::CopyButton::new(
+                            copy_key,
+                            "Copy message",
+                            quiet_copy(fg),
+                        )
+                        .with_sound(&self.app)
+                        .value(copy_text),
+                    )
+                })
+                .children(at.and_then(clock_time).map(|time| {
                     div()
-                        .absolute()
-                        .top_full()
-                        .right_0()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_3()
-                        .pt_1()
-                        .when(!text.is_empty(), |el| {
-                            let tip = if copied { "Copied" } else { "Copy message" };
-                            let icon = if copied {
-                                IconName::Check
-                            } else {
-                                IconName::Copy
-                            };
-                            el.child(quiet_button(copy_key.clone(), icon, tip, cx).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.copy(copy_key.clone(), copy_text.clone(), cx);
-                                }),
-                            ))
-                        })
-                        .children(at.and_then(clock_time).map(|time| {
-                            div()
-                                .ml_1()
-                                .text_size(Text::Base.px())
-                                .text_color(fg.ink(Ink::Muted))
-                                .child(time)
-                        }))
-                },
-            );
+                        .ml_1()
+                        .text_size(Text::Base.px())
+                        .text_color(fg.ink(Ink::Muted))
+                        .child(time)
+                }))
+        });
         let bubble = (!bubble_empty).then(|| {
             div()
                 .relative()

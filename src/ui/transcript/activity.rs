@@ -215,7 +215,7 @@ fn shimmer_label(text: String, cx: &App) -> AnyElement {
         .min_w_0()
         .truncate()
         .text_size(Text::Lg.px())
-        .child(spinner::shimmer(text, cx))
+        .child(crate::ui::motion::shimmer_text(text, cx))
         .into_any_element()
 }
 
@@ -1199,7 +1199,7 @@ fn initial_thinking(cx: &App) -> AnyElement {
         .pt_3()
         .pb_1()
         .text_size(Text::Lg.px())
-        .child(spinner::shimmer("Thinking…", cx))
+        .child(crate::ui::motion::shimmer_text("Thinking…", cx))
         .into_any_element()
 }
 

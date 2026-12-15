@@ -41,6 +41,35 @@ pub(super) fn scroll_to_line(entries: &[Entry], line: usize, scroll: &ScrollHand
     scroll.set_offset(gpui::point(offset.x, -px(top)));
 }
 
+#[derive(IntoElement)]
+struct LoadingInbox;
+
+impl gpui::RenderOnce for LoadingInbox {
+    fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        use gpui::component::{shimmer::ShimmerText, skeleton::Skeleton};
+        let wrap = gpui::component::v_flex()
+            .p_3()
+            .gap_2()
+            .overflow_hidden()
+            .text_size(Text::Base.px())
+            .text_color(cx.theme().colors.fg.ink(Ink::Secondary));
+        if crate::ui::spinner::still(cx) {
+            return wrap.child(gpui::component::live_region::LiveRegion::new(
+                "inbox-loading",
+                "Loading…",
+            ));
+        }
+        wrap.child(
+            gpui::component::live_region::LiveRegion::new("inbox-loading", "Loading inbox…")
+                .absolute()
+                .size_0()
+                .overflow_hidden(),
+        )
+        .child(ShimmerText::new("Loading…"))
+        .child(Skeleton::new().h(px(12.)).rounded_sm())
+    }
+}
+
 impl BenCodeApp {
     /// The list, or what stands for it, holding the list's keyboard
     /// focus either way: the Inbox gives it the keyboard as it opens,
@@ -72,7 +101,7 @@ impl BenCodeApp {
         // Backlog or Jira alone fills the list too; GitHub's setup hint shows
         // only while nothing is connected.
         match inbox.status {
-            None => return message("Loading…".into()),
+            None => return LoadingInbox.into_any_element(),
             Some(Status::NotInstalled) if !inbox.any_tracker_connected() => {
                 return message(
                     "Install the GitHub CLI (`brew install gh`) to fill the Inbox, or connect Backlog or Jira in Settings › Integrations.".into(),
@@ -94,9 +123,15 @@ impl BenCodeApp {
                 || inbox.assigned_to_me
                 || inbox.unread_only;
             let text = if inbox.loading {
-                "Loading…".to_string()
+                return LoadingInbox.into_any_element();
             } else if let Some(error) = inbox.errors.first() {
-                error.clone()
+                return div()
+                    .p_3()
+                    .child(gpui::component::alert::Alert::error(
+                        "inbox-load-error",
+                        error.clone(),
+                    ))
+                    .into_any_element();
             } else if self.inbox_projects_shown(cx).is_empty() && !inbox.any_tracker_connected() {
                 "Open a project to fill the inbox".to_string()
             } else if narrowed {
@@ -153,6 +188,7 @@ impl BenCodeApp {
         let id = header.id.clone();
         div()
             .id(SharedString::from(format!("inbox-group-{}", header.id)))
+            .aria_expanded(!header.collapsed)
             .h(px(grouping::HEADER_HEIGHT))
             .flex()
             .items_center()

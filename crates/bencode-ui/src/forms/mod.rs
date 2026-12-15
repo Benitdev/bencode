@@ -24,7 +24,7 @@ pub use input::{Input, PasswordInput};
 pub use multi::MultiSelect;
 pub use number::{NumberInput, ScrubInput};
 pub use options::Choice;
-pub(crate) use options::{OnValue, Pick, Run, float, float_height, step, surface};
+pub(crate) use options::{OnValue, Pick, Run, float, step, surface};
 pub use select::Select;
 pub(crate) use select::{Listing, listing};
 pub use slider::Slider;

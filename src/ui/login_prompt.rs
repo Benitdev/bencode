@@ -5,9 +5,7 @@
 use bencode_ui::buttons::{Button, ButtonVariant};
 use bencode_ui::primitives::IconName;
 use bencode_ui::theme::{ActiveTheme, ControlSize};
-use gpui::{
-    AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, div, prelude::*,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*};
 
 use crate::app::BenCodeApp;
 use crate::app::accounts::LoginOrigin;
@@ -67,14 +65,17 @@ impl BenCodeApp {
                                 }),
                         )
                         .child(
-                            Button::new("login-copy-link", "Copy link")
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Copy)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_url.clone(),
-                                    ))
-                                }),
+                            // Matches "Open link" beside it.
+                            crate::ui::buttons::CopyButton::new(
+                                "login-copy-link",
+                                "Copy link",
+                                crate::ui::buttons::CopyLook::Labeled {
+                                    size: Some(ControlSize::Sm),
+                                    variant: None,
+                                    copied: None,
+                                },
+                            )
+                            .value(copy_url),
                         ),
                 )
                 .when(prompt.accepts_code, |el| {

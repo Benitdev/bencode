@@ -777,9 +777,9 @@ impl BenCodeApp {
         .on_action(cx.listener(|this, _: &InboxToggleTranslation, _, cx| {
             this.toggle_selected_inbox_translation(cx)
         }))
-        .on_action(
-            cx.listener(|this, _: &InboxCopyTicket, _, cx| this.copy_selected_inbox_ticket(cx)),
-        )
+        .on_action(cx.listener(|this, _: &InboxCopyTicket, window, cx| {
+            this.copy_selected_inbox_ticket(window, cx)
+        }))
         .on_action(cx.listener(|this, _: &InboxToggleMine, _, cx| this.toggle_inbox_mine(cx)))
         .on_action(cx.listener(|this, _: &InboxToggleUnread, _, cx| this.toggle_inbox_unread(cx)))
         .on_action(cx.listener(|this, _: &InboxTogglePick, _, cx| this.toggle_open_inbox_pick(cx)))

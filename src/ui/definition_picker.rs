@@ -10,13 +10,15 @@ use crate::app::BenCodeApp;
 
 impl BenCodeApp {
     pub(crate) fn render_definition_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let picker = self.definition.picker.as_ref()?;
-        let items = picker.items.clone();
+        // The palette restores focus and dismisses before dispatching a pick.
+        // Retain the exact snapshot that produced the displayed indices.
+        let picker = self.definition.picker.clone()?;
+        let source = picker.clone();
         let search = move |query: &str| {
             let query = query.to_lowercase();
             let mut groups: Vec<(SharedString, Vec<Choice>)> = Vec::new();
             let mut positions = std::collections::HashMap::new();
-            for (ix, item) in items.iter().enumerate() {
+            for (ix, item) in source.items.iter().enumerate() {
                 let (file, preview, line) = (&item.relative, &item.preview, item.line);
                 let fits = query.is_empty()
                     || file.to_lowercase().contains(&query)
@@ -45,19 +47,12 @@ impl BenCodeApp {
                     }
                 },
             )
+            .source_revision(picker.generation)
             .on_open(move |value, window, cx| {
                 let opened = open.update(cx, |this, cx| {
-                    let Some(picker) = this.definition.picker.take() else {
-                        return;
-                    };
-                    let picked = value
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|ix| picker.items.get(ix));
-                    if let Some(found) = picked {
+                    if let Some(found) = picker.selected(value) {
                         this.open_definition(&picker.root, found, window, cx);
                     }
-                    cx.notify();
                 });
                 if let Err(err) = opened {
                     log::debug!("definition picked after app drop: {err:#}");

@@ -3,14 +3,14 @@
 //! commit's message, its change to that line, and ways to open the commit
 //! or the file's history.
 
-use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
+use bencode_ui::buttons::{Button, ButtonVariant};
 use bencode_ui::data_display::Avatar;
-use bencode_ui::overlays::HoverCard;
+use bencode_ui::overlays::hover_card;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, AvatarSize, ControlSize, IconSize};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled, WeakEntity, div, prelude::*,
+    AnyElement, App, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    WeakEntity, div, prelude::*,
 };
 
 use crate::app::BenCodeApp;
@@ -76,9 +76,12 @@ impl BenCodeApp {
         let weak = cx.entity().downgrade();
         let path = path.to_string();
         Some(
-            HoverCard::new("editor-blame-card", trigger, move |_, cx| {
-                blame_card(&blame, &path, weak.clone(), cx)
-            })
+            hover_card(
+                "editor-blame-card",
+                trigger,
+                move |_, cx| blame_card(&blame, &path, weak.clone(), cx),
+                cx,
+            )
             .into_any_element(),
         )
     }
@@ -170,13 +173,8 @@ fn blame_card(
                     }),
             )
             .child(
-                IconButton::new("editor-blame-copy", IconName::Copy)
-                    .size(ControlSize::Sm)
-                    .variant(ButtonVariant::Ghost)
-                    .tooltip("Copy commit id")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy_sha.clone()))
-                    }),
+                crate::ui::buttons::copy_button("editor-blame-copy", "Copy commit ID")
+                    .value(copy_sha),
             )
     });
     let history_path = path.to_string();

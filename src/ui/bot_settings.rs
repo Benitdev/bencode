@@ -118,7 +118,10 @@ fn empty(text: &'static str, fg: Hsla) -> gpui::Div {
         .justify_center()
         .text_size(Text::Base.px())
         .text_color(fg.ink(Ink::Muted))
-        .child(text)
+        .child(gpui::component::live_region::LiveRegion::new(
+            "bot-settings-status",
+            text,
+        ))
 }
 
 /// A small text button: `rounded-md border border-stroke px-3 py-1.5
@@ -380,7 +383,11 @@ impl BenCodeApp {
                 .load_errors
                 .get(&bot.id)
                 .map_or("Loading home chat…", String::as_str);
-            model_rows.push(SettingsRow::new(status.to_string()).into_any_element());
+            model_rows.push(
+                SettingsRow::new(status.to_string())
+                    .live("bot-settings-home-chat-status")
+                    .into_any_element(),
+            );
         }
         let reset = SettingsRow::new("Reset home chat")
             .description("Start the home chat fresh. Its soul, memory and habits stay.")
@@ -454,9 +461,10 @@ impl BenCodeApp {
                 div()
                     .pt_2()
                     .px_1()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger)
-                    .child(err)
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-settings-reset-error",
+                        err,
+                    ))
             }));
         crate::ui::scrollbar::Scrolled::new("bot-settings-general-scrollbar", page)
             .into_any_element()
@@ -1043,9 +1051,10 @@ impl BenCodeApp {
                 div()
                     .px_4()
                     .pt_2()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger)
-                    .child(err)
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-settings-soul-error",
+                        err,
+                    ))
             });
         let body = div()
             .id("bot-settings-soul")
@@ -1130,9 +1139,10 @@ impl BenCodeApp {
                 div()
                     .px_4()
                     .py_2()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger)
-                    .child(err)
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-settings-memory-error",
+                        err,
+                    ))
             }))
             .child(crate::ui::scrollbar::Scrolled::new(
                 "bot-settings-memory-scrollbar",

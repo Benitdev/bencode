@@ -2,9 +2,12 @@ use std::rc::Rc;
 
 use gpui::{
     Anchor, Animation, AnimationExt, AnyElement, App, Bounds, Div, ElementId, Entity, Hsla,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, anchored, canvas, div,
-    prelude::*, px,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Window, anchored,
+    component::{VirtualListScrollHandle, v_virtual_list},
+    div,
+    prelude::*,
+    px,
 };
 
 use crate::{
@@ -249,68 +252,32 @@ pub(crate) fn float_height(
         .into_any_element()
 }
 
-/// Scrolls child `ix` of `handle`'s box into view once the box has its bounds, asks one more frame, then runs `done`. Put it inside the box.
-pub(crate) fn revealer(handle: &ScrollHandle, ix: usize, done: Run) -> impl IntoElement + use<> {
-    let handle = handle.clone();
-    canvas(
-        move |_, window, cx| {
-            handle.scroll_to_item(ix);
-            window.request_animation_frame();
-            done(window, cx);
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-}
-
-/// The row a list scrolls into view: `at` while `shown` and not yet revealed there. A hidden list forgets.
-pub(crate) fn reveal<T: 'static>(
-    state: &Entity<T>,
-    revealed: fn(&mut T) -> &mut Option<usize>,
-    shown: bool,
-    at: usize,
-    cx: &mut App,
-) -> Option<(usize, Run)> {
-    let last = state.update(cx, |state, _| {
-        let last = revealed(state);
-        if !shown {
-            *last = None;
-        }
-        *last
-    });
-    (shown && last != Some(at)).then(|| {
-        let state = state.clone();
-        let mark: Run =
-            Rc::new(move |_, cx| state.update(cx, |state, _| *revealed(state) = Some(at)));
-        (at, mark)
-    })
-}
-
 /// A list floating under `anchor`, at least as wide. Rows leave focus where it was.
-pub(crate) struct Popup<'a> {
+pub(crate) struct Popup {
     pub id: ElementId,
     pub anchor: Bounds<Pixels>,
-    pub rows: &'a [Choice],
+    pub rows: Rc<Vec<Choice>>,
     pub highlighted: Option<usize>,
-    pub checked: Option<&'a [SharedString]>,
+    pub checked: Rc<Vec<SharedString>>,
     pub pick: Pick,
     pub dismiss: Option<Run>,
-    pub scroll: Option<&'a ScrollHandle>,
-    /// A row to scroll into view once the list has its bounds, and what marks it done.
-    pub reveal: Option<(usize, Run)>,
+    pub scroll: VirtualListScrollHandle,
+    pub filter: Option<Entity<super::TextInput>>,
     /// Drawn above the rows, outside their scroll (a long select's filter).
     pub header: Option<AnyElement>,
     /// Shown in place of the rows when there are none.
     pub empty: Option<SharedString>,
 }
 
-impl Popup<'_> {
+impl Popup {
     pub fn render(self, window: &Window, cx: &App) -> AnyElement {
         let theme = cx.theme();
         let (anchor, pick) = (self.anchor, self.pick);
-        let rows = self.rows.iter().enumerate().map(|(ix, choice)| {
+        let count = self.rows.len();
+        let row = move |ix: usize, cx: &App| {
+            let choice = &self.rows[ix];
             let pick = pick.clone();
-            let checked = self.checked.map(|values| values.contains(&choice.value));
+            let checked = Some(self.checked.contains(&choice.value));
             option_row(
                 ("option", ix),
                 choice,
@@ -325,18 +292,15 @@ impl Popup<'_> {
                     pick(ix, window, cx);
                 })
             })
-        });
-        let none = self.rows.is_empty();
+        };
+        let none = count == 0;
         let rows = div()
             .id((self.id.clone(), "rows"))
-            .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
-            .when_some(self.scroll, |list, handle| list.track_scroll(handle))
             .flex()
-            .flex_col()
-            .children(rows)
-            .when_some(self.empty.filter(|_| none), |list, empty| {
+            .flex_col();
+        let rows = if none {
+            rows.when_some(self.empty, |list, empty| {
                 list.child(
                     div()
                         .px_2()
@@ -345,10 +309,36 @@ impl Popup<'_> {
                         .child(empty),
                 )
             })
-            .when_some(
-                self.scroll.zip(self.reveal),
-                |list, (handle, (ix, done))| list.child(revealer(handle, ix, done)),
-            );
+        } else if let Some(input) = self.filter {
+            let height = theme
+                .control_height(ControlSize::Md)
+                .to_pixels(window.rem_size());
+            let sizes = Rc::new(vec![gpui::size(px(0.), height); count]);
+            rows.h(height * count as f32).child(
+                v_virtual_list(
+                    input,
+                    (self.id.clone(), "choices"),
+                    sizes,
+                    move |_, range, _, cx| {
+                        range
+                            .map(|ix| {
+                                row(ix, cx)
+                                    .debug_selector(move || format!("picker-option-{ix}"))
+                                    .w_full()
+                                    .h(height)
+                            })
+                            .collect()
+                    },
+                )
+                .track_scroll(&self.scroll)
+                .size_full(),
+            )
+        } else {
+            // Short menus size to their contents, including notes and avatars.
+            rows.overflow_y_scroll()
+                .track_scroll(self.scroll.base_handle())
+                .children((0..count).map(|ix| row(ix, cx)))
+        };
         let extra = usize::from(self.header.is_some()) + usize::from(none);
         let list = surface(self.id.clone(), window, cx)
             .debug_selector(|| "option-list".into())
@@ -367,7 +357,7 @@ impl Popup<'_> {
             })
             .children(self.header)
             .child(rows);
-        float(self.id, anchor, self.rows.len() + extra, list, window, cx)
+        float(self.id, anchor, count + extra, list, window, cx)
     }
 }
 

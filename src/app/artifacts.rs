@@ -25,8 +25,6 @@ pub struct Reader {
     pub artifact: Option<Artifact>,
     pub loaded: bool,
     pub error: Option<String>,
-    /// Copy was pressed: its button says Copied.
-    pub copied: bool,
     generation: u64,
 }
 
@@ -207,7 +205,6 @@ impl BenCodeApp {
             artifact: None,
             loaded: false,
             error: None,
-            copied: false,
             generation,
         });
         let id = id.to_string();
@@ -240,19 +237,6 @@ impl BenCodeApp {
     pub fn close_artifact(&mut self, cx: &mut Context<Self>) {
         self.bots.overview.document = None;
         self.artifacts.reader = None;
-        cx.notify();
-    }
-
-    pub fn copy_artifact(&mut self, cx: &mut Context<Self>) {
-        let Some(reader) = self.artifacts.reader.as_mut() else {
-            return;
-        };
-        let Some(artifact) = &reader.artifact else {
-            return;
-        };
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(artifact.body.clone()));
-        reader.copied = true;
-        self.play_cue(crate::sounds::Cue::Copy);
         cx.notify();
     }
 

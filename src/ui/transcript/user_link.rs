@@ -217,12 +217,12 @@ impl Render for WorkItemCard {
         let (item, details) = match load {
             Load::Ready(found) => *found,
             Load::Loading => {
-                return frame.child(
-                    div()
-                        .mt_1()
-                        .text_color(fg.ink(Ink::Muted))
-                        .child("Loading…"),
-                );
+                return frame.child(div().mt_1().text_color(fg.ink(Ink::Muted)).child(
+                    gpui::component::live_region::LiveRegion::new(
+                        "link-preview-loading",
+                        "Loading…",
+                    ),
+                ));
             }
             Load::Unavailable(err, _) => {
                 return frame.child(

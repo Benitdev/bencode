@@ -315,21 +315,30 @@ impl BenCodeApp {
         if pr.on.as_deref() != Some(item.key().as_str()) {
             return None;
         }
-        let (text, color) = if let Some(action) = pr.busy {
-            (
-                action_copy(action, "", "").3.to_string(),
-                colors.fg.ink(Ink::Secondary),
-            )
-        } else if let Some(error) = &pr.error {
-            (error.clone(), colors.danger.opacity(0.9))
+        if let Some(error) = &pr.error
+            && pr.busy.is_none()
+        {
+            return Some(
+                gpui::component::alert::Alert::error(
+                    SharedString::from(format!("pr-action-error-{}", item.key())),
+                    error.clone(),
+                )
+                .into_any_element(),
+            );
+        }
+        let text = if let Some(action) = pr.busy {
+            action_copy(action, "", "").3.to_string()
         } else {
-            (pr.notice.clone()?, colors.fg.ink(Ink::Secondary))
+            pr.notice.clone()?
         };
         Some(
             div()
                 .text_size(Text::Sm.px())
-                .text_color(color)
-                .child(SharedString::from(text))
+                .text_color(colors.fg.ink(Ink::Secondary))
+                .child(gpui::component::live_region::LiveRegion::new(
+                    SharedString::from(format!("pr-action-status-{}", item.key())),
+                    text,
+                ))
                 .into_any_element(),
         )
     }

@@ -27,6 +27,7 @@ pub struct ProjectSearchState {
     /// Shown in place of the Explorer's tree.
     pub open: bool,
     pub query_input: Entity<TextInput>,
+    pub filters_open: bool,
     pub include_input: Entity<TextInput>,
     pub exclude_input: Entity<TextInput>,
     pub case_sensitive: bool,
@@ -50,6 +51,7 @@ impl ProjectSearchState {
         Self {
             open: false,
             query_input: text_input(window, cx, "Search"),
+            filters_open: true,
             include_input: text_input(window, cx, "files to include"),
             exclude_input: text_input(window, cx, "files to exclude"),
             case_sensitive: false,

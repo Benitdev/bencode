@@ -2,14 +2,11 @@ use std::rc::Rc;
 
 use gpui::{App, ElementId, IntoElement, RenderOnce, SharedString, Window};
 
-use super::{Group, Palette, Row, query_field};
+use super::{Palette, query_field};
 use crate::{
     forms::{Choice, OnValue, Run},
     i18n,
-    typography::Highlight,
 };
-
-// ponytail: the best 50; a longer query reaches the rest.
 
 pub(crate) type Search = Rc<dyn Fn(&str) -> Vec<(SharedString, Vec<Choice>)>>;
 
@@ -18,6 +15,7 @@ pub(crate) type Search = Rc<dyn Fn(&str) -> Vec<(SharedString, Vec<Choice>)>>;
 pub struct SearchPalette {
     id: ElementId,
     search: Search,
+    revision: Option<u64>,
     on_open: Option<OnValue>,
     on_close: Run,
 }
@@ -32,9 +30,17 @@ impl SearchPalette {
         Self {
             id: id.into(),
             search: Rc::new(search),
+            revision: None,
             on_open: None,
             on_close: Rc::new(on_close),
         }
+    }
+
+    /// Reuse the last query while this palette's data source is unchanged.
+    /// Advance the revision when candidates or their ordering change.
+    pub fn source_revision(mut self, revision: u64) -> Self {
+        self.revision = Some(revision);
+        self
     }
 
     pub fn on_open(
@@ -49,37 +55,11 @@ impl SearchPalette {
         let placeholder = i18n::text(cx, "palette.search.placeholder", &[]);
         let input = query_field(&self.id, placeholder, window, cx);
         let query = input.read(cx).text().trim().to_string();
-        let groups = (self.search)(&query)
-            .into_iter()
-            .filter(|(_, results)| !results.is_empty())
-            .map(|(title, results)| Group {
-                title: Some(title),
-                rows: results
-                    .into_iter()
-                    .inspect(|result| {
-                        assert!(
-                            !result.disabled,
-                            "search result {} is disabled",
-                            result.value
-                        );
-                    })
-                    .map(|result| Row {
-                        value: result.value.clone(),
-                        name: result.label.clone(),
-                        icon: result.icon,
-                        label: Highlight::matching(result.label, &query).into_any_element(),
-                        detail: result
-                            .note
-                            .map(|note| Highlight::matching(note, &query).into_any_element()),
-                        end: None,
-                    })
-                    .collect(),
-            })
-            .collect();
         Palette {
             id: self.id,
             input,
-            groups,
+            search: self.search,
+            revision: self.revision,
             start: 0,
             empty: if query.is_empty() {
                 i18n::text(cx, "palette.search.idle", &[])

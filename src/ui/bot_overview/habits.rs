@@ -228,11 +228,10 @@ impl BenCodeApp {
             .children(group(later_title, later))
             .children(preset)
             .children(self.bots.overview.habit_error.clone().map(|error| {
-                div()
-                    .px_2()
-                    .text_size(Text::Base.px())
-                    .text_color(cx.theme().colors.danger)
-                    .child(error)
+                div().px_2().child(gpui::component::alert::Alert::error(
+                    "bot-habits-error",
+                    error,
+                ))
             }))
             .into_any_element()
     }

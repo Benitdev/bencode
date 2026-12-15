@@ -8,6 +8,7 @@ use bencode_ui::forms::{Choice, Input, Select};
 use bencode_ui::overlays::Dialog;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, IconSize};
+use gpui::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, div, relative, rgb, uniform_list,
@@ -19,6 +20,8 @@ use crate::ui::scale::px;
 use crate::ui::settings_modal::SettingsTab;
 use crate::ui::tokens::RED_400;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+
+use super::breadcrumbs::ancestors;
 
 impl BenCodeApp {
     pub fn render_remote_folder_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -91,13 +94,39 @@ impl BenCodeApp {
                 .into_any_element()
         };
 
+        let crumbs = dialog.listing.as_ref().map(|listing| {
+            Breadcrumb::new()
+                .id("remote-folder-ancestors")
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .children(
+                    ancestors(&listing.path)
+                        .into_iter()
+                        .map(|(name, path)| {
+                            let item = BreadcrumbItem::new(name.to_owned()).min_w_0().truncate();
+                            if path == listing.path.trim_end_matches('/') || listing.path == "/" {
+                                return item;
+                            }
+                            let machine_id = machine.id.clone();
+                            let path = path.to_owned();
+                            item.on_click(cx.listener(move |this, _, _, cx| {
+                                this.browse_remote_folder(&machine_id, Some(path.clone()), cx);
+                            }))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+        });
         let quiet = move |text: &'static str| {
             gpui::component::h_flex()
                 .px_2()
                 .h(px(32.0))
                 .text_size(Text::Base.px())
                 .text_color(fg.ink(Ink::Muted))
-                .child(text)
+                .child(gpui::component::live_region::LiveRegion::new(
+                    "remote-folder-status",
+                    text,
+                ))
                 .into_any_element()
         };
         let mut list = div()
@@ -173,13 +202,14 @@ impl BenCodeApp {
             .gap_3()
             .child(picker)
             .child(Input::new(&self.remote.path_input))
+            .children(crumbs)
             .child(list)
             .children(dialog.error.clone().map(|error| {
-                div()
+                gpui::component::live_region::LiveRegion::new("remote-folder-error", error)
+                    .assertive()
                     .text_size(Text::Base.px())
                     .line_height(relative(1.375))
                     .text_color(red_400.opacity(0.9))
-                    .child(error)
             }));
         let typed = !self.remote.path_input.read(cx).text().trim().is_empty();
         let opening = dialog.opening;
