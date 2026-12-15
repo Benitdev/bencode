@@ -788,20 +788,113 @@ pub fn inline_file(text: &str) -> Option<(String, Option<u64>)> {
     ext_ok.then(|| (path.to_string(), line))
 }
 
+/// Splits a URL `#fragment` (extracting `#L12` / `#L12-L20` line numbers and
+/// dropping other fragments like `#page=2`) and any `?query` before decoding.
+fn split_url_parts(raw: &str) -> (&str, Option<u64>) {
+    let (before_hash, line) = match raw.split_once('#') {
+        Some((before, frag)) => {
+            let line = frag
+                .strip_prefix('L')
+                .and_then(|rest| rest.split('-').next())
+                .and_then(|n| n.parse().ok());
+            (before, line)
+        }
+        None => (raw, None),
+    };
+    let path = before_hash
+        .split_once('?')
+        .map_or(before_hash, |(path, _)| path);
+    (path, line)
+}
+
+/// Whether `url` starts with a non-file URI scheme (`mailto:`, `javascript:`, …).
+fn has_uri_scheme(url: &str) -> bool {
+    if url.contains("://") {
+        return true;
+    }
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    let line_suffix = rest
+        .split(':')
+        .next()
+        .is_some_and(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()));
+    if line_suffix && !scheme.eq_ignore_ascii_case("tel") {
+        return false;
+    }
+    !scheme.is_empty()
+        && scheme.as_bytes()[0].is_ascii_alphabetic()
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        && !matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            // Windows drive letter (`C:\...`) or relative file with `:line` (`foo.rs:12`).
+            s if s.len() == 1 || s.contains('.')
+        )
+}
+
 /// The file a link's target names: a `file://` address (as agents write
 /// absolute paths, Antigravity's included), or an address with no scheme
 /// that reads as a file.
 pub fn link_file(url: &str) -> Option<(String, Option<u64>)> {
-    let Some(rest) = url.strip_prefix("file://") else {
-        return (!url.contains("://")).then(|| inline_file(url)).flatten();
-    };
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    if !rest.starts_with('/') {
+    let url = url.trim();
+    if url.is_empty() || url.starts_with('#') {
         return None;
     }
-    let decoded = percent_decode(rest)?;
-    let (path, line) = split_location(&decoded);
-    Some((path.to_string(), line))
+    if let Some(rest) = url.strip_prefix("file://") {
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        if !rest.starts_with('/') {
+            return None;
+        }
+        let (raw_path, hash_line) = split_url_parts(rest);
+        let decoded = percent_decode(raw_path)?;
+        let (path, colon_line) = split_location(&decoded);
+        return (!path.is_empty()).then(|| (path.to_string(), hash_line.or(colon_line)));
+    }
+    if has_uri_scheme(url) {
+        return None;
+    }
+    let (raw_path, hash_line) = split_url_parts(url);
+    if raw_path.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(raw_path)?;
+    if decoded.chars().any(char::is_control) {
+        return None;
+    }
+    let (path, colon_line) = split_location(&decoded);
+    let line = hash_line.or(colon_line);
+    if path.is_empty() {
+        return None;
+    }
+    // Explicit filesystem path in a Markdown link (`/tmp/57 tem.pdf`, `./a.csv`, `~/a.csv`).
+    let explicit = path.starts_with('/')
+        || path.starts_with("./")
+        || path.starts_with("../")
+        || path.starts_with("~/");
+    if explicit {
+        return Some((path.to_string(), line));
+    }
+    // Relative path with folders (`exports/57 tem.pdf`) or a bare known file name (`report.csv`).
+    if let Some((inline_path, inline_line)) = inline_file(path) {
+        return Some((inline_path, line.or(inline_line)));
+    }
+    let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty())?;
+    if name.starts_with("..") {
+        return None;
+    }
+    let has_dir = path.contains(['/', '\\']);
+    let ext_ok = name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && (1..=12).contains(&ext.len())
+            && ext.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+            && ext
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-')
+            && (has_dir || KNOWN_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+    });
+    ext_ok.then(|| (path.to_string(), line))
 }
 
 /// `%20` and the like as the bytes they stand for; `None` when they do not
@@ -834,8 +927,8 @@ const KNOWN_EXTENSIONS: &[&str] = &[
     "rs", "toml", "lock", "ts", "tsx", "mts", "js", "jsx", "mjs", "cjs", "json", "jsonc", "md",
     "mdx", "txt", "yml", "yaml", "py", "rb", "go", "java", "kt", "swift", "c", "h", "cc", "cpp",
     "hpp", "cs", "css", "scss", "html", "vue", "svelte", "sh", "bash", "zsh", "fish", "sql", "xml",
-    "svg", "png", "jpg", "jpeg", "gif", "webp", "pdf", "csv", "env", "ini", "cfg", "conf", "plist",
-    "gradle", "proto", "graphql", "dart", "lua", "php", "ex", "exs", "zig", "nix",
+    "svg", "png", "jpg", "jpeg", "gif", "webp", "pdf", "csv", "tsv", "env", "ini", "cfg", "conf",
+    "plist", "gradle", "proto", "graphql", "dart", "lua", "php", "ex", "exs", "zig", "nix",
 ];
 
 /// `src/a.rs:12:4` or `src/a.rs#L12-L20` as the path and its first line.
@@ -1172,6 +1265,28 @@ mod tests {
         assert_eq!(link_file("src/a.rs:3"), Some(("src/a.rs".into(), Some(3))));
         assert_eq!(link_file("https://example.com/a.rs"), None);
         assert_eq!(link_file("file://host/a.rs"), None);
+        assert_eq!(link_file("#evidence"), None);
+        assert_eq!(link_file("mailto:user@example.com"), None);
+        assert_eq!(
+            link_file("file:///tmp/57%20tem.pdf#page=2"),
+            Some(("/tmp/57 tem.pdf".into(), None))
+        );
+        assert_eq!(
+            link_file("/tmp/57 tem [final].pdf"),
+            Some(("/tmp/57 tem [final].pdf".into(), None))
+        );
+        assert_eq!(
+            link_file("exports/57%20tem.csv"),
+            Some(("exports/57 tem.csv".into(), None))
+        );
+        assert_eq!(
+            link_file("~/Downloads/report.csv"),
+            Some(("~/Downloads/report.csv".into(), None))
+        );
+        assert_eq!(
+            link_file("Makefile:12"),
+            Some(("Makefile".into(), Some(12)))
+        );
         assert_eq!(
             inline_file("Cargo.toml:12"),
             Some(("Cargo.toml".into(), Some(12)))

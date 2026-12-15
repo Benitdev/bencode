@@ -619,6 +619,7 @@ impl BenCodeApp {
                         SharedString::from(format!("habit-run-report-{}-{}", habit.id, run.at)),
                         report.clone(),
                     )
+                    .on_open_file(self.markdown_open_file(cx))
                     .into_any_element(),
                     (None, Some(error)) => div()
                         .text_color(Status::Failed.color(fg))

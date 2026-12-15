@@ -126,7 +126,7 @@ impl BenCodeApp {
     /// After tabs opened, closed or changed: reviews and pages of closed
     /// tabs go, the editor follows the active file, and an Inbox item's
     /// tab loads what it shows.
-    fn settle_file_pane(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn settle_file_pane(&mut self, cx: &mut Context<Self>) {
         // The Inbox's pull request review is not a tab.
         let closed = (self.diff_docs.keys())
             .filter(|key| {
@@ -157,6 +157,7 @@ impl BenCodeApp {
         }
         self.settle_image_tabs(cx);
         self.videos.settle(&self.file_pane);
+        self.pdfs.settle(&self.file_pane);
         if let Some(PaneTab::File { path }) = self.file_pane.active() {
             self.editor.requested = Some(path.clone());
             self.editor.files.activate(path);
@@ -311,6 +312,7 @@ impl BenCodeApp {
             Some(tab) if tab.is_diff() => self.render_diff_doc(&tab.key(), cx),
             Some(tab @ PaneTab::FileHistory { .. }) => self.render_file_history(tab, cx),
             Some(PaneTab::Video { path }) => self.render_video_tab(path),
+            Some(PaneTab::Pdf { path }) => self.render_pdf_tab(path, cx),
             Some(PaneTab::Image { path }) => self.render_image_tab(path, cx),
             Some(PaneTab::WorkItem { key }) => self.render_work_item_tab(key, cx),
             Some(PaneTab::Race { id }) => self.render_race_tab(id, cx),
@@ -356,8 +358,16 @@ impl BenCodeApp {
                     label = name;
                     (icon, false)
                 }
-                PaneTab::File { path } => (IconName::FileCode, self.editor.files.is_dirty(path)),
+                PaneTab::File { path } => (
+                    if crate::ui::editor_pane::csv_preview::is_csv_path(path) {
+                        IconName::FileSpreadsheet
+                    } else {
+                        IconName::FileCode
+                    },
+                    self.editor.files.is_dirty(path),
+                ),
                 PaneTab::Video { .. } => (IconName::FileVideoCamera, false),
+                PaneTab::Pdf { .. } => (IconName::FileText, false),
                 PaneTab::Image { .. } => (IconName::FileImage, false),
                 PaneTab::Commit { .. } => (IconName::GitCommitHorizontal, false),
                 PaneTab::FileHistory { .. } => (IconName::History, false),

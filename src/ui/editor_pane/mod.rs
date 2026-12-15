@@ -1,6 +1,7 @@
 //! Native code editor: one `CodeEditor` per open file, background reads, atomic saves.
 
 mod blame;
+pub mod csv_preview;
 mod disk_sync;
 mod external;
 pub mod files;
@@ -36,6 +37,7 @@ pub struct EditorHandle {
     /// `content_hash` of the file as last read from or written to disk.
     pub disk_hash: u64,
     preview: std::cell::RefCell<Option<preview::PreviewCache>>,
+    csv_preview: std::cell::RefCell<Option<csv_preview::CsvPreviewCache>>,
     _changes: Subscription,
     _selection: Subscription,
 }
@@ -196,7 +198,7 @@ impl BenCodeApp {
             len,
         });
         // MonoCode: a navigation into a previewable file shows its source.
-        if preview::is_markdown_path(path) {
+        if preview::is_previewable_path(path) {
             self.editor
                 .view_modes
                 .insert(path.to_string(), FileViewMode::Source);
@@ -204,6 +206,22 @@ impl BenCodeApp {
         self.open_file_in_editor(path, window, cx);
         // Already open: the editor is there to move now.
         self.apply_reveal(path, cx);
+    }
+
+    /// Shared file-link opener for `AgentMarkdown` views across the app.
+    pub(crate) fn markdown_open_file(
+        &self,
+        cx: &Context<Self>,
+    ) -> crate::ui::transcript::markdown::OnOpenFile {
+        let app = cx.entity().downgrade();
+        std::rc::Rc::new(move |path, line, window, cx| {
+            let opened = app.update(cx, |this, cx| {
+                this.open_file_reference(path, line, window, cx)
+            });
+            if let Err(err) = opened {
+                log::debug!("markdown file link after app drop: {err:#}");
+            }
+        })
     }
 
     /// Opens a file a reply names (`` `usage.rs:42` ``, a link), at `line`
@@ -220,7 +238,9 @@ impl BenCodeApp {
     ) {
         let cwd = self.workspace(cx).cwd.clone();
         let reference = relative_to(&cwd, path);
-        let absolute = Path::new(&reference).is_absolute() || crate::remote::is_remote(&reference);
+        let absolute = Path::new(&reference).is_absolute()
+            || reference.starts_with("~/")
+            || crate::remote::is_remote(&reference);
         let index = &self.project_files;
         let indexed = (index.root == cwd && !index.files.is_empty()).then(|| index.files.clone());
         let listed = indexed.is_some() && index.contains(&reference);
@@ -297,6 +317,13 @@ impl BenCodeApp {
             self.sync_selection(cx);
         }
         let abs_path = resolve_path(&self.workspace(cx).cwd, path);
+        if crate::browser::pdf::is_pdf(&abs_path) {
+            self.editor.reveal = None;
+            let path = abs_path.to_string_lossy().into_owned();
+            self.pdfs.open(&path, window);
+            self.open_pane_tab(PaneTab::Pdf { path }, true, cx);
+            return;
+        }
         if crate::browser::video::is_video(&abs_path) {
             self.editor.reveal = None;
             let path = abs_path.to_string_lossy().into_owned();
@@ -323,6 +350,7 @@ impl BenCodeApp {
         self.file_pane
             .open(PaneTab::File { path: path.clone() }, true);
         self.file_pane_focused = true;
+        self.settle_file_pane(cx);
         self.editor.requested = Some(path.clone());
         if self.editor.files.activate(&path) || self.editor.loading.contains_key(&path) {
             cx.notify();
@@ -466,6 +494,7 @@ impl BenCodeApp {
             abs_path,
             disk_hash: disk_sync::content_hash(text),
             preview: Default::default(),
+            csv_preview: Default::default(),
             _changes: changes,
             _selection: selection,
         }

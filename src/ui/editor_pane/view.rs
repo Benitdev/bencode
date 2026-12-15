@@ -12,9 +12,10 @@ use gpui::{
 };
 
 use super::EditorHandle;
+use super::csv_preview::is_csv_path;
 use super::files::{detect_language, file_name};
 use super::open_files::OpenFile;
-use super::preview::{FileViewMode, is_markdown_path};
+use super::preview::{FileViewMode, is_markdown_path, is_previewable_path};
 use crate::app::BenCodeApp;
 use crate::app::file_pane::PaneTab;
 use crate::ui::app_callback::app_callback;
@@ -52,10 +53,13 @@ impl BenCodeApp {
 
     fn render_editor_body(&self, cx: &Context<Self>) -> AnyElement {
         if let Some(file) = self.shown_file() {
-            if is_markdown_path(&file.path)
-                && self.file_view_mode(&file.path) == FileViewMode::Preview
-            {
-                return self.render_markdown_preview(&file.path, &file.handle, cx);
+            if self.file_view_mode(&file.path) == FileViewMode::Preview {
+                if is_markdown_path(&file.path) {
+                    return self.render_markdown_preview(&file.path, &file.handle, cx);
+                }
+                if is_csv_path(&file.path) {
+                    return self.render_csv_preview(&file.path, &file.handle, cx);
+                }
             }
             // ⌘-click: the editor places the caret, then the caret's
             // observer goes to the definition (`app/go_to_definition.rs`).
@@ -158,9 +162,14 @@ impl BenCodeApp {
                     .text_size(theme.text_size(TextSize::Xs))
                     .text_color(colors.fg_muted)
                     .child(
-                        div()
-                            .flex_none()
-                            .child(Icon::new(IconName::FileCode).size(IconSize::Xs)),
+                        div().flex_none().child(
+                            Icon::new(if active_path.as_deref().is_some_and(is_csv_path) {
+                                IconName::FileSpreadsheet
+                            } else {
+                                IconName::FileCode
+                            })
+                            .size(IconSize::Xs),
+                        ),
                     )
                     .child(
                         div()
@@ -235,9 +244,9 @@ impl BenCodeApp {
             })
     }
 
-    /// MonoCode `MarkdownModeToggle`, for a markdown file.
+    /// Preview / Source toggle for markdown and CSV/TSV files.
     fn view_mode_toggle(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {
-        if !is_markdown_path(path) {
+        if !is_previewable_path(path) {
             return None;
         }
         let key = path.to_string();
