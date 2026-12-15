@@ -105,7 +105,10 @@ impl BenCodeApp {
                 .p_4()
                 .text_size(Text::Base.px())
                 .text_color(fg.ink(Ink::Muted))
-                .child("Loading…")
+                .child(gpui::component::live_region::LiveRegion::new(
+                    "bot-changes-loading",
+                    "Loading…",
+                ))
                 .into_any_element(),
             Some(project) if !project.repo => empty_state(
                 OverviewTab::Changes,
@@ -114,17 +117,21 @@ impl BenCodeApp {
             ),
             Some(project) => self.render_bot_project_commit(project, cx),
         };
-        let notice = changes
-            .error
-            .clone()
-            .map(|err| (err, colors.danger))
-            .or_else(|| {
-                changes
-                    .status
-                    .clone()
-                    .map(|text| (text, fg.ink(Ink::Secondary)))
-            })
-            .map(|(text, color)| {
+        let notice = if let Some(err) = changes.error.clone() {
+            Some(
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(fg.opacity(STROKE))
+                    .px_4()
+                    .py_2()
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-changes-error",
+                        err,
+                    )),
+            )
+        } else {
+            changes.status.clone().map(|text| {
                 div()
                     .flex_none()
                     .border_t_1()
@@ -132,9 +139,13 @@ impl BenCodeApp {
                     .px_4()
                     .py_2()
                     .text_size(Text::Base.px())
-                    .text_color(color)
-                    .child(text)
-            });
+                    .text_color(fg.ink(Ink::Secondary))
+                    .child(gpui::component::live_region::LiveRegion::new(
+                        "bot-changes-status",
+                        text,
+                    ))
+            })
+        };
         gpui::component::v_flex()
             .flex_1()
             .min_h_0()

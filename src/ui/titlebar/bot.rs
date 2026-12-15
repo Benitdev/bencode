@@ -626,6 +626,7 @@ impl BenCodeApp {
         let trigger = popover_anchor(
             div()
                 .id("bot-chat-picker-trigger")
+                .aria_expanded(open)
                 .flex()
                 .items_center()
                 .gap_1p5()

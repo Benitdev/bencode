@@ -940,10 +940,14 @@ impl BenCodeApp {
                 (!GRACE_OPTIONS.iter().any(|(minutes, _)| *minutes == grace))
                     .then(|| Choice::new(grace.to_string(), format!("{grace} minutes"))),
             );
-        panel(fg)
+        gpui::component::collapsible::Collapsible::new()
+            .open(open)
+            .rounded(px(10.0))
+            .bg(fg.fill(Fill::Faint))
             .child(
                 div()
                     .id("automation-advanced")
+                    .aria_expanded(open)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -983,23 +987,25 @@ impl BenCodeApp {
                     ),
             )
             .when(open, |el| {
-                el.child(rule(fg)).child(
-                    SettingsRow::new("Missed-run grace")
-                        .description("Catch up if a scheduled run was missed")
-                        .control_fill(SELECT_WIDTH)
-                        .control(
-                            Select::new("automation-grace", options)
-                                .label("Missed-run grace")
-                                .size(ControlSize::Sm)
-                                .selected(grace.to_string())
-                                .on_change(on_value(cx, |this, value, cx| {
-                                    let minutes =
-                                        value.parse::<i64>().unwrap_or(DEFAULT_GRACE_MINUTES);
-                                    this.edit_automation(cx, |draft| {
-                                        draft.missed_run_grace_minutes = Some(minutes)
-                                    });
-                                })),
-                        ),
+                el.content(
+                    gpui::component::v_flex().child(rule(fg)).child(
+                        SettingsRow::new("Missed-run grace")
+                            .description("Catch up if a scheduled run was missed")
+                            .control_fill(SELECT_WIDTH)
+                            .control(
+                                Select::new("automation-grace", options)
+                                    .label("Missed-run grace")
+                                    .size(ControlSize::Sm)
+                                    .selected(grace.to_string())
+                                    .on_change(on_value(cx, |this, value, cx| {
+                                        let minutes =
+                                            value.parse::<i64>().unwrap_or(DEFAULT_GRACE_MINUTES);
+                                        this.edit_automation(cx, |draft| {
+                                            draft.missed_run_grace_minutes = Some(minutes)
+                                        });
+                                    })),
+                            ),
+                    ),
                 )
             })
     }

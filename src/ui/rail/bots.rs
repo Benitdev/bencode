@@ -49,6 +49,7 @@ impl BenCodeApp {
             .child(
                 div()
                     .id("rail-bots-fold")
+                    .aria_expanded(expanded)
                     .group("rail-bots-fold")
                     .flex()
                     .flex_none()
@@ -90,38 +91,39 @@ impl BenCodeApp {
                     }),
             )
             .child(add);
-        if !expanded {
-            return div().flex_none().mb_1().child(header).into_any_element();
-        }
-        // MonoCode `useAnimatedReorder(ids, reorderMonos)`.
-        let ids: Vec<String> = bots.iter().map(|m| m.id.clone()).collect();
-        let shown = super::reorder::preview_order(BOT_LIST, &ids, self.rail_ui.reorder.as_ref());
-        let draggable = ids.len() > 1;
-        div()
+        let list = expanded.then(|| {
+            // MonoCode `useAnimatedReorder(ids, reorderMonos)`.
+            let ids: Vec<String> = bots.iter().map(|m| m.id.clone()).collect();
+            let shown =
+                super::reorder::preview_order(BOT_LIST, &ids, self.rail_ui.reorder.as_ref());
+            let draggable = ids.len() > 1;
+            gpui::component::v_flex()
+                .gap(px(1.0))
+                .px_2()
+                .on_drag_move::<super::reorder::DraggedRailProject>(cx.listener(
+                    move |this,
+                          event: &gpui::DragMoveEvent<super::reorder::DraggedRailProject>,
+                          _,
+                          cx| {
+                        if event.bounds.contains(&event.event.position)
+                            || this.rail_ui.reorder.is_some()
+                        {
+                            this.track_rail_reorder(BOT_LIST, &ids, event, cx);
+                        }
+                    },
+                ))
+                .children(shown.iter().filter_map(|id| {
+                    let bot = bots.iter().find(|m| &m.id == id)?;
+                    Some(self.slide_rail_row(id, self.render_bot_card(bot, draggable, cx)))
+                }))
+        });
+        gpui::component::collapsible::Collapsible::new()
+            .open(expanded)
             .flex_none()
-            .mb_2()
+            .when(expanded, |el| el.mb_2())
+            .when(!expanded, |el| el.mb_1())
             .child(header)
-            .child(
-                gpui::component::v_flex()
-                    .gap(px(1.0))
-                    .px_2()
-                    .on_drag_move::<super::reorder::DraggedRailProject>(cx.listener(
-                        move |this,
-                              event: &gpui::DragMoveEvent<super::reorder::DraggedRailProject>,
-                              _,
-                              cx| {
-                            if event.bounds.contains(&event.event.position)
-                                || this.rail_ui.reorder.is_some()
-                            {
-                                this.track_rail_reorder(BOT_LIST, &ids, event, cx);
-                            }
-                        },
-                    ))
-                    .children(shown.iter().filter_map(|id| {
-                        let bot = bots.iter().find(|m| &m.id == id)?;
-                        Some(self.slide_rail_row(id, self.render_bot_card(bot, draggable, cx)))
-                    })),
-            )
+            .when_some(list, |el, list| el.content(list))
             .into_any_element()
     }
 
@@ -338,7 +340,7 @@ impl BenCodeApp {
         let working = state.status == BotStatus::Working;
         let selected = self.surface.is_none() && self.bots.view.as_deref() == Some(&bot.id);
         let label = if working {
-            crate::ui::spinner::shimmer(name.clone(), cx)
+            crate::ui::motion::shimmer_text(name.clone(), cx)
         } else {
             name.clone().into_any_element()
         };

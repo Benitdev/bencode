@@ -132,7 +132,10 @@ impl SearchPopover<'_> {
                     .py_2()
                     .text_size(Text::Base.px())
                     .text_color(fg.ink(Ink::Secondary))
-                    .child(text),
+                    .child(gpui::component::live_region::LiveRegion::new(
+                        SharedString::from(format!("{}-status", self.id)),
+                        text,
+                    )),
             ),
             None => el.h(self.list_height).child(self.rows),
         });

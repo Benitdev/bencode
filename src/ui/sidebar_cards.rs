@@ -102,7 +102,7 @@ impl BenCodeApp {
         // The navigator rows' name (`nav_label`), as a project's.
         let text = |text: String| {
             nav_label().child(if busy {
-                crate::ui::spinner::shimmer(text, cx)
+                crate::ui::motion::shimmer_text(text, cx)
             } else {
                 text.into_any_element()
             })

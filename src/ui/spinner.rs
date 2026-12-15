@@ -8,24 +8,16 @@
 //!
 //! MonoCode `TerminalSpinner` (a braille spinner, one frame every 80ms),
 //! and in place of their frame-driven forms: the rail's figure beat
-//! (`--mascot-beat`) and pulse (`animate-pulse`, [`pulse`]), bencode-ui's `ShimmerText` and
+//! (`--mascot-beat`) and pulse (`animate-pulse`, [`pulse`]), and
 //! the ring of bencode-ui's `Spinner`.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::f32::consts::TAU;
-use std::ops::Range;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bencode_ui::motion::Spinner;
 use bencode_ui::primitives::IconName;
-use bencode_ui::theme::{ActiveTheme, IconSize, Mix};
-use gpui::{
-    AnyElement, App, Bounds, DecorationRun, Font, Hsla, IntoElement, LineLayout, ParentElement,
-    Pixels, Styled, TextAlign, TextRun, Window, canvas, div,
-};
-use unicode_segmentation::UnicodeSegmentation;
+use bencode_ui::theme::{ActiveTheme, IconSize};
+use gpui::{AnyElement, App, Hsla, IntoElement, ParentElement, Styled, TextAlign, div};
 
 use crate::ui::scale::px;
 use crate::ui::tokens::Text;
@@ -34,11 +26,8 @@ const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 /// How long each glyph shows; the app's clock redraws this often while
 /// agents run.
 pub const FRAME: Duration = Duration::from_millis(80);
-/// The clock's tick while a running thread is in view: its ring and
-/// shimmer turn smoothly where they are watched.
+/// The ring turns more smoothly while a running thread is in view.
 pub const WATCHED_FRAME: Duration = Duration::from_millis(33);
-/// bencode-ui `ShimmerText`'s sweep.
-const SHIMMER: Duration = Duration::from_millis(1800);
 /// Tailwind `animate-pulse`: one breath.
 const PULSE: Duration = Duration::from_secs(2);
 /// One start for every spinner, so they turn together.
@@ -169,143 +158,6 @@ fn pulse_at(t: f32) -> f32 {
     (t * TAU).cos() * 0.25 + 0.75
 }
 
-/// bencode-ui `ShimmerText`: a band of light sweeping `text` while it waits, a
-/// busy mark (`ui/marks.rs`).
-pub fn shimmer(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
-    let text = text.into();
-    let dim = cx.theme().colors.fg_subtle;
-    let layout_el = div()
-        .whitespace_nowrap()
-        .text_color(dim)
-        .child(text.clone())
-        .into_any_element();
-    if still(cx) {
-        return layout_el;
-    }
-    crate::ui::marks::mark_with_layout(layout_el, move |cx| shimmer_overlay(text.clone(), cx), cx)
-}
-
-const SHIMMER_LAYOUT_CACHE_CAP: usize = 64;
-
-fn shimmer_overlay(text: gpui::SharedString, cx: &App) -> AnyElement {
-    let colors = &cx.theme().colors;
-    let (dim, lit) = (colors.fg_subtle, colors.fg);
-    let band = -0.3 + 1.6 * cycle(SHIMMER);
-    canvas(
-        |_, _, _| (),
-        move |bounds: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
-            if text.is_empty() {
-                return;
-            }
-            thread_local! {
-                static LAYOUTS: RefCell<HashMap<(gpui::SharedString, Font, u32), Arc<LineLayout>>> =
-                    RefCell::new(HashMap::new());
-            }
-            let style = window.text_style();
-            let font = style.font();
-            let font_size = style.font_size.to_pixels(window.rem_size());
-            let line_height = window.line_height();
-            let key = (text.clone(), font.clone(), f32::from(font_size).to_bits());
-            let layout = LAYOUTS.with(|cache| {
-                if let Some(hit) = cache.borrow().get(&key) {
-                    return Arc::clone(hit);
-                }
-                let run = TextRun {
-                    len: text.len(),
-                    font,
-                    color: gpui::transparent_black(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                let shaped = window
-                    .text_system()
-                    .layout_line(&text, font_size, &[run], None);
-                let mut cache = cache.borrow_mut();
-                if cache.len() >= SHIMMER_LAYOUT_CACHE_CAP {
-                    cache.clear();
-                }
-                cache.insert(key, Arc::clone(&shaped));
-                shaped
-            });
-            let runs: Vec<DecorationRun> = shimmer_runs(&text, band, |at| dim.mix(&lit, at))
-                .into_iter()
-                .map(|(range, color)| DecorationRun {
-                    len: range.len() as u32,
-                    color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                })
-                .collect();
-            let painted = layout.paint(
-                bounds.origin,
-                line_height,
-                TextAlign::Left,
-                None,
-                &runs,
-                window,
-                cx,
-            );
-            if let Err(err) = painted {
-                log::debug!("shimmer paint failed: {err:#}");
-            }
-        },
-    )
-    .size_full()
-    .into_any_element()
-}
-
-/// Each grapheme of `text` lit by how near it sits to `band` (0 at the
-/// first, 1 at the last). Consecutive unlit graphemes merge into a single run.
-fn shimmer_runs(text: &str, band: f32, ink: impl Fn(f32) -> Hsla) -> Vec<(Range<usize>, Hsla)> {
-    let mut out: Vec<(Range<usize>, Hsla)> = Vec::new();
-    let mut unlit_start: Option<usize> = None;
-    let dim = ink(0.0);
-
-    let mut push_span = |range: Range<usize>, lit: f32| {
-        if lit <= 0.0 {
-            if unlit_start.is_none() {
-                unlit_start = Some(range.start);
-            }
-        } else {
-            if let Some(start) = unlit_start.take() {
-                out.push((start..range.start, dim));
-            }
-            out.push((range, ink(lit)));
-        }
-    };
-
-    if text.is_ascii() {
-        let len = text.len();
-        let last = len.saturating_sub(1).max(1) as f32;
-        for ix in 0..len {
-            let x = ix as f32 / last;
-            let lit = (1.0 - (x - band).abs() / 0.25).max(0.0);
-            push_span(ix..ix + 1, lit);
-        }
-        if let Some(start) = unlit_start {
-            out.push((start..len, dim));
-        }
-        return out;
-    }
-
-    let spans: Vec<Range<usize>> = text
-        .grapheme_indices(true)
-        .map(|(start, grapheme)| start..start + grapheme.len())
-        .collect();
-    let last = spans.len().saturating_sub(1).max(1) as f32;
-    for (ix, span) in spans.into_iter().enumerate() {
-        let x = ix as f32 / last;
-        let lit = (1.0 - (x - band).abs() / 0.25).max(0.0);
-        push_span(span, lit);
-    }
-    if let Some(start) = unlit_start {
-        out.push((start..text.len(), dim));
-    }
-    out
-}
-
 /// A rotating icon stepped by the app's clock.
 pub fn spinning_icon(icon: IconName, size: IconSize, color: Hsla, cx: &App) -> AnyElement {
     crate::ui::marks::mark(
@@ -395,28 +247,6 @@ mod tests {
         assert_eq!(pulse_at(0.0), 1.0);
         assert!((pulse_at(0.5) - 0.5).abs() < 1e-6);
         assert!((pulse_at(1.0) - 1.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn the_band_lights_the_graphemes_near_it() {
-        // "ab👍" is three graphemes: the band on the middle one.
-        let runs = shimmer_runs("ab👍", 0.5, |lit| gpui::hsla(0.0, 0.0, lit, 1.0));
-        let lit: Vec<f32> = runs.iter().map(|(_, color)| color.l).collect();
-        assert_eq!(
-            runs.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
-            [0..1, 1..2, 2..6]
-        );
-        assert_eq!(lit, [0.0, 1.0, 0.0]);
-    }
-
-    #[test]
-    fn unlit_graphemes_merge_into_one_run() {
-        let runs = shimmer_runs("abcdef", 1.0, |lit| gpui::hsla(0.0, 0.0, lit, 1.0));
-        // Only the last characters near 1.0 are lit; the unlit prefix merges.
-        assert_eq!(runs[0].0.start, 0);
-        assert!(runs[0].0.end > 1);
-        assert_eq!(runs[0].1.l, 0.0);
-        assert_eq!(runs.last().unwrap().0.end, 6);
     }
 
     #[test]

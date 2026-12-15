@@ -141,7 +141,7 @@ impl BenCodeApp {
                 return SettingsTab::Worktrees.page().group(project).group(list);
             }
             (None, None) => {
-                let list = list.note("Loading worktrees…");
+                let list = list.live_note("settings-worktrees-status", "Loading worktrees…");
                 return SettingsTab::Worktrees.page().group(project).group(list);
             }
             (Some(_), _) => page.linked().collect::<Vec<_>>(),

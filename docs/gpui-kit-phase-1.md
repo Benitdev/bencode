@@ -9,15 +9,18 @@
 | Composer MCP picker | Kit `v_virtual_list` | Skip unavailable servers, show authentication state, keep the management footer outside the list |
 | Bot chat switcher | Kit `v_virtual_list` with mixed heights | Home, separator and heading occupy different slots from selectable work items |
 | Create Worktree branch and base fields | Kit `Combobox` backed by `SearchableVec` | Search by visible branch name, commit the full ref |
+| Shared Select and MultiSelect | Kit `v_virtual_list` for searchable menus, content-sized rows for up to eight choices | Keep the IME text field, disabled rows, icons, avatars, notes and staged selection |
+| SearchPalette | Kit `v_virtual_list` with separate heading and result heights | Keep provider order, skip headings on navigation and highlight only rendered matches |
 | Model picker, Quick Open, remote folders, File History | GPUI `uniform_list` | Fixed-height rows, existing shortcuts and selection logic |
-| Explorer and project search | BenCode row offsets and spacers | Binary search over cached logical heights, lazy directory loading and reveal |
+| Explorer and project search | BenCode row offsets and spacers | Binary search over cached logical heights, measured wrapping messages and a mounted inline editor even outside the viewport |
 | Conversation search | GPUI list state | Variable-height hits and keyboard reveal |
 
-Virtualization limits row construction. Filtering and ranking still inspect the candidate collection. The measurements in [performance.md](performance.md) cover Explorer and project search only.
+Virtualization limits row construction. Go to Definition retains the displayed candidates through dismissal so a pick resolves against the same file and line. It supplies the search generation to `SearchPalette::source_revision`. The palette reuses one set of matches, group slots and sizes until the trimmed query, source revision or row metrics change. Providers without a revision are evaluated on each render.
+
+Explorer lazily indexes lowercase sibling names once per edit layout. The index includes hidden entries and excludes the exact rename target. Directory updates invalidate the layout. A submit before the next layout checks the current listing directly. The measurements in [performance.md](performance.md) cover Explorer and project search only.
 
 ## Remaining custom controls
 
-- `crates/bencode-ui/src/forms/options.rs` builds the filtered rows for the shared Select and MultiSelect popup. The wrapper for the two worktree fields handles flat text choices. Before using it for the other callers, cover labels, size, disabled options, icons, notes, avatars, multiple selection and commit-on-close. Test IME composition, Escape and focus restoration in nested dialogs.
-- `crates/bencode-ui/src/navigation/palette/mod.rs` builds grouped results eagerly. Go to Definition now shares the candidate slice and indexes groups by path. The palette still needs a virtual layout that preserves group headings, the original rank, preview text and line numbers.
-- Explorer renders all rows during an inline edit or a wrapping operation error. Measure the validation message and keep the focused input mounted before removing that fallback.
+- The shared pickers retain their focus and selection handlers. The single picker locates the selected value through Kit’s `SearchableListDelegate`. The multi-picker maps filtered indices back to the original choices so a change can preserve hidden selections and commit once on close.
+- Explorer uses measured GPUI children for the inline editor and operation error. Their heights depend on wrapping. The scroll offset is translated into the cached row coordinates, and spacers split around the offscreen editor so its input stays mounted.
 - Composer suggestions are capped at 50 slash commands, 30 picker results or 5 notes. Emoji groups and automation templates use wrapping grids. These have different sizing and navigation needs from long single-column lists.

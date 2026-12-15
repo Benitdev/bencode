@@ -12,6 +12,7 @@ mod search;
 pub(crate) use search::SearchRows;
 mod tints;
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -250,15 +251,40 @@ impl FileTreeState {
         }
     }
 
-    /// Names already in `dir`, for the name field's checks.
-    fn names_in(&self, dir: &str, except: Option<&str>) -> Vec<String> {
+    fn sibling_names(&self, edit: &TreeEdit) -> HashSet<String> {
+        let (dir, except) = match edit {
+            TreeEdit::Create { parent, .. } => (parent.as_str(), None),
+            TreeEdit::Rename { path, .. } => {
+                let (parent, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+                (parent, Some(leaf))
+            }
+        };
         self.dir_cache
             .get(dir)
             .into_iter()
             .flatten()
-            .filter(|e| Some(e.name.as_str()) != except)
-            .map(|e| e.name.clone())
+            .filter(|entry| Some(entry.name.as_str()) != except)
+            .map(|entry| entry.name.to_lowercase())
             .collect()
+    }
+
+    fn name_issue(&self, raw: &str) -> Option<NameIssue> {
+        let edit = self.edit.as_ref()?;
+        name::validate_with(raw, |lower| {
+            // A submit can precede the first render or follow a directory refresh.
+            if let Some(layout) = self
+                .layout
+                .as_ref()
+                .filter(|layout| layout.edit.as_ref() == Some(edit))
+            {
+                layout
+                    .siblings
+                    .get_or_init(|| self.sibling_names(edit))
+                    .contains(lower)
+            } else {
+                self.sibling_names(edit).contains(lower)
+            }
+        })
     }
 }
 
@@ -326,7 +352,27 @@ enum Row {
     },
 }
 
+fn measured_row(row: AnyElement, height: &Rc<Cell<f32>>) -> AnyElement {
+    let height = height.clone();
+    div()
+        .flex_none()
+        .on_children_prepainted(move |bounds, window, _| {
+            if let Some(child) = bounds.first() {
+                let h = crate::ui::scale::logical(child.size.height);
+                if height.replace(h) != h {
+                    window.request_animation_frame();
+                }
+            }
+        })
+        .child(row)
+        .into_any_element()
+}
+
 struct TreeLayout {
+    siblings: std::cell::OnceCell<HashSet<String>>,
+    editor: Option<usize>,
+    editor_height: Rc<Cell<f32>>,
+    error_height: Rc<Cell<f32>>,
     rows: Vec<Row>,
     offsets: virtual_rows::RowOffsets,
     show_excluded: bool,
@@ -352,6 +398,13 @@ impl FileTreeState {
             _ => ROW_HEIGHT,
         }));
         self.layout = Some(TreeLayout {
+            siblings: Default::default(),
+            editor: self
+                .edit
+                .as_ref()
+                .and_then(|_| rows.iter().position(|r| matches!(r, Row::Name { .. }))),
+            editor_height: Rc::new(Cell::new(ROW_HEIGHT)),
+            error_height: Rc::default(),
             rows,
             offsets,
             show_excluded,
@@ -480,15 +533,41 @@ impl BenCodeApp {
         let selected = reveal
             .and(tree.pending_reveal.as_deref())
             .or(tree.selected_path.as_deref());
-        // Inline validation and operation errors can wrap to unknown heights.
-        let visible = if tree.op_error.is_some() || tree.edit.is_some() {
-            virtual_rows::Window::all(rows.len())
+        let lead = if tree.op_error.is_some() {
+            layout.error_height.get()
         } else {
-            layout.offsets.visible(&tree.scroll, reveal)
+            0.
         };
-        let rendered: Vec<AnyElement> = rows[visible.range.clone()]
-            .iter()
-            .map(|row| match row {
+        let edit = layout
+            .editor
+            .map(|ix| (ix, (layout.editor_height.get() - ROW_HEIGHT).max(0.)));
+        let visible = layout
+            .offsets
+            .visible_with_edit(&tree.scroll, reveal, lead, edit);
+        // Keep exactly one copy of the focused input, splitting a spacer
+        // around it when it lies outside the overscan range.
+        let indices = layout
+            .editor
+            .filter(|&ix| ix < visible.range.start)
+            .into_iter()
+            .chain(visible.range.clone())
+            .chain(layout.editor.filter(|&ix| ix >= visible.range.end));
+        let mut rendered = Vec::with_capacity(visible.range.len() + 4);
+        let mut next = 0;
+        let mut reveal_child = None;
+        for ix in indices {
+            if next < ix {
+                rendered.push(
+                    div()
+                        .flex_none()
+                        .h(px(layout.offsets.span(next..ix)))
+                        .into_any_element(),
+                );
+            }
+            if reveal == Some(ix) {
+                reveal_child = Some(rendered.len() + usize::from(tree.op_error.is_some()));
+            }
+            rendered.push(match &rows[ix] {
                 Row::Entry { dir, index, depth } => {
                     let entry = &tree.dir_cache[dir.as_ref()][*index];
                     self.render_tree_entry(
@@ -499,7 +578,10 @@ impl BenCodeApp {
                         cx,
                     )
                 }
-                Row::Name { depth, is_dir } => self.render_name_row(*depth, *is_dir, cx),
+                Row::Name { depth, is_dir } => measured_row(
+                    self.render_name_row(*depth, *is_dir, cx),
+                    &layout.editor_height,
+                ),
                 Row::Note { text, depth } => div()
                     .pl(px(28.0 + *depth as f32 * INDENT))
                     .pr_2()
@@ -508,18 +590,21 @@ impl BenCodeApp {
                     .text_color(fg.ink(Ink::Secondary))
                     .child(text.clone())
                     .into_any_element(),
-            })
-            .collect();
-        if let Some(ix) = reveal {
+            });
+            next = ix + 1;
+        }
+        if next < rows.len() {
+            rendered.push(
+                div()
+                    .flex_none()
+                    .h(px(layout.offsets.span(next..rows.len())))
+                    .into_any_element(),
+            );
+        }
+        let error_height = layout.error_height.clone();
+        if let Some(child) = reveal_child {
             self.file_tree.selected_path = self.file_tree.pending_reveal.take();
-            if visible.range.contains(&ix) {
-                // GPUI uses the current layout, including the error line and spacer.
-                let lead = usize::from(self.file_tree.op_error.is_some())
-                    + usize::from(visible.above > 0.0);
-                self.file_tree
-                    .scroll
-                    .scroll_to_item(lead + ix - visible.range.start);
-            }
+            self.file_tree.scroll.scroll_to_item(child);
         }
         div()
             .id("file-tree")
@@ -563,23 +648,19 @@ impl BenCodeApp {
                         this.drop_external_files(paths.paths().to_vec(), "", cx);
                     }))
                     .when_some(self.file_tree.op_error.clone(), |el, error| {
-                        el.child(
+                        el.child(measured_row(
                             div()
                                 .px_3()
                                 .py_1()
                                 .text_size(Text::Base.px())
                                 .line_height(px(16.0))
                                 .text_color(rgb(RED_400))
-                                .child(error),
-                        )
+                                .child(error)
+                                .into_any_element(),
+                            &error_height,
+                        ))
                     })
-                    .when(visible.above > 0.0, |el| {
-                        el.child(div().flex_none().h(px(visible.above)))
-                    })
-                    .children(rendered)
-                    .when(visible.below > 0.0, |el| {
-                        el.child(div().flex_none().h(px(visible.below)))
-                    }),
+                    .children(rendered),
             ))
             .into_any_element()
     }
@@ -1024,14 +1105,7 @@ impl BenCodeApp {
 
     /// The name field's problem against the target folder's names.
     pub(crate) fn tree_name_issue(&self, raw: &str) -> Option<NameIssue> {
-        let tree = &self.file_tree;
-        match tree.edit.as_ref()? {
-            TreeEdit::Create { parent, .. } => name::validate(raw, &tree.names_in(parent, None)),
-            TreeEdit::Rename { path, .. } => {
-                let current = Path::new(path).file_name().and_then(|n| n.to_str());
-                name::validate(raw, &tree.names_in(&name::parent_of(path), current))
-            }
-        }
+        self.file_tree.name_issue(raw)
     }
 
     fn set_tree_drop(&mut self, target: String, over: bool, cx: &mut Context<Self>) {
@@ -1049,6 +1123,51 @@ impl BenCodeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validation_index_tracks_edits_hidden_files_and_listing_refreshes() {
+        let mut tree = FileTreeState::default();
+        tree.dir_cache.insert(
+            "src".into(),
+            ["Main.rs", "Ẩn.rs"]
+                .map(|name| FsEntry {
+                    rel_path: format!("src/{name}"),
+                    name: name.into(),
+                    is_dir: false,
+                    ignored: true,
+                })
+                .to_vec(),
+        );
+        tree.edit = Some(TreeEdit::Rename {
+            path: "src/Main.rs".into(),
+            is_dir: false,
+        });
+        tree.ensure_layout(false);
+        assert_eq!(tree.name_issue("main.rs"), None);
+        assert!(matches!(
+            tree.name_issue("ẩn.rs"),
+            Some(NameIssue::Exists(_))
+        ));
+        assert!(tree.layout.as_ref().unwrap().siblings.get().is_some());
+        tree.edit = Some(TreeEdit::Create {
+            parent: "src".into(),
+            is_dir: false,
+        });
+        assert!(matches!(
+            tree.name_issue("main.rs"),
+            Some(NameIssue::Exists(_))
+        ));
+        tree.ensure_layout(false);
+        assert!(matches!(
+            tree.name_issue("main.rs"),
+            Some(NameIssue::Exists(_))
+        ));
+        tree.dir_cache.remove("src");
+        tree.layout = None;
+        assert_eq!(tree.name_issue("main.rs"), None);
+        tree.ensure_layout(false);
+        assert_eq!(tree.name_issue("main.rs"), None);
+    }
 
     #[test]
     fn cached_tree_tracks_visibility_edits_and_root_switches() {

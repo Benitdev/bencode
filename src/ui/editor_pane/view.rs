@@ -167,13 +167,10 @@ impl BenCodeApp {
                             .size(IconSize::Xs),
                         ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(active_path.clone().unwrap_or_else(|| "No file".into())),
-                    ),
+                    .child(crate::ui::breadcrumbs::file_path(
+                        "editor-path",
+                        active_path.clone().unwrap_or_else(|| "No file".into()),
+                    )),
             )
             .when_some(active_path.zip(cursor), |el, (path, (line, col, lines))| {
                 el.child(

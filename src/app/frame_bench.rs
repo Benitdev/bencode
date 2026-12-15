@@ -7,7 +7,7 @@
 //! thread to its start and back.
 //!
 //! With a fresh scratch HOME, set BENCODE_FRAME_BENCH_CASE to `markdown`,
-//! `transcript` or `explorer` for isolated synthetic cases.
+//! `transcript`, `shimmer`, `explorer` or `explorer-edit` for isolated synthetic cases.
 //!
 //! Run it on a copy of the data folder (a scratch `HOME`, see AGENTS.md):
 //! it changes the layout as it goes and saves it. The launch jobs that
@@ -731,6 +731,34 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+/// Exercise the real status line without starting a harness.
+async fn shimmer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+    this.update(cx, |app, cx| {
+        let id = app.create_session_row(&app.current_cwd.clone(), cx);
+        let session = app.sessions.iter_mut().find(|s| s.id == id)?;
+        session
+            .blocks
+            .push(Arc::new(crate::db::Block::new("1", "user", "Check status")));
+        app.open_session(id, cx);
+        stage_runs(app, cx);
+        cx.notify();
+        Some(())
+    })?
+    .ok_or_else(|| anyhow::anyhow!("missing benchmark thread"))?;
+    settle(cx).await?;
+    anyhow::ensure!(
+        crate::ui::marks::has_animated_label(),
+        "no animated label in view"
+    );
+    let mut took = Vec::with_capacity(frames());
+    for _ in 0..frames() {
+        this.update(cx, |app, cx| app.step_marks(cx))?;
+        took.push(draw(cx)?);
+    }
+    print_frames("Running thread with ShimmerText", took);
+    Ok(())
+}
+
 /// A repeatable conversation without importing history or starting an agent.
 async fn transcript(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
     use crate::db::Block;
@@ -850,7 +878,11 @@ async fn markdown(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) ->
 }
 
 /// Exercise both Explorer panes without listing a real repository.
-async fn explorer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+async fn explorer(
+    this: &WeakEntity<BenCodeApp>,
+    editing: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
     use crate::project_search::{SearchMatch, SearchResult};
     use crate::ui::file_tree::FsEntry;
     let root = std::env::temp_dir()
@@ -862,7 +894,7 @@ async fn explorer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) ->
         app.file_tree.root = root;
         app.file_tree.dir_cache.insert(
             String::new(),
-            (0..20000)
+            (0..if editing { 1500 } else { 20000 })
                 .map(|i| {
                     let name = format!("module_{i}.rs");
                     FsEntry {
@@ -875,9 +907,20 @@ async fn explorer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) ->
                 .collect(),
         );
         app.show_inspector(InspectorMode::Files, cx);
+        if editing {
+            app.file_tree.edit = Some(crate::ui::file_tree::TreeEdit::Rename {
+                path: "module_0.rs".into(),
+                is_dir: false,
+            });
+            app.file_tree.op_error = Some("Synthetic operation failed. ".repeat(6));
+        }
         cx.notify();
         app.file_tree.scroll.clone()
     })?;
+    if editing {
+        return measure_explorer_scroll("Explorer (1500 files, rename and error)", scroll, cx)
+            .await;
+    }
     measure_explorer_scroll("Explorer (20000 files)", scroll, cx).await?;
     let scroll = this.update(cx, |app, cx| {
         let search = &mut app.project_search;
@@ -921,8 +964,10 @@ async fn run(this: WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Resul
     cx.update(|window, _| window.resize(size(px(WINDOW.0), px(WINDOW.1))))?;
     cx.background_executor().timer(SETTLE).await;
     match std::env::var("BENCODE_FRAME_BENCH_CASE").as_deref() {
-        Ok("explorer") => return explorer(&this, cx).await,
+        Ok("explorer") => return explorer(&this, false, cx).await,
+        Ok("explorer-edit") => return explorer(&this, true, cx).await,
         Ok("markdown") => return markdown(&this, cx).await,
+        Ok("shimmer") => return shimmer(&this, cx).await,
         Ok("transcript") => return transcript(&this, cx).await,
         _ => {}
     }

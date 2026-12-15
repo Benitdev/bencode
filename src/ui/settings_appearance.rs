@@ -528,7 +528,12 @@ impl BenCodeApp {
                 .justify_center()
                 .text_size(Text::Sm.px())
                 .text_color(fg.ink(Ink::Muted))
-                .when(state.error.is_none(), |el| el.child("Loading preview…"))
+                .when(state.error.is_none(), |el| {
+                    el.child(gpui::component::live_region::LiveRegion::new(
+                        "appearance-preview-loading",
+                        "Loading preview…",
+                    ))
+                })
         } else {
             // `flex-col items-center justify-center gap-2 text-content/40
             // hover:bg-content/5 hover:text-content/70 disabled:opacity-40`

@@ -504,13 +504,16 @@ impl BenCodeApp {
                         .text_size(Text::Sm.px())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg.opacity(0.65))
-                        .child(if limits.is_loading() {
-                            "Loading usage…"
-                        } else if limits.status == RateLimitStatus::Unavailable {
-                            "Not connected"
-                        } else {
-                            "Usage unavailable"
-                        }),
+                        .child(gpui::component::live_region::LiveRegion::new(
+                            "usage-chip-status",
+                            if limits.is_loading() {
+                                "Loading usage…"
+                            } else if limits.status == RateLimitStatus::Unavailable {
+                                "Not connected"
+                            } else {
+                                "Usage unavailable"
+                            },
+                        )),
                 )
                 .when_some(limits.error.clone(), |el, error| {
                     el.child(

@@ -280,7 +280,7 @@ impl BenCodeApp {
         let group = SettingsGroup::new("Backlog projects")
             .description("Projects whose open issues the Inbox lists.");
         let projects = match &self.backlog.projects {
-            None => return group.note("Loading projects…"),
+            None => return group.live_note("backlog-projects-status", "Loading projects…"),
             Some(Err(err)) => {
                 return group.row(SettingsRow::new("Could not list projects").error(err.clone()));
             }
@@ -463,7 +463,7 @@ impl BenCodeApp {
                     ),
             );
         let projects = match &self.jira.projects {
-            None => return group.note("Loading projects…"),
+            None => return group.live_note("jira-projects-status", "Loading projects…"),
             Some(Err(err)) => {
                 return group.row(SettingsRow::new("Could not list projects").error(err.clone()));
             }

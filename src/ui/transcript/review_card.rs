@@ -202,6 +202,7 @@ impl BenCodeApp {
                         el.child(
                             div()
                                 .id(SharedString::from(format!("review-more-{session_id}")))
+                                .aria_expanded(review.expanded)
                                 .flex()
                                 .items_center()
                                 .gap_1p5()

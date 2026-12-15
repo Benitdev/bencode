@@ -17,7 +17,7 @@ mod changes;
 mod habits;
 
 use bencode_ui::buttons::{ButtonVariant, IconButton};
-use bencode_ui::layout::resize_grip;
+use bencode_ui::layout::{SashLook, sash};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
@@ -91,40 +91,37 @@ impl BenCodeApp {
         let glass = self.glass(cx);
         let overview = &self.bots.overview;
         let resizing = overview.resizing.is_some();
+        let handle = sash::<(), gpui::EmptyView>(
+            "bot-overview-resize",
+            gpui::Axis::Horizontal,
+            SashLook::Grip,
+            resizing,
+        )
+        .tooltip(Tooltip::text("Resize overview"))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if event.click_count >= 2 {
+                    this.bots.overview.width = crate::app::bot_overview::DEFAULT_WIDTH;
+                    this.save_settings(cx);
+                } else {
+                    this.bots.overview.resizing = Some((
+                        crate::ui::scale::logical(event.position.x),
+                        this.bots.overview.width,
+                    ));
+                }
+                cx.notify();
+            }),
+        );
+        // The band straddles the middle of the gap left of the card, where the
+        // old channel was, instead of reaching into the card.
         let edge = div()
-            .id("bot-overview-resize")
-            .group("bot-overview-resize")
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(-PANEL_GAP))
-            .w(px(PANEL_GAP))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .child(resize_grip(
-                "bot-overview-resize",
-                gpui::Axis::Horizontal,
-                resizing,
-                cx,
-            ))
-            .tooltip(Tooltip::text("Resize overview"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    if event.click_count >= 2 {
-                        this.bots.overview.width = crate::app::bot_overview::DEFAULT_WIDTH;
-                        this.save_settings(cx);
-                    } else {
-                        this.bots.overview.resizing = Some((
-                            crate::ui::scale::logical(event.position.x),
-                            this.bots.overview.width,
-                        ));
-                    }
-                    cx.notify();
-                }),
-            );
+            .left(px(-PANEL_GAP / 2.0))
+            .w_0()
+            .child(handle);
         let habit_page = (overview.tab == OverviewTab::Habits)
             .then(|| self.render_habit_route(bot, cx))
             .flatten();

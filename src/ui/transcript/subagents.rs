@@ -22,7 +22,6 @@ use crate::bots::figure::Figure;
 use crate::db::Block;
 use crate::ui::rail::widgets::figure_icon;
 use crate::ui::scale::px;
-use crate::ui::spinner;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 use crate::ui::transcript::selection::OwnsPress;
 
@@ -133,7 +132,7 @@ impl BenCodeApp {
                 .min_w_0()
                 .truncate()
                 .text_size(Text::Lg.px())
-                .child(spinner::shimmer(name, cx))
+                .child(crate::ui::motion::shimmer_text(name, cx))
         } else {
             let name_color = if failed {
                 colors.danger
@@ -213,7 +212,8 @@ impl BenCodeApp {
             )
             .when(expandable, |el| {
                 let key = key.clone();
-                el.cursor_pointer()
+                el.aria_expanded(open)
+                    .cursor_pointer()
                     .owns_press()
                     .hover(move |s| s.bg(hover_bg))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -245,41 +245,37 @@ impl BenCodeApp {
         let block = &trail.blocks[ix];
         let (header, open, active, failed, report) =
             self.render_subagent_header_parts(trail, ix, live, cx);
-        if !open {
-            return header;
-        }
-
-        // The run's trail as transcript blocks, grouped the way the main
-        // agent's own work is.
-        let step_blocks: Vec<Arc<Block>> = subagents::steps(block)
-            .iter()
-            .map(|step| Arc::new(subagents::step_block(step)))
-            .collect();
-        let step_trail = Trail {
-            blocks: &step_blocks,
-            select_as: Some(trail.select_as.unwrap_or(ix)),
-            virtualized: false,
-            ..trail
-        };
-        let all: Vec<usize> = (0..step_blocks.len()).collect();
-        div()
+        let body = open.then(|| {
+            // The run's trail as transcript blocks, grouped the way the main
+            // agent's own work is.
+            let step_blocks: Vec<Arc<Block>> = subagents::steps(block)
+                .iter()
+                .map(|step| Arc::new(subagents::step_block(step)))
+                .collect();
+            let step_trail = Trail {
+                blocks: &step_blocks,
+                select_as: Some(trail.select_as.unwrap_or(ix)),
+                virtualized: false,
+                ..trail
+            };
+            let all: Vec<usize> = (0..step_blocks.len()).collect();
+            div()
+                .min_w_0()
+                .pb_1()
+                .when(!all.is_empty(), |el| {
+                    el.child(self.render_phase_list(step_trail, &all, !active, cx))
+                })
+                .when_some(report, |el, report| {
+                    el.child(
+                        self.render_subagent_report_body(trail, ix, &block.id, &report, failed, cx),
+                    )
+                })
+        });
+        gpui::component::collapsible::Collapsible::new()
+            .open(open)
             .min_w_0()
             .child(header)
-            .child(
-                div()
-                    .min_w_0()
-                    .pb_1()
-                    .when(!all.is_empty(), |el| {
-                        el.child(self.render_phase_list(step_trail, &all, !active, cx))
-                    })
-                    .when_some(report, |el, report| {
-                        el.child(
-                            self.render_subagent_report_body(
-                                trail, ix, &block.id, &report, failed, cx,
-                            ),
-                        )
-                    }),
-            )
+            .when_some(body, |el, body| el.content(body))
             .into_any_element()
     }
 

@@ -425,3 +425,48 @@ fn searchable_branch_picker_commits_the_ref_by_keyboard(cx: &mut TestAppContext)
         Some("refs/remotes/origin/topic")
     );
 }
+
+struct Directory;
+
+impl Render for Directory {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Select::new(
+            "directory",
+            (0..1000).map(|i| {
+                Choice::new(i.to_string(), format!("Person {i}"))
+                    .avatar("Ben Code")
+                    .note(format!("Team {i}"))
+            }),
+        )
+    }
+}
+
+#[gpui::test]
+fn long_picker_mounts_only_visible_choices_and_reveals_the_last(cx: &mut TestAppContext) {
+    setup(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Directory);
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("enter");
+    release("enter", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("picker-option-0").is_some());
+    assert!(cx.debug_bounds("picker-option-999").is_none());
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("picker-option-999").is_some());
+    assert!(cx.debug_bounds("picker-option-0").is_none());
+}
+
+#[gpui::test]
+fn empty_filtered_multi_select_ignores_enter(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Basket {
+        selected: vec!["Apple".into()],
+        disabled: false,
+        commit_on_close: false,
+        commits: 0,
+    });
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("down z z enter escape");
+    assert_eq!(view.read_with(cx, |view, _| view.commits), 0);
+}

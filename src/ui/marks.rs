@@ -33,8 +33,10 @@ use gpui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
     /// Steps on every spinner frame (`spinner::FRAME`): spinners, pulses,
-    /// shimmers, rings, working figures.
+    /// rings, working figures.
     Busy,
+    /// Kit requests its own frames without waking the spinner clock.
+    Animated,
     /// Decorative thread art. Only advances while the app is active.
     Sky,
     /// Moves on its own sparse schedule (`idle_figure_wake`): a figure at
@@ -81,7 +83,7 @@ impl Registry {
                 self.shell_sky |= in_shell;
                 return false;
             }
-            Pace::Idle => return false,
+            Pace::Idle | Pace::Animated => return false,
             Pace::Busy => self.shell_busy |= in_shell,
         }
         (in_region || in_shell) && std::mem::take(&mut self.wake_on_busy)
@@ -157,6 +159,18 @@ pub fn begin_shell_frame(owner: EntityId) {
     });
 }
 
+/// Used by the synthetic frame benchmark to reject an empty measurement.
+pub fn has_animated_label() -> bool {
+    REGISTRY.with(|registry| {
+        registry
+            .borrow()
+            .slots
+            .values()
+            .flatten()
+            .any(|slot| slot.pace == Pace::Animated)
+    })
+}
+
 /// Whether the shell or a region currently drawn holds a busy mark.
 pub fn has_busy() -> bool {
     REGISTRY.with(|registry| {
@@ -200,17 +214,16 @@ pub fn mark(build: impl Fn(&App) -> AnyElement + 'static, cx: &App) -> AnyElemen
     mark_at(Pace::Busy, build, cx)
 }
 
-/// A busy mark with an inexpensive static placeholder `inner` used for region
-/// layout while `MarkLayer` calls `build` on each clock step.
-pub fn mark_with_layout(
+/// Measure a static label in cached regions. Only the layer should request
+/// animation frames. Inline marks (e.g. the floating chat) animate in place.
+pub(super) fn animated_mark(
     inner: AnyElement,
     build: impl Fn(&App) -> AnyElement + 'static,
-    _cx: &App,
 ) -> AnyElement {
     REGISTRY.with(|registry| registry.borrow_mut().created_in_render = true);
     BusyMark {
         inner,
-        pace: Pace::Busy,
+        pace: Pace::Animated,
         build: Rc::new(build),
     }
     .into_any_element()
@@ -262,6 +275,11 @@ impl Element for BusyMark {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        if self.pace == Pace::Animated
+            && !REGISTRY.with(|r| r.borrow().regions.contains(&window.current_view()))
+        {
+            self.inner = (self.build)(cx);
+        }
         (self.inner.request_layout(window, cx), ())
     }
 
@@ -371,16 +389,20 @@ impl Render for MarkLayer {
                 });
                 slots
                     .into_iter()
-                    .map(|(bounds, mask, text, build)| {
+                    .enumerate()
+                    .map(|(ix, (bounds, mask, text, build))| {
                         let mut element = build(cx);
                         window.with_text_style(Some(text.clone()), |window| {
                             window.with_content_mask(Some(mask), |window| {
-                                element.prepaint_as_root(
-                                    bounds.origin,
-                                    bounds.size.map(AvailableSpace::Definite),
-                                    window,
-                                    cx,
-                                );
+                                // Identical labels can occur in multiple panes.
+                                window.with_id(("mark", ix), |window| {
+                                    element.prepaint_as_root(
+                                        bounds.origin,
+                                        bounds.size.map(AvailableSpace::Definite),
+                                        window,
+                                        cx,
+                                    )
+                                });
                             })
                         });
                         (mask, text, element)
@@ -388,9 +410,11 @@ impl Render for MarkLayer {
                     .collect::<Vec<_>>()
             },
             |_, marks, window, cx| {
-                for (mask, text, mut element) in marks {
+                for (ix, (mask, text, mut element)) in marks.into_iter().enumerate() {
                     window.with_text_style(Some(text), |window| {
-                        window.with_content_mask(Some(mask), |window| element.paint(window, cx))
+                        window.with_content_mask(Some(mask), |window| {
+                            window.with_id(("mark", ix), |window| element.paint(window, cx))
+                        })
                     });
                 }
             },
@@ -456,6 +480,10 @@ mod tests {
         register_region(view);
         assert!(!has_busy());
 
+        push_slot(view, Pace::Animated);
+        assert!(has_animated_label());
+        assert!(!has_busy());
+
         push_slot(view, Pace::Idle);
         assert!(!has_busy());
 
@@ -463,6 +491,7 @@ mod tests {
         assert!(has_busy());
 
         clear_region(view);
+        assert!(!has_animated_label());
         assert!(!has_busy());
 
         push_slot(view, Pace::Busy);

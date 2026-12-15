@@ -2,14 +2,15 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, ScrollHandle,
-    SharedString, Stateful, Styled, Window, canvas, div, prelude::*, transparent_black,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    Stateful, Styled, Window, canvas, component::VirtualListScrollHandle, div, prelude::*,
+    transparent_black,
 };
 
 use super::{
     Choice, Down, Enter, TextInput, Up,
     input::text_size,
-    options::{OnValue, Pick, Popup, Run, reveal, step},
+    options::{OnValue, Pick, Popup, Run, step},
 };
 use crate::{
     data_display::Avatar,
@@ -25,7 +26,7 @@ pub(crate) struct Picker {
     pub open: bool,
     pub highlighted: usize,
     pub anchor: Bounds<Pixels>,
-    pub scroll: ScrollHandle,
+    scroll: Option<VirtualListScrollHandle>,
     pub revealed: Option<usize>,
     /// What a long list is filtered by, typed while it is open.
     pub query: String,
@@ -49,14 +50,20 @@ impl Picker {
         });
     }
 
-    /// The row to scroll into view while the list shows `highlighted`.
-    pub fn reveal(
-        state: &Entity<Picker>,
-        shown: bool,
-        highlighted: usize,
-        cx: &mut App,
-    ) -> Option<(usize, Run)> {
-        reveal(state, |picker| &mut picker.revealed, shown, highlighted, cx)
+    pub fn scroll(&mut self, searchable: bool) -> VirtualListScrollHandle {
+        let scroll = self.scroll.get_or_insert_with(VirtualListScrollHandle::new);
+        let target = self.open.then_some(self.highlighted);
+        if target != self.revealed {
+            if let Some(ix) = target {
+                if searchable {
+                    scroll.scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
+                } else {
+                    scroll.base_handle().scroll_to_item(ix);
+                }
+            }
+            self.revealed = target;
+        }
+        scroll.clone()
     }
 }
 
@@ -195,6 +202,40 @@ pub(crate) fn matching(rows: &[Choice], query: &str) -> Vec<usize> {
         .collect()
 }
 
+pub(crate) struct FilteredChoices {
+    pub rows: Rc<Vec<Choice>>,
+    /// Only filtered views need a mapping for staged multi-selection.
+    pub original: Option<Vec<usize>>,
+}
+
+pub(crate) fn filtered_choices(
+    all: &Rc<Vec<Choice>>,
+    filter: Option<&Entity<TextInput>>,
+    picker: &Entity<Picker>,
+    cx: &mut App,
+) -> FilteredChoices {
+    let typed = filter
+        .filter(|_| picker.read(cx).open)
+        .map(|input| input.read(cx).text().to_string())
+        .unwrap_or_default();
+    let original = (!typed.trim().is_empty())
+        .then(|| matching(all, &typed))
+        .filter(|indices| indices.len() != all.len());
+    let rows = match &original {
+        Some(indices) => Rc::new(indices.iter().map(|&ix| all[ix].clone()).collect()),
+        None => all.clone(),
+    };
+    if typed != picker.read(cx).query {
+        let first = rows.iter().position(|choice| !choice.disabled).unwrap_or(0);
+        picker.update(cx, |picker, _| {
+            picker.query = typed;
+            picker.highlighted = first;
+            picker.revealed = None;
+        });
+    }
+    FilteredChoices { rows, original }
+}
+
 /// A long list's filter: a text field of its own, so an input method
 /// (Vietnamese Telex, say) composes in it as anywhere else.
 pub(crate) struct Filter {
@@ -308,42 +349,25 @@ pub(crate) fn listing(
     // What the filter holds now: the list shows the rows it matches, the
     // first of them lit once it changes; `highlighted` and picks count
     // those rows.
-    let typed = filter
-        .as_ref()
-        .filter(|_| picker.read(cx).open)
-        .map(|input| input.read(cx).text().to_string())
-        .unwrap_or_default();
-    if typed != picker.read(cx).query {
-        let first = matching(&all, &typed)
-            .iter()
-            .position(|&ix| !all[ix].disabled)
-            .unwrap_or(0);
-        picker.update(cx, |picker, _| {
-            picker.query = typed;
-            picker.highlighted = first;
-            picker.revealed = None;
-        });
-    }
-    let query = picker.read(cx).query.clone();
-    let shown = Rc::new(matching(&all, &query));
-    let rows: Rc<Vec<Choice>> = Rc::new(shown.iter().map(|&ix| all[ix].clone()).collect());
-    let current = selected.and_then(|value| rows.iter().position(|row| row.value == *value));
+    let rows = filtered_choices(&all, filter.as_ref(), &picker, cx).rows;
+    use gpui::component::searchable_list::SearchableListDelegate;
+    let current = selected
+        .and_then(|value| rows.position(value))
+        .map(|index| index.row);
     let start = current
         .or_else(|| (!rows.is_empty()).then(|| step(&rows, rows.len() - 1, 1)))
         .unwrap_or(0);
     if picker.read(cx).highlighted >= rows.len() {
         picker.update(cx, |picker, _| picker.highlighted = start);
     }
-    let (open, highlighted, anchor, scroll) = {
-        let picker = picker.read(cx);
+    let (open, highlighted, anchor, scroll) = picker.update(cx, |picker, _| {
         (
             picker.open,
             picker.highlighted,
             picker.anchor,
-            picker.scroll.clone(),
+            picker.scroll(filter.is_some()),
         )
-    };
-    let reveal = Picker::reveal(&picker, open, highlighted, cx);
+    });
     let pick: Pick = {
         let (rows, picker) = (rows.clone(), picker.clone());
         Rc::new(move |ix, window, cx| {
@@ -454,13 +478,13 @@ pub(crate) fn listing(
                 Popup {
                     id: (id.clone(), "list").into(),
                     anchor,
-                    rows: &rows,
+                    rows,
                     highlighted: Some(highlighted),
-                    checked: Some(&chosen),
+                    checked: Rc::new(chosen),
                     pick,
                     dismiss: Some(Rc::new(move |window, cx| close_list(window, cx))),
-                    scroll: Some(&scroll),
-                    reveal,
+                    scroll,
+                    filter,
                     header,
                     empty: Some(i18n::text(cx, "select.no_matches", &[])),
                 }

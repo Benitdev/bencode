@@ -1443,13 +1443,16 @@ impl BenCodeApp {
                     .py_3()
                     .text_size(Text::Base.px())
                     .text_color(colors.fg.ink(Ink::Secondary))
-                    .child(if tab == ModelTab::Favorites && query.trim().is_empty() {
-                        "No favorite models"
-                    } else if loading {
-                        "Loading models…"
-                    } else {
-                        "No matching models"
-                    }),
+                    .child(gpui::component::live_region::LiveRegion::new(
+                        "model-picker-status",
+                        if tab == ModelTab::Favorites && query.trim().is_empty() {
+                            "No favorite models"
+                        } else if loading {
+                            "Loading models…"
+                        } else {
+                            "No matching models"
+                        },
+                    )),
             )
         } else {
             let key = current_key.to_owned();
@@ -1463,7 +1466,10 @@ impl BenCodeApp {
                                 .px_2()
                                 .text_size(Text::Sm.px())
                                 .text_color(cx.theme().colors.fg.ink(Ink::Muted))
-                                .child("Loading this account's models…")
+                                .child(gpui::component::live_region::LiveRegion::new(
+                                    "model-picker-account-loading",
+                                    "Loading this account's models…",
+                                ))
                                 .into_any_element();
                         };
                         let highlighted = this.composer_menus.model_hovered.as_deref()

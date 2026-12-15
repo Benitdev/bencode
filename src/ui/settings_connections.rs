@@ -109,7 +109,11 @@ impl BenCodeApp {
                 row.error(description)
             } else {
                 row.description(description)
-            };
+            }
+            .live_description(SharedString::from(format!(
+                "connection-status-{}",
+                machine.id
+            )));
             let id = machine.id.clone();
             let update_id = machine.id.clone();
             let remove_id = machine.id.clone();

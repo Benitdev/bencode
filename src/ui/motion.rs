@@ -1,9 +1,33 @@
-//! One-shot entrances and CSS timing curves for animations ported from MonoCode.
+//! Animated labels, entrances and CSS timing curves for animations ported from MonoCode.
 
 use bencode_ui::motion::{BASE, FAST, ease_out_cubic};
-use gpui::{Animation, AnimationExt, AnyElement, App, ElementId, IntoElement, Styled};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, ElementId, IntoElement, ParentElement, Styled,
+};
 
 use crate::ui::scale::px;
+
+/// Kit animates the label on the mark layer so cached panes stay asleep.
+pub(super) fn shimmer_text(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
+    use bencode_ui::theme::ActiveTheme;
+    use gpui::component::shimmer::ShimmerText;
+
+    let text = text.into();
+    let label = gpui::div()
+        .whitespace_nowrap()
+        .text_color(cx.theme().colors.fg_subtle);
+    if crate::ui::spinner::still(cx) {
+        return label.child(text).into_any_element();
+    }
+    crate::ui::marks::animated_mark(label.child(text.clone()).into_any_element(), move |cx| {
+        ShimmerText::new(text.clone())
+            .whitespace_nowrap()
+            .text_color(cx.theme().colors.fg_subtle)
+            .highlight_color(cx.theme().colors.fg)
+            .duration(std::time::Duration::from_millis(1800))
+            .into_any_element()
+    })
+}
 
 /// Lift a dialog into place once. Keep the same key as its contents update.
 pub(super) fn dialog(

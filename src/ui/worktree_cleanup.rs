@@ -142,9 +142,10 @@ impl BenCodeApp {
                 list = list.child(
                     div()
                         .py(px(6.0))
-                        .text_size(Text::Base.px())
-                        .text_color(cx.theme().colors.danger)
-                        .child(format!("Could not list worktrees: {error}")),
+                        .child(gpui::component::alert::Alert::error(
+                            "worktree-cleanup-load-error",
+                            format!("Could not list worktrees: {error}"),
+                        )),
                 )
             }
             (None, None) => {
@@ -156,7 +157,16 @@ impl BenCodeApp {
                             bencode_ui::theme::IconSize::Md,
                             cx,
                         ))
-                        .child(quiet("Loading worktrees…".into())),
+                        .child(
+                            div()
+                                .py(px(6.0))
+                                .text_size(Text::Base.px())
+                                .text_color(fg.ink(Ink::Muted))
+                                .child(gpui::component::live_region::LiveRegion::new(
+                                    "worktree-cleanup-loading",
+                                    "Loading worktrees…",
+                                )),
+                        ),
                 )
             }
             (Some(survey), _) if survey.candidates.is_empty() => {
@@ -202,11 +212,10 @@ impl BenCodeApp {
                 )
             })
             .children((!cleanup.errors.is_empty()).then(|| {
-                gpui::component::v_flex()
-                    .gap_1()
-                    .text_size(Text::Base.px())
-                    .text_color(cx.theme().colors.danger)
-                    .children(cleanup.errors.iter().cloned())
+                gpui::component::alert::Alert::error(
+                    "worktree-cleanup-errors",
+                    cleanup.errors.join("\n"),
+                )
             }));
 
         let label = match &cleanup.run {

@@ -971,6 +971,7 @@ impl BenCodeApp {
             .child(
                 div()
                     .id(SharedString::from(format!("git-{id}-toggle")))
+                    .aria_expanded(open)
                     .flex()
                     .flex_1()
                     .min_w_0()
@@ -1253,6 +1254,7 @@ impl BenCodeApp {
         // hover:bg-content/5`, indented `8 + depth * 12`.
         div()
             .id(group.clone())
+            .aria_expanded(open)
             .group(group.clone())
             .flex()
             .items_center()

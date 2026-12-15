@@ -83,8 +83,6 @@ const WINDOW_RADIUS: f32 = 16.0;
 const SIZE_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 /// From the window going off screen to its removal; see [`BotFloat::close`].
 const CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
-/// How long Copy shows its check.
-const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 const RAIL_WIDTH: f32 = 56.0;
 /// MonoCode `CARD`: `my-1.5 mr-1.5 rounded-[10px]`, the conversation inset
 /// from the window by this gap.
@@ -146,8 +144,8 @@ struct Shown {
     blocks: u64,
     /// What the running turn waits on.
     live: Option<Live>,
-    /// The clock's frame while a busy mark moves (the ticker's shimmer, a
-    /// working figure, a pulsing dot).
+    /// The clock's frame while a busy mark moves (a working figure or
+    /// a pulsing dot).
     tick: u64,
     /// The question form's state, and whether its "Other" field shows.
     question: Option<(QuestionUi, bool)>,
@@ -210,8 +208,6 @@ pub struct BotFloat {
     hovered_message: Option<usize>,
     /// Messages opened past their four lines, by [`transcript::bubble_key`].
     expanded: HashSet<(usize, usize)>,
-    /// What was last copied, while its button shows the check.
-    copied: Option<(SharedString, Instant)>,
     /// The question form's "Other" field (BenCode's own is in its window).
     question_input: Entity<TextInput>,
     /// The "Other" field just opened: it takes the keyboard.
@@ -372,7 +368,6 @@ impl BotFloat {
             hovered_turn: None,
             hovered_message: None,
             expanded: HashSet::new(),
-            copied: None,
             question_input,
             focus_question: false,
             listed: None,
@@ -900,36 +895,6 @@ impl BotFloat {
         }
     }
 
-    /// Writes `text` to the clipboard and shows the check on `key`'s button
-    /// for a moment (MonoCode `CopyTurnButton`).
-    fn copy(&mut self, key: SharedString, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.app.read(cx).play_cue(crate::sounds::Cue::Copy);
-        let at = Instant::now();
-        self.copied = Some((key, at));
-        cx.notify();
-        let timer = cx.background_executor().timer(COPIED_FOR);
-        cx.spawn(async move |this, cx| {
-            timer.await;
-            let cleared = this.update(cx, |this, cx| {
-                if this.copied.as_ref().is_some_and(|(_, when)| *when == at) {
-                    this.copied = None;
-                    cx.notify();
-                }
-            });
-            if let Err(err) = cleared {
-                log::debug!("copy check after the floating chat closed: {err:#}");
-            }
-        })
-        .detach();
-    }
-
-    fn is_copied(&self, key: &str) -> bool {
-        self.copied
-            .as_ref()
-            .is_some_and(|(copied, _)| copied == key)
-    }
-
     /// Lays the list out for the conversation as it is now: only the rows
     /// that changed are measured again.
     fn sync_list(&mut self, session_id: Option<&str>, rows: Vec<FloatRow>) {
@@ -1181,12 +1146,31 @@ impl BotFloat {
 
     /// The card while there is no conversation to show: the Bot's figure
     /// (BenCode's icon, once it is gone) over a line.
-    fn render_placeholder(&self, bot: Option<&BotFace>, line: String, cx: &App) -> AnyElement {
+    fn render_placeholder(
+        &self,
+        bot: Option<&BotFace>,
+        line: String,
+        live_id: Option<&'static str>,
+        cx: &App,
+    ) -> AnyElement {
         let fg = cx.theme().colors.fg;
         let mark = match bot {
             Some(bot) => figure_still(bot.figure, 48.0, bot.color),
             // MonoCode `/monocode.png` at `size-18`.
             None => crate::ui::rail::app_icon(72.0).into_any_element(),
+        };
+        let label = match live_id {
+            Some(id) => gpui::component::live_region::LiveRegion::new(id, line)
+                .text_center()
+                .text_size(Text::Md.px())
+                .text_color(fg.ink(Ink::Secondary))
+                .into_any_element(),
+            None => div()
+                .text_center()
+                .text_size(Text::Md.px())
+                .text_color(fg.ink(Ink::Secondary))
+                .child(line)
+                .into_any_element(),
         };
         gpui::component::v_flex()
             .flex_1()
@@ -1196,13 +1180,7 @@ impl BotFloat {
             .gap_4()
             .px_8()
             .child(mark)
-            .child(
-                div()
-                    .text_center()
-                    .text_size(Text::Md.px())
-                    .text_color(fg.ink(Ink::Secondary))
-                    .child(line),
-            )
+            .child(label)
             .into_any_element()
     }
 }
@@ -1274,6 +1252,7 @@ impl Render for BotFloat {
                 .child(self.render_placeholder(
                     None,
                     "That bot is no longer available.".to_string(),
+                    Some("bot-float-status"),
                     cx,
                 )),
             (Some(bot), None) => {
@@ -1283,7 +1262,7 @@ impl Render for BotFloat {
                     .clone()
                     .unwrap_or_else(|| "Loading conversation…".to_string());
                 card.child(self.render_header(bot, true, cx))
-                    .child(self.render_placeholder(Some(bot), line, cx))
+                    .child(self.render_placeholder(Some(bot), line, Some("bot-float-status"), cx))
             }
             (Some(bot), Some(session_id)) => card
                 .child(self.render_header(bot, false, cx))

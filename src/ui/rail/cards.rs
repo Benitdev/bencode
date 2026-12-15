@@ -298,6 +298,7 @@ impl BenCodeApp {
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-toggle")))
+                    .aria_expanded(expanded)
                     .flex()
                     .min_w_0()
                     .flex_1()
@@ -361,8 +362,8 @@ impl BenCodeApp {
                 )
             });
         let list = format!("group:{}", group.id);
-        div()
-            .id(SharedString::from(id.clone()))
+        gpui::component::collapsible::Collapsible::new()
+            .open(expanded)
             .flex_none()
             .overflow_hidden()
             .rounded(px(6.0))
@@ -370,7 +371,7 @@ impl BenCodeApp {
             .child(header)
             .when(expanded, |el| {
                 // `flex flex-col gap-px p-1`
-                el.child(div().p_1().child(self.render_card_list(&list, items, cx)))
+                el.content(div().p_1().child(self.render_card_list(&list, items, cx)))
             })
             .into_any_element()
     }
@@ -433,7 +434,7 @@ impl BenCodeApp {
             card.path.clone(),
         );
         let label = if card.busy {
-            crate::ui::spinner::shimmer(name, cx)
+            crate::ui::motion::shimmer_text(name, cx)
         } else {
             name.into_any_element()
         };
