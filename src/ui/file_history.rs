@@ -108,11 +108,11 @@ impl BenCodeApp {
     fn render_history_list(
         &self,
         cwd: &str,
-        commits: &[FileCommit],
+        commits: &std::sync::Arc<[FileCommit]>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let now = crate::app::now_ms();
-        let (cwd, commits) = (cwd.to_string(), commits.to_vec());
+        let (cwd, commits) = (cwd.to_string(), commits.clone());
         let len = commits.len();
         let rows = cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
             range

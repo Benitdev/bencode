@@ -277,6 +277,7 @@ impl BenCodeApp {
                 .on_change(on_value(cx, |this, value, cx| {
                     this.set_worktree_creation_branch(value, cx)
                 }))
+                .searchable()
                 .into_any_element()
         } else {
             div()
@@ -301,7 +302,8 @@ impl BenCodeApp {
             .disabled(busy)
             .on_change(on_value(cx, |this, value, cx| {
                 this.set_worktree_creation_base(value, cx)
-            }));
+            }))
+            .searchable();
         let root = page
             .main()
             .map(|main| default_worktrees_dir(std::path::Path::new(&main.path)));

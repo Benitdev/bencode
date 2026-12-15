@@ -24,70 +24,54 @@ use crate::ui::virtual_rows;
 const FILE_ROW: f32 = 44.0;
 const MATCH_ROW: f32 = 22.0;
 
-enum Row<'a> {
-    File {
-        name: &'a str,
-        relative: &'a str,
-        count: usize,
-    },
-    Match {
-        index: usize,
-        hit: &'a SearchMatch,
-    },
+enum Row {
+    File { first: usize, count: usize },
+    Match(usize),
 }
 
-impl Row<'_> {
-    fn height(&self) -> Option<f32> {
-        Some(match self {
+/// Only indices refer to matches. Group and measure once per completed query.
+#[derive(Default)]
+pub(crate) struct SearchRows {
+    rows: Vec<Row>,
+    offsets: virtual_rows::RowOffsets,
+    summary: SharedString,
+}
+
+impl SearchRows {
+    pub(crate) fn new(matches: &[SearchMatch], truncated: bool) -> Self {
+        let mut rows = Vec::with_capacity(matches.len());
+        let mut first = 0;
+        for group in matches.chunk_by(|a, b| a.relative == b.relative) {
+            rows.push(Row::File {
+                first,
+                count: group.len(),
+            });
+            rows.extend((first..first + group.len()).map(Row::Match));
+            first += group.len();
+        }
+        let offsets = virtual_rows::RowOffsets::new(rows.iter().map(|row| match row {
             Row::File { .. } => FILE_ROW,
-            Row::Match { .. } => MATCH_ROW,
-        })
-    }
-}
-
-/// MonoCode `groupMatches`: a file row, then its matches, in result order.
-fn rows(matches: &[SearchMatch]) -> Vec<Row<'_>> {
-    let mut rows = Vec::new();
-    let mut start = 0;
-    while start < matches.len() {
-        let relative = matches[start].relative.as_str();
-        let end = start
-            + matches[start..]
-                .iter()
-                .take_while(|m| m.relative == relative)
-                .count();
-        // git grep lists a file's lines together; a stray later line of the
-        // same file still lands under its own header.
-        rows.push(Row::File {
-            name: relative.rsplit('/').next().unwrap_or(relative),
-            relative,
-            count: end - start,
-        });
-        rows.extend((start..end).map(|index| Row::Match {
-            index,
-            hit: &matches[index],
+            Row::Match(_) => MATCH_ROW,
         }));
-        start = end;
+        let files = rows.len() - matches.len();
+        let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+        let summary = if matches.is_empty() {
+            "No results".into()
+        } else {
+            format!(
+                "{} in {}{}",
+                plural(matches.len(), "result"),
+                plural(files, "file"),
+                if truncated { " (limited)" } else { "" }
+            )
+            .into()
+        };
+        Self {
+            rows,
+            offsets,
+            summary,
+        }
     }
-    rows
-}
-
-/// "3 results in 2 files", MonoCode's status copy.
-fn summary(matches: &[SearchMatch], truncated: bool) -> String {
-    if matches.is_empty() {
-        return "No results".into();
-    }
-    let files = rows(matches)
-        .iter()
-        .filter(|r| matches!(r, Row::File { .. }))
-        .count();
-    let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-    format!(
-        "{} in {}{}",
-        plural(matches.len(), "result"),
-        plural(files, "file"),
-        if truncated { " (limited)" } else { "" }
-    )
 }
 
 impl BenCodeApp {
@@ -222,25 +206,23 @@ impl BenCodeApp {
         if search.searched.query.is_empty() {
             return line.child("Type to search across the project");
         }
-        line.child(summary(&search.result.matches, search.result.truncated))
+        line.child(search.rows.summary.clone())
     }
 
     fn render_project_search_results(&self, cx: &Context<Self>) -> impl IntoElement {
         let search = &self.project_search;
-        let rows = rows(&search.result.matches);
-        let heights: Vec<Option<f32>> = rows.iter().map(Row::height).collect();
-        let visible = virtual_rows::for_scroll(&heights, &search.scroll, 0.0);
-        let built: Vec<AnyElement> = rows[visible.range.clone()]
+        let visible = search.rows.offsets.visible(&search.scroll, None);
+        let matches = &search.result().matches;
+        let built = search.rows.rows[visible.range.clone()]
             .iter()
-            .map(|row| match row {
-                Row::File {
-                    name,
-                    relative,
-                    count,
-                } => render_file_row(name, relative, *count, cx).into_any_element(),
-                Row::Match { index, hit } => self.render_match_row(*index, hit, cx),
-            })
-            .collect();
+            .map(|row| match *row {
+                Row::File { first, count } => {
+                    let relative = matches[first].relative.as_str();
+                    let name = relative.rsplit('/').next().unwrap_or(relative);
+                    render_file_row(name, relative, count, cx).into_any_element()
+                }
+                Row::Match(index) => self.render_match_row(index, &matches[index], cx),
+            });
         crate::ui::scrollbar::framed(
             "project-search-scrollbar",
             &search.scroll,
@@ -393,17 +375,27 @@ mod tests {
     #[test]
     fn matches_group_under_their_file() {
         let matches = [hit("src/a.rs", 1), hit("src/a.rs", 4), hit("b.md", 2)];
-        let rows = rows(&matches);
+        let layout = SearchRows::new(&matches, false);
+        let rows = layout.rows;
         let shape: Vec<String> = rows
             .iter()
             .map(|row| match row {
-                Row::File { name, count, .. } => format!("{name}:{count}"),
-                Row::Match { hit, .. } => hit.line.to_string(),
+                Row::File { first, count } => format!(
+                    "{}:{count}",
+                    matches[*first].relative.rsplit('/').next().unwrap()
+                ),
+                Row::Match(ix) => matches[*ix].line.to_string(),
             })
             .collect();
         assert_eq!(shape, ["a.rs:2", "1", "4", "b.md:1", "2"]);
-        assert_eq!(summary(&matches, false), "3 results in 2 files");
-        assert_eq!(summary(&matches[..1], true), "1 result in 1 file (limited)");
-        assert_eq!(summary(&[], false), "No results");
+        assert_eq!(
+            SearchRows::new(&matches, false).summary.as_ref(),
+            "3 results in 2 files"
+        );
+        assert_eq!(
+            SearchRows::new(&matches[..1], true).summary.as_ref(),
+            "1 result in 1 file (limited)"
+        );
+        assert_eq!(SearchRows::new(&[], false).summary.as_ref(), "No results");
     }
 }

@@ -2,7 +2,7 @@
 
 ## Reproduce on macOS
 
-Run from the repository root. Each case uses a new temporary home and working directory. The Markdown case creates a table in memory. The transcript case creates a thread in the temporary profile. Neither needs a project, a copy of the user's database, or a live agent.
+Run from the repository root. Each case uses a new temporary home and working directory. The Markdown case creates a table in memory. The transcript case creates a thread in the temporary profile. The Explorer case seeds the tree and project search results in memory. All three cases run without a project, a copy of the user's database, or a live agent.
 
 ```sh
 cargo build --locked --bin bencode
@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 binary = Path("target/debug/bencode").resolve()
-for case in ("markdown", "transcript"):
+for case in ("markdown", "transcript", "explorer"):
     with tempfile.TemporaryDirectory(prefix="bencode-bench-") as home:
         env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home,
                    BENCODE_FRAME_BENCH="120", BENCODE_FRAME_BENCH_CASE=case,
@@ -22,7 +22,7 @@ for case in ("markdown", "transcript"):
 PY
 ```
 
-Check that both Markdown rows and all three transcript flings appear in the output. The app logs benchmark errors before quitting. The general benchmark without a case filter also opens a file and commit from the build checkout and starts a terminal.
+Check the output for both Markdown rows, all three transcript flings, Explorer and Project search. The app logs benchmark errors before quitting. The general benchmark without a case filter also opens a file and commit from the build checkout and starts a terminal.
 
 ## What the timings cover
 
@@ -30,6 +30,7 @@ The hidden GPUI window is 1600 × 1000. Scroll timings include dispatch of a poi
 
 - **Markdown** uses 1,765 source lines, 11 columns, Japanese text, inline code, and HTML wrappers. The case checks the row count, scroll movement, and viewport width change. The first parse occurs before the timed frames.
 - **Transcript** uses 2,000 alternating user and assistant blocks. Find must return 1,000 hits. Redraws use a settled query. Three flings exercise newly visible and previously drawn rows with Find closed.
+- **Explorer** scrolls a flat directory of 20,000 files and then 500 matches grouped under 167 paths. Each case checks for a laid-out viewport and actual scroll movement. Timings cover steady scrolling after the initial layout. Directory enumeration, text search and index construction happen outside the timed frames.
 
 ## UX findings
 
@@ -54,3 +55,16 @@ One macOS development build run using the commands above. All measurements are i
 | Scroll to first message again | 3,956 | 1.57 | 1.72 | 2.85 |
 
 Startup traces reached the first frame in 532 ms and 98 ms respectively, before either fixture was created. Two launches with this much variation are insufficient to assess startup regressions. Further coverage should include large diffs, multiple live agents, memory after closing many tabs, and repeated launches under controlled conditions.
+
+## Explorer comparison on 2026-12-15
+
+On macOS, three runs per development build used fresh temporary profiles. The order was before, after, after, before, before, after. Each cell is the median of three per-run statistics. Each run scrolled each pane for 120 frames.
+
+| Pane | Median before | Median after | p95 before | p95 after |
+| --- | ---: | ---: | ---: | ---: |
+| Explorer, 20,000 files | 0.88 ms | 0.71 ms | 0.99 ms | 0.85 ms |
+| Project search, 500 matches | 0.85 ms | 0.84 ms | 0.98 ms | 0.99 ms |
+
+Median scroll frame time in Explorer fell by about 19%. Project search timings were effectively unchanged. All 1,440 draws stayed below 8.3 ms. The tree reuses its flattened rows until the listing, expansion, visibility or edit state changes. Project search builds its groups once per result set. Both panes locate visible rows by binary search over cumulative heights.
+
+For process-level measurements, prefix the binary with `/usr/bin/time -l` in the reproduction script. Median user plus system CPU time was 0.73 s before and 0.58 s after. Median peak RSS was 121.9 MiB before and 112.2 MiB after. First-frame medians were 185 ms and 156 ms. These whole-process measurements include startup, varied between launches and overlapped with other builds. Use them as diagnostics only. The scroll comparison covers the normal view. Editing a name or displaying a wrapping operation error can still cause the tree to build all rows.

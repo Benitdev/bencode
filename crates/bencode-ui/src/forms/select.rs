@@ -624,3 +624,107 @@ impl RenderOnce for Select {
         )
     }
 }
+
+/// Opt-in for flat text choices. The kit owns focus, search and list navigation.
+#[derive(IntoElement)]
+struct SearchSelect(Select);
+
+impl Select {
+    pub fn searchable(self) -> impl IntoElement {
+        SearchSelect(self)
+    }
+}
+
+mod searchable {
+    use super::*;
+    use gpui::component::{
+        combobox::{Combobox, ComboboxEvent, ComboboxState},
+        searchable_list::{SearchableListItem, SearchableVec},
+    };
+
+    type Items = SearchableVec<Choice>;
+
+    impl SearchableListItem for Choice {
+        type Value = SharedString;
+        fn title(&self) -> SharedString {
+            self.label.clone()
+        }
+        fn value(&self) -> &SharedString {
+            &self.value
+        }
+        fn disabled(&self) -> bool {
+            self.disabled
+        }
+    }
+
+    struct Binding {
+        combo: Entity<ComboboxState<Items>>,
+        choices: Vec<Choice>,
+        handler: Option<OnValue>,
+        _subscription: gpui::Subscription,
+    }
+
+    impl RenderOnce for SearchSelect {
+        fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+            let select = self.0;
+            let binding = window.use_keyed_state(
+                (select.id, "searchable"),
+                cx,
+                |window, cx: &mut gpui::Context<Binding>| {
+                    let combo = cx.new(|cx| {
+                        ComboboxState::new(Items::new(select.choices.clone()), vec![], window, cx)
+                            .multiple(false)
+                            .searchable(true)
+                    });
+                    let subscription = cx.subscribe_in(
+                        &combo,
+                        window,
+                        |binding, _, event: &ComboboxEvent<Items>, window, cx| {
+                            if let ComboboxEvent::Change(values) = event
+                                && let Some(value) = values.first()
+                                && let Some(handler) = &binding.handler
+                            {
+                                handler(value, window, cx);
+                            }
+                        },
+                    );
+                    Binding {
+                        combo,
+                        choices: select.choices.clone(),
+                        handler: None,
+                        _subscription: subscription,
+                    }
+                },
+            );
+            let combo = binding.update(cx, |binding, cx| {
+                binding.handler = select.on_change;
+                let changed = binding.choices != select.choices;
+                if changed {
+                    binding.choices = select.choices;
+                }
+                let selected = select
+                    .selected
+                    .filter(|v| binding.choices.iter().any(|c| c.value == *v));
+                if changed || binding.combo.read(cx).selected_value() != selected {
+                    binding.combo.update(cx, |state, cx| {
+                        if changed {
+                            state.set_items(Items::new(binding.choices.clone()), window, cx);
+                        }
+                        state.set_selected_values(selected.as_slice(), window, cx);
+                    });
+                }
+                binding.combo.clone()
+            });
+            Combobox::new(&combo)
+                .w_full()
+                .disabled(select.disabled)
+                .highlight_matches(true)
+                .search_placeholder(i18n::text(cx, "select.filter", &[]))
+                .placeholder(
+                    select
+                        .placeholder
+                        .unwrap_or_else(|| i18n::text(cx, "select.placeholder", &[])),
+                )
+        }
+    }
+}

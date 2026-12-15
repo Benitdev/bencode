@@ -19,6 +19,7 @@ use bencode_ui::forms::{Choice, Select};
 use bencode_ui::menus::{DropdownMenu, Menu, MenuItem};
 use bencode_ui::primitives::{Backdrop, Icon, IconName, Tooltip, raise};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use gpui::component::{Sizable, Size, progress::Progress};
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::*, relative,
@@ -1322,19 +1323,13 @@ fn memory_gauge(memory: &str, cx: &Context<BenCodeApp>) -> impl IntoElement {
         .line_height(px(16.0))
         .text_color(fg.ink(Ink::Muted))
         .child(
-            div()
+            Progress::new("bot-memory-budget")
+                .accessibility_label("Bot memory budget used")
+                .value(share * 100.0)
+                .color(tone)
+                .with_size(Size::Size(px(4.0)))
                 .flex_1()
-                .h(px(4.0))
-                .overflow_hidden()
-                .rounded_full()
-                .bg(fg.fill(Fill::Selected))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(share.clamp(0.0, 1.0)))
-                        .rounded_full()
-                        .bg(tone),
-                ),
+                .bg(fg.fill(Fill::Selected)),
         )
         .child(div().flex_none().child(budget.label()))
 }

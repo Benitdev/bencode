@@ -32,6 +32,64 @@ impl Window {
     }
 }
 
+/// Cumulative logical heights for a list that survives multiple scroll frames.
+/// Each row occupies offsets[i]..offsets[i+1].
+#[derive(Default)]
+pub struct RowOffsets(Vec<f32>);
+
+impl RowOffsets {
+    pub fn new(heights: impl Iterator<Item = f32>) -> Self {
+        let mut total = 0.;
+        Self(
+            std::iter::once(0.)
+                .chain(heights.map(|h| {
+                    total += h;
+                    total
+                }))
+                .collect(),
+        )
+    }
+
+    fn window(&self, top: f32, viewport: f32) -> Window {
+        let Some(&total) = self.0.last() else {
+            return Window::all(0);
+        };
+        let top = top.min(total - viewport).max(0.);
+        let start = self
+            .0
+            .partition_point(|&y| y <= top - OVERSCAN)
+            .saturating_sub(1);
+        let end = self
+            .0
+            .partition_point(|&y| y < top + viewport + OVERSCAN)
+            .min(self.0.len() - 1);
+        Window {
+            range: start..end,
+            above: self.0[start],
+            below: total - self.0[end],
+        }
+    }
+
+    pub fn visible(&self, scroll: &ScrollHandle, reveal: Option<usize>) -> Window {
+        use crate::ui::scale::{logical, px};
+        let viewport = logical(scroll.bounds().size.height);
+        let viewport = if viewport > 0. {
+            viewport
+        } else {
+            FIRST_FRAME_VIEWPORT
+        };
+        let mut top = logical(-scroll.offset().y);
+        if let Some(ix) = reveal
+            && ix + 1 < self.0.len()
+            && let Some(to) = reveal_top((self.0[ix], self.0[ix + 1]), top, viewport)
+        {
+            scroll.set_offset(gpui::point(scroll.offset().x, -px(to)));
+            top = to;
+        }
+        self.window(top, viewport)
+    }
+}
+
 /// The window for a pane scrolled by `scroll`, whose rows start `lead`
 /// pixels into its content (its top padding).
 pub fn for_scroll(heights: &[Option<f32>], scroll: &ScrollHandle, lead: f32) -> Window {
@@ -120,6 +178,22 @@ mod tests {
     use super::*;
 
     const ROW: f32 = 30.0;
+
+    #[test]
+    fn indexed_windows_match_linear_scan_at_edges_and_after_shrink() {
+        for count in [0, 1, 1000] {
+            let heights: Vec<_> = (0..count)
+                .map(|ix| Some(if ix % 3 == 0 { 44. } else { 22. }))
+                .collect();
+            let offsets = RowOffsets::new(heights.iter().flatten().copied());
+            for top in [-10., 0., 360., 404., 450.5, 1200., 50000.] {
+                assert_eq!(
+                    offsets.window(top, 600.),
+                    visible_window(&heights, top, 600.)
+                );
+            }
+        }
+    }
 
     #[test]
     fn builds_only_rows_in_view() {

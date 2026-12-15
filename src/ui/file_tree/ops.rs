@@ -124,6 +124,9 @@ impl BenCodeApp {
                         }
                     }
                 }
+                if changed {
+                    tree.layout = None;
+                }
                 if changed || tree.pending_reveal.is_some() {
                     this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                 }
@@ -137,6 +140,7 @@ impl BenCodeApp {
 
     pub fn toggle_folder_expanded(&mut self, rel: &str, cx: &mut Context<Self>) {
         let tree = &mut self.file_tree;
+        tree.layout = None;
         if !tree.expanded_paths.remove(rel) {
             tree.expanded_paths.insert(rel.to_string());
             // A stale listing keeps showing while the fresh one loads.
@@ -144,7 +148,7 @@ impl BenCodeApp {
                 self.list_tree_dirs(vec![rel.to_string()], cx);
             }
         }
-        cx.notify();
+        self.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
     }
 
     /// Opens `dirs` (and lists any not cached yet).
@@ -155,7 +159,9 @@ impl BenCodeApp {
                 self.file_tree.root_collapsed = false;
                 continue;
             }
-            self.file_tree.expanded_paths.insert(dir.clone());
+            if self.file_tree.expanded_paths.insert(dir.clone()) {
+                self.file_tree.layout = None;
+            }
             if self.file_tree.needs_listing(dir) && self.file_tree.loading.insert(dir.clone()) {
                 missing.push(dir.clone());
             }
@@ -167,6 +173,7 @@ impl BenCodeApp {
 
     /// Re-lists folders an operation changed, forgetting moved-away ones.
     fn refresh_touched(&mut self, touched: Vec<String>, forget: &[String], cx: &mut Context<Self>) {
+        self.file_tree.layout = None;
         for gone in forget {
             self.file_tree
                 .dir_cache
@@ -183,9 +190,10 @@ impl BenCodeApp {
     pub fn collapse_all_folders(&mut self, cx: &mut Context<Self>) {
         self.file_tree.edit = None;
         self.file_tree.pending_reveal = None;
+        self.file_tree.layout = None;
         self.file_tree.expanded_paths.clear();
         self.file_tree.root_collapsed = false;
-        cx.notify();
+        self.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
     }
 
     fn begin_tree_edit(&mut self, edit: TreeEdit, text: String, cx: &mut Context<Self>) {
@@ -387,6 +395,7 @@ impl BenCodeApp {
     /// their new place.
     fn remap_tree_paths(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
         let tree = &mut self.file_tree;
+        tree.layout = None;
         tree.expanded_paths = tree
             .expanded_paths
             .iter()
@@ -487,6 +496,7 @@ impl BenCodeApp {
                 {
                     tree.clip = None;
                 }
+                tree.layout = None;
                 tree.expanded_paths.retain(|p| !is_within(p, &path));
                 this.on_tree_entry_deleted(&path, cx);
             },

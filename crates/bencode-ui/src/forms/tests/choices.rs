@@ -382,3 +382,46 @@ fn space_toggles_the_lit_row_of_a_short_multi_select(cx: &mut TestAppContext) {
         vec!["documentation".to_string()]
     );
 }
+
+struct Branches(Option<String>);
+
+impl Render for Branches {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        div().w(px(240.)).h(px(36.)).child(
+            Select::new(
+                "branch",
+                [
+                    Choice::new("refs/heads/main", "main"),
+                    Choice::new("refs/remotes/origin/topic", "origin/topic"),
+                ],
+            )
+            .selected(self.0.clone().unwrap_or_default())
+            .on_change(move |value, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.0 = Some(value.to_string());
+                    cx.notify();
+                });
+            })
+            .searchable(),
+        )
+    }
+}
+
+#[gpui::test]
+fn searchable_branch_picker_commits_the_ref_by_keyboard(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Branches(None));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("topic");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.0.clone()).as_deref(),
+        Some("refs/remotes/origin/topic")
+    );
+}
