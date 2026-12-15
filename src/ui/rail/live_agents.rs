@@ -100,9 +100,7 @@ impl BenCodeApp {
         let now = crate::app::now_ms();
 
         // As the Projects header: `px-3`, the label `px-1`.
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .gap_1p5()
             .px(px(16.0))
             .pt_1()
@@ -187,9 +185,7 @@ impl BenCodeApp {
                 })
         });
         Some(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .flex_initial()
                 .min_h_0()
                 .max_h(relative(if expanded {

@@ -237,7 +237,7 @@ impl BenCodeApp {
             }))
             .child(header)
             .when_some(cards, |el, cards| {
-                el.child(div().flex().flex_col().gap(px(1.0)).p_1().children(cards))
+                el.child(gpui::component::v_flex().gap(px(1.0)).p_1().children(cards))
                     .child(
                         div()
                             .border_t_1()
@@ -351,7 +351,7 @@ impl BenCodeApp {
             .when(open || before_loose, |el| el.mb(px(6.0)))
             .child(header)
             .when_some(cards, |el, cards| {
-                el.child(div().flex().flex_col().gap(px(1.0)).p_1().children(cards))
+                el.child(gpui::component::v_flex().gap(px(1.0)).p_1().children(cards))
             })
             .into_any_element()
     }
@@ -359,9 +359,7 @@ impl BenCodeApp {
     /// MonoCode `FolderRenameRow`: the name field, the count kept.
     fn render_folder_rename_row(&self, count: usize, cx: &Context<Self>) -> AnyElement {
         let colors = &cx.theme().colors;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .px_2()
             .py(px(6.0))

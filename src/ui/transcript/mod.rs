@@ -1497,9 +1497,7 @@ impl BenCodeApp {
                 })
         };
         Some(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_1p5()
                 .px_4()
                 .py_1()

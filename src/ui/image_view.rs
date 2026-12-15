@@ -211,16 +211,12 @@ impl BenCodeApp {
             Some(ImageLoad::Ready(picture)) => Some(picture),
             _ => None,
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(self.render_image_toolbar(path, picture, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
@@ -242,9 +238,7 @@ impl BenCodeApp {
         let shown = Path::new(path)
             .strip_prefix(&root)
             .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .h(theme.control_height(ControlSize::Lg))
             .w_full()

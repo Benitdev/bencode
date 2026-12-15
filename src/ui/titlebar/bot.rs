@@ -816,9 +816,7 @@ impl BenCodeApp {
                     );
                 }
                 rows.push(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .justify_between()
                         .px_2()
                         .pt_1()

@@ -1,11 +1,13 @@
+use gpui::component::{
+    Disableable,
+    button::{Button as KitButton, ButtonCustomVariant, ButtonVariants},
+};
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
-    MouseButton, RenderOnce, Role, SharedString, StatefulInteractiveElement, Window, div,
-    prelude::*, transparent_black,
+    MouseButton, RenderOnce, SharedString, Window, div, prelude::*, transparent_black,
 };
 
 use crate::{
-    i18n,
     motion::Spinner,
     primitives::{FocusRing, Icon, IconName},
     theme::{
@@ -237,6 +239,7 @@ impl RenderOnce for Button {
         let spinner = (self.id.clone(), "spinner");
         let name = self.label.clone();
         let parts = div()
+            .text_size(theme.text_size(text))
             .flex()
             .min_w_0()
             .items_center()
@@ -256,24 +259,29 @@ impl RenderOnce for Button {
                 )
             });
 
-        div()
-            .id(self.id)
-            .role(Role::Button)
-            .when(!name.is_empty(), |el| el.aria_label(name))
-            .flex()
+        KitButton::new(self.id)
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(tone.bg)
+                    .foreground(tone.fg)
+                    .hover(if self.loading { tone.bg } else { tone.hover })
+                    .active(if self.loading { tone.bg } else { tone.pressed }),
+            )
+            .p_0()
+            .disabled(self.disabled)
+            .when(!name.is_empty(), |el| el.accessibility_label(name))
             // Never grows; shrinks only when a row cannot wrap.
             .flex_grow_0()
             .flex_shrink_1()
             .min_w_0()
-            .items_center()
-            .justify_center()
             .gap_1p5()
             .h(theme.control_height(self.size))
             .when(!link, |el| el.px(theme.control_padding(self.size)))
             .border_1()
             .border_color(tone.border)
+            .rounded(gpui::component::button::ButtonRounded::None)
             .map(|el| match self.slot {
-                None => el.rounded(radius),
+                None => Styled::rounded(el, radius),
                 Some(Slot::First) => el.rounded_l(radius),
                 Some(Slot::Middle) => el.border_l_0(),
                 Some(Slot::Last) => el.rounded_r(radius).border_l_0(),
@@ -306,7 +314,6 @@ impl RenderOnce for Button {
             .map(|el| {
                 if self.disabled {
                     return el
-                        .aria_description(i18n::text(cx, "state.unavailable", &[]))
                         // A loading indicator may be a busy mark, which no
                         // parent's opacity reaches: the button stays as bright.
                         .when(!self.loading, |el| el.opacity(0.45))
@@ -314,17 +321,12 @@ impl RenderOnce for Button {
                 }
                 let el = match &self.focus {
                     Some(handle) => el.track_focus(handle),
-                    None => el.tab_index(0),
+                    None => el,
                 };
                 if self.loading {
                     return el.focus_ring(cx).on_mouse_down(MouseButton::Left, claim);
                 }
                 el.cursor_pointer()
-                    .hover(|style| {
-                        let style = style.bg(tone.hover);
-                        if link { style.underline() } else { style }
-                    })
-                    .active(|style| style.bg(tone.pressed))
                     .focus_ring(cx)
                     .on_mouse_down(MouseButton::Left, claim)
                     .when_some(self.on_click, |el, handler| el.on_click(handler))

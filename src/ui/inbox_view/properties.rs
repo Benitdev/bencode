@@ -261,9 +261,7 @@ impl BenCodeApp {
                     cx.listener(move |this, _, _, cx| this.open_related_item(&open, view, cx)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_1p5()
                         .text_size(Text::Base.px())
                         .child(mark.size(IconSize::Xs))

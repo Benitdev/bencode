@@ -64,7 +64,7 @@ impl BenCodeApp {
         );
         let any_unseen =
             (self.shown_inbox_items(cx).into_iter()).any(|ix| inbox.is_unseen(&inbox.items[ix]));
-        let row = || div().flex().items_center().gap_1().h(px(36.0)).px_2();
+        let row = || gpui::component::h_flex().gap_1().h(px(36.0)).px_2();
         div()
             .flex_none()
             .pb_1()

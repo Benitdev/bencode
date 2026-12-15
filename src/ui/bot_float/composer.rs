@@ -90,9 +90,7 @@ impl BotFloat {
                 .text_color(fg.ink(Ink::Secondary))
                 .child("The provider’s usage limit was reached.")
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .mt_1()
                         .child(
                             link("bot-float-limit-retry", "Try again").on_click(cx.listener(
@@ -168,9 +166,7 @@ impl BotFloat {
                     .child(send),
             )
         } else {
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap(px(GAP))
                 .min_h(px(36.0))
                 .p_1()

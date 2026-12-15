@@ -57,9 +57,7 @@ fn tab_icon(tab: OverviewTab, color: Hsla) -> Icon {
 /// MonoCode `EmptyState`: its icon over a line on how the tab fills,
 /// centred in the room the list would take.
 pub(super) fn empty_state(tab: OverviewTab, text: String, fg: Hsla) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
+    gpui::component::v_flex()
         .size_full()
         .min_h(px(200.0))
         .items_center()
@@ -166,7 +164,7 @@ impl BenCodeApp {
             .min_h_0()
             .child(
                 glass
-                    .card(div().flex().flex_col().flex_1().min_h_0(), cx)
+                    .card(gpui::component::v_flex().flex_1().min_h_0(), cx)
                     .when(!paged, |el| el.child(self.render_bot_overview_header(cx)))
                     .child(body),
             )
@@ -213,9 +211,7 @@ impl BenCodeApp {
             .h(px(40.0))
             .child(
                 div().flex().flex_1().min_w_0().items_center().pl_4().child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_0p5()
                         .ml(px(-8.0))
                         .children(tabs),
@@ -332,9 +328,7 @@ impl BenCodeApp {
             )
             .when(selected, |el| {
                 el.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_1p5()
                         .pl_1p5()
                         .child(label)
@@ -409,9 +403,7 @@ impl BenCodeApp {
                     .tooltip("Hide overview")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_bot_overview(cx))),
             );
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(header)

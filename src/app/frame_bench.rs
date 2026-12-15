@@ -267,8 +267,15 @@ fn step_runner(_: &mut BenCodeApp, cx: &mut Context<BenCodeApp>) {
     cx.defer(|cx| {
         for window in cx.windows() {
             let runner = window
-                .downcast::<crate::ui::window_root::WindowRoot>()
-                .and_then(|root| root.read(cx).ok().map(|root| root.runner.entity_id()));
+                .downcast::<gpui::component::Root>()
+                .and_then(|root| root.read(cx).ok())
+                .and_then(|root| {
+                    root.view()
+                        .clone()
+                        .downcast::<crate::ui::window_root::WindowRoot>()
+                        .ok()
+                })
+                .map(|view| view.read(cx).runner.entity_id());
             if let Some(runner) = runner {
                 cx.notify(runner);
             }

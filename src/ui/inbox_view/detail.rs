@@ -512,9 +512,7 @@ impl BenCodeApp {
             .size(ControlSize::Sm)
         };
         // State, number and repository, with Open in GitHub at the far end.
-        let identity = div()
-            .flex()
-            .items_center()
+        let identity = gpui::component::h_flex()
             .gap_2()
             .text_size(Text::Base.px())
             .text_color(fg.ink(Ink::Secondary))
@@ -570,14 +568,10 @@ impl BenCodeApp {
                 el.children(self.render_pr_actions(item, &base, &head, cx))
             });
 
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_3()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_2()
                     .child(identity)
                     .child(
@@ -912,9 +906,7 @@ impl BenCodeApp {
             .border_t_1()
             .border_x_1()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .gap_2()
                     .pl_3()

@@ -114,9 +114,7 @@ impl BenCodeApp {
             let update_id = machine.id.clone();
             let remove_id = machine.id.clone();
             row.control(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .when(update, |controls| {
                         controls.child(
@@ -212,9 +210,7 @@ impl BenCodeApp {
         }
         group.row(
             SettingsRow::new("").control(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .child(
                         Button::new("connections-add-cancel", "Cancel")
@@ -240,9 +236,7 @@ impl BenCodeApp {
         let (job, _) = self.remote.job.as_ref()?;
         let view = job.view();
         let fg = cx.theme().colors.fg;
-        let status = div()
-            .flex()
-            .items_center()
+        let status = gpui::component::h_flex()
             .gap_2()
             .text_size(Text::Md.px())
             .child(crate::ui::spinner::ring(IconSize::Md, cx))
@@ -277,9 +271,7 @@ impl BenCodeApp {
                         )
                         .into_any_element()
                 } else {
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .child(
                             div()

@@ -189,9 +189,7 @@ impl BenCodeApp {
             .overflow_hidden()
             // `flex items-center gap-2 border-b border-stroke px-3 py-2.5`
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .px_3()
                     .py(px(10.0))
@@ -221,9 +219,7 @@ impl BenCodeApp {
             // BenCode's own: a snooze or dismiss that failed to save.
             .when_some(self.reminder_failure.clone(), |el, failure| {
                 el.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .px_3()
                         .py_2()
@@ -244,9 +240,7 @@ impl BenCodeApp {
             // inline button.
             .when(self.reminder_error.is_some(), |el| {
                 el.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_1()
                         .px_3()
                         .py_2()

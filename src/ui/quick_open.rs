@@ -768,9 +768,7 @@ impl BenCodeApp {
                 )
             });
         let body = if let Some(label) = empty {
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .justify_center()
                 .gap_2()
                 .h(px(82.0))

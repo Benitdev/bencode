@@ -192,9 +192,7 @@ impl BenCodeApp {
         let launches = turn.launches(&session.blocks);
         let races = self.race_cards(&launches, cx);
         let choices = self.render_turn_choices(session, turn, cx);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .items_start()
             .gap_2()
             .px_4()
@@ -377,9 +375,7 @@ impl BenCodeApp {
                 ArtifactKind::Html => self.render_artifact_page(error, cx),
             },
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(header)
@@ -399,9 +395,7 @@ impl BenCodeApp {
         let pressed = page.clone();
         let obscured = self.browser.obscured.clone();
         let obscured_paint = self.browser.obscured.clone();
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(

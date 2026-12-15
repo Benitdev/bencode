@@ -87,9 +87,7 @@ impl BenCodeApp {
                     .into_any_element()
             }
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .child(
                 div()
@@ -150,9 +148,7 @@ impl BenCodeApp {
         let mark = project
             .zip(note.source_cwd.as_deref())
             .map(|(project, cwd)| {
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap(px(6.0))
                     .min_w_0()
                     .child(crate::ui::project_badge::project_badge_still(
@@ -165,9 +161,7 @@ impl BenCodeApp {
             });
         let tags = (!note.tags.is_empty()).then(|| {
             let extra = note.tags.len().saturating_sub(CARD_TAGS);
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_1()
                 .mt(px(6.0))
                 .min_w_0()
@@ -212,9 +206,7 @@ impl BenCodeApp {
             .tooltip(Tooltip::text(hint))
             .on_click(cx.listener(move |this, _, _, cx| this.select_note(id.clone(), cx)))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .text_size(Text::Sm.px())
                     .child(

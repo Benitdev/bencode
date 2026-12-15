@@ -317,16 +317,14 @@ impl BenCodeApp {
             _ => self.render_editor_file(cx).into_any_element(),
         };
         glass
-            .card(div().flex().flex_col().flex_1().min_w_0().h_full(), cx)
+            .card(gpui::component::v_flex().flex_1().min_w_0().h_full(), cx)
             .child(self.render_pane_tabs(cx))
             .children(
                 self.render_editor_notice(cx)
                     .map(|alert| div().p_2().child(alert)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()

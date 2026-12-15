@@ -870,9 +870,7 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let values = self.current_model_values();
         let (effort, rest) = self.footer_settings(current_key, values);
-        let heading = div()
-            .flex()
-            .items_center()
+        let heading = gpui::component::h_flex()
             .gap_2()
             .text_size(Text::Md.px())
             .text_color(colors.fg.ink(Ink::Secondary))
@@ -908,18 +906,14 @@ impl BenCodeApp {
             )
             .child(access_label)
             .child(chevron(cx));
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .border_t_1()
             .border_color(colors.border.opacity(0.7))
             // A model without an effort shows no name or slider, only
             // the bar.
             .when_some(slider, |el, slider| {
                 el.child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    gpui::component::v_flex()
                         .gap_2p5()
                         .px(px(FOOTER_PADDING))
                         .pt(px(10.0))
@@ -997,9 +991,7 @@ impl BenCodeApp {
                 )
                 .child(label)
         });
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_1p5()
             .child(slider)
             .child(div().relative().h(px(16.0)).children(labels))

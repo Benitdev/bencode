@@ -9,9 +9,11 @@ use regex::RegexBuilder;
 use super::keys::{keystroke, keystroke_labels};
 use crate::theme::{ActiveTheme, Platform, Radius, TextSize};
 
-fn cap(label: String, cx: &App) -> impl IntoElement + use<> {
+fn cap(label: String, window: &Window, cx: &App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    div()
+    gpui::component::kbd::Kbd::label(label)
+        .line_height(window.text_style().line_height)
+        .py_0()
         .min_w(theme.text_size(TextSize::Xs) * 1.8)
         .px_1()
         .flex()
@@ -24,7 +26,6 @@ fn cap(label: String, cx: &App) -> impl IntoElement + use<> {
         .text_size(theme.text_size(TextSize::Xs))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.colors.fg_muted)
-        .child(label)
 }
 
 /// One key, labeled for the theme's platform. Takes gpui key syntax.
@@ -43,13 +44,13 @@ impl Kbd {
 }
 
 impl RenderOnce for Kbd {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let platform = cx.theme().platform;
         let labels = keystroke_labels(&keystroke(&self.source, platform), platform);
         div()
             .flex()
             .gap_0p5()
-            .children(labels.into_iter().map(|label| cap(label, cx)))
+            .children(labels.into_iter().map(|label| cap(label, window, cx)))
     }
 }
 
@@ -68,7 +69,7 @@ impl KbdCombo {
 }
 
 impl RenderOnce for KbdCombo {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let platform = cx.theme().platform;
         let strokes: Vec<Keystroke> = self
             .source
@@ -77,16 +78,14 @@ impl RenderOnce for KbdCombo {
             .collect();
         let subtle = cx.theme().colors.fg_subtle;
         let spelled = platform != Platform::Mac;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_2()
             .children(strokes.iter().map(|stroke| {
                 let labels = keystroke_labels(stroke, platform);
                 let last = labels.len() - 1;
-                div().flex().items_center().gap_0p5().children(
+                gpui::component::h_flex().gap_0p5().children(
                     labels.into_iter().enumerate().flat_map(|(ix, label)| {
-                        let mut parts = vec![cap(label, cx).into_any_element()];
+                        let mut parts = vec![cap(label, window, cx).into_any_element()];
                         if spelled && ix < last {
                             parts.push(div().text_color(subtle).child("+").into_any_element());
                         }

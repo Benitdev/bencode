@@ -189,9 +189,7 @@ impl BenCodeApp {
         };
         let presets = std::iter::once(("Default", None))
             .chain(ACCENT_PRESETS.iter().map(|(name, hex)| (*name, Some(*hex))));
-        let mut row = div()
-            .flex()
-            .items_center()
+        let mut row = gpui::component::h_flex()
             .justify_between()
             .gap_1()
             .px(px(2.0));
@@ -744,9 +742,7 @@ fn slider(
     cx: &Context<BenCodeApp>,
     on_change: impl Fn(&mut BenCodeApp, f32, &mut Context<BenCodeApp>) + 'static,
 ) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_3()
         .child(
             div().w(px(180.0)).child(

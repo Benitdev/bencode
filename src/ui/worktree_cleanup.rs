@@ -65,9 +65,7 @@ impl BenCodeApp {
                 check.into_any_element()
             }
         };
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap(px(10.0))
             .py(px(6.0))
             .child(div().flex_none().child(lead))
@@ -114,9 +112,7 @@ impl BenCodeApp {
                 this.set_worktree_cleanup_age(days, cx)
             }
         }));
-        let age_row = div()
-            .flex()
-            .items_center()
+        let age_row = gpui::component::h_flex()
             .justify_between()
             .gap_3()
             .child(
@@ -153,9 +149,7 @@ impl BenCodeApp {
             }
             (None, None) => {
                 list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .py(px(6.0))
                         .child(crate::ui::spinner::ring(
@@ -180,9 +174,7 @@ impl BenCodeApp {
         }
         let recent = survey.as_ref().map_or(0, |s| s.recent);
 
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .child(
                 div()
@@ -210,9 +202,7 @@ impl BenCodeApp {
                 )
             })
             .children((!cleanup.errors.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_1()
                     .text_size(Text::Base.px())
                     .text_color(cx.theme().colors.danger)

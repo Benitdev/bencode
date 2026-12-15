@@ -3,7 +3,7 @@
 //! lies behind a popup or a dialog shows through blurred.
 //!
 //! GPUI cannot blur what lies behind an element; BenCode's vendored Metal
-//! renderer can (`vendor/gpui-pre-apple`): a quad whose border colour is
+//! renderer can (`vendor/gpui_platform_apple`): a quad whose border colour is
 //! `backdrop_blur_marker(sigma, tint_alpha)` first has what is already drawn
 //! beneath it blurred, then its own fill laid on as the tint. A card fading
 //! in or out by opacity fades its blur with it (the renderer reads the fade

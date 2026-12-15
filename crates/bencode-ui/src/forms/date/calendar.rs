@@ -176,9 +176,7 @@ impl RenderOnce for Calendar {
         let theme = cx.theme();
         let colors = &theme.colors;
         let cell = theme.control_height(ControlSize::Md);
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .justify_between()
             .child(
                 div()

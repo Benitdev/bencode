@@ -31,9 +31,7 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let Some(note) = self.note_draft(cx) else {
-            return div()
-                .flex()
-                .flex_col()
+            return gpui::component::v_flex()
                 .items_center()
                 .justify_center()
                 .gap_3()
@@ -93,9 +91,7 @@ impl BenCodeApp {
             .size_full()
             .overflow_y_scroll()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_5()
                     .mx_auto()
                     .w_full()
@@ -150,14 +146,10 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let (fg, muted) = (colors.fg, colors.fg_muted);
         let delete_id = note.id.clone();
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_3()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .min_w_0()
                     .text_size(Text::Base.px())
@@ -215,9 +207,7 @@ impl BenCodeApp {
             )
             .when_some(self.notes.save_error.clone(), |el, error| {
                 el.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .text_size(Text::Base.px())
                         .text_color(colors.danger)

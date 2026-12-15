@@ -148,9 +148,7 @@ fn section(title: &str, fg: Hsla) -> gpui::Div {
 }
 
 fn property(label: &str, value: impl IntoElement, fg: Hsla) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .min_h(px(28.0))
         .text_size(Text::Base.px())
         .child(
@@ -179,9 +177,7 @@ impl BenCodeApp {
         };
         let preset = self.render_look_around_offer(list, cx);
         if list.is_empty() {
-            return div()
-                .flex()
-                .flex_col()
+            return gpui::component::v_flex()
                 .size_full()
                 .child(div().flex_1().min_h_0().child(empty_state(
                     OverviewTab::Habits,
@@ -224,9 +220,7 @@ impl BenCodeApp {
                 )
             })
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_4()
             .pt_1()
             .children(group("Up next today", upcoming))
@@ -255,9 +249,7 @@ impl BenCodeApp {
         let fg = cx.theme().colors.fg;
         let when = LOOK_AROUND.habit(0, true).schedule.label();
         Some(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_3()
                 .mx_2()
                 .p_3()
@@ -451,9 +443,7 @@ impl BenCodeApp {
             .map(|error| format!("Could not watch: {error}"));
         let recent = section("Recent runs", fg)
             .children(running.map(|since| {
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap(px(10.0))
                     .px_2()
                     .py_2()
@@ -525,9 +515,7 @@ impl BenCodeApp {
                 ),
             )
             .child(recent);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(page_header(habit.name.clone(), buttons, cx))
@@ -818,9 +806,7 @@ impl BenCodeApp {
                             .child(error)
                     })),
             );
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(page_header("New habit".to_string(), vec![create], cx))

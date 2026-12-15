@@ -96,10 +96,10 @@ impl RenderOnce for Badge {
             Tone::Accent => theme.colors.on_accent,
             tone => tone.dot(&theme.colors),
         };
-        div()
-            .flex()
+        gpui::component::tag::Tag::custom(fill, text, gpui::transparent_black())
+            .border_0()
+            .py_0()
             .flex_none()
-            .items_center()
             .gap_1()
             .px_1p5()
             .h(theme.control_height(ControlSize::Sm) * 0.75)

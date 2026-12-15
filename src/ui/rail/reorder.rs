@@ -56,9 +56,7 @@ impl Render for DraggedRailProject {
             }
             DraggedMark::Bot(figure) => crate::ui::figure::figure_still(figure, 12.0, self.color),
         };
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_2()
             .w(px(self.width))
             .h(px(32.0))

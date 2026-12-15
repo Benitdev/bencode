@@ -1224,9 +1224,7 @@ impl Draw<'_> {
         };
         let open = self.open.clone();
         let path_link = fence.path.clone().zip(open);
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .gap_2()
             .min_h(px(36.0))
             .pl(px(10.0))

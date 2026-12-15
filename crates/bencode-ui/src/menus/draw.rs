@@ -113,7 +113,10 @@ pub(super) fn panel(args: PanelArgs<'_>, window: &Window, cx: &App) -> Stateful<
         .iter()
         .enumerate()
         .map(|(ix, entry)| match entry {
-            Entry::Separator => div().h_px().my_1().bg(colors.border).into_any_element(),
+            Entry::Separator => gpui::component::separator::Separator::horizontal()
+                .my_1()
+                .color(colors.border)
+                .into_any_element(),
             Entry::Item(item) => {
                 let marked = at == Some(ix);
                 let sub = matches!(item.kind, Kind::Sub(_));

@@ -41,9 +41,7 @@ impl BenCodeApp {
         let add = section_button("rail-new-bot", IconName::Plus, "New bot", false, fg)
             .on_click(cx.listener(|this, _, _, cx| this.create_bot(cx)));
         // As the other sections' headers (`render_rail_section_header`).
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .gap_1()
             .px_3()
             .pb(px(6.0))
@@ -104,9 +102,7 @@ impl BenCodeApp {
             .mb_2()
             .child(header)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap(px(1.0))
                     .px_2()
                     .on_drag_move::<super::reorder::DraggedRailProject>(cx.listener(
@@ -275,9 +271,7 @@ impl BenCodeApp {
             .rounded(px(8.0))
             .bg(fg.fill(Fill::Faint))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .pl(px(10.0))
                     .pr_2()

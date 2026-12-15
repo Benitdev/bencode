@@ -1,8 +1,10 @@
-gpui-pre-apple 0.3.14 (Zed's `gpui_apple`, gpui-pre snapshot of zed@f126950),
+gpui_platform_apple 0.3.0 (Zed GPUI),
 Copyright 2022 - 2025 Zed Industries, Inc., Apache-2.0 (LICENSE-APACHE).
 
+build.rs resolves shader types against BenCode’s locked workspace dependencies.
+
 Modified for BenCode with MonoCode's backdrop blur (MonoCode's
-`vendor/gpui-pre-apple`, branch `mc/migrate-monocode-to-gpui`):
+`vendor/gpui_platform_apple`, branch `mc/migrate-monocode-to-gpui`):
 
 - src/metal_renderer.rs: `backdrop_blur_marker(sigma, tint_alpha)` marks a
   quad as frosted glass; before drawing it, the renderer ends the pass,
@@ -40,16 +42,12 @@ And so a quiet app gives GPU memory back (after MonoCode's `trim`,
 BenCode's `src/gpu_trim.rs` calling it):
 
 - src/metal_atlas.rs: every atlas is registered (on the main thread);
-  `clear_all` drops their tiles and textures (gpui-pre has no
+  `clear_all` drops their tiles and textures (GPUI has no
   `PlatformAtlas::clear` to do it).
 - src/metal_renderer.rs: `trim()` clears the atlases and has each
   renderer's next frame reset the instance buffers to their first 2MB and
   drop its depth buffer; the backdrop's textures go once no frame has
   frosted anything for 2s.
-
-And so streaming text shapes cheaper (MonoCode's f8540190):
-src/text_system.rs keeps the sized CoreText fonts it shapes with
-(`sized_fonts`, up to 512) instead of copying a font for every run.
 
 And so a card fading by opacity fades its frost too (MonoCode da39885e eases
 the blur by hand): the marker carries its tint's alpha, and the renderer
@@ -68,6 +66,3 @@ Chat backgrounds use `chat_background_corners` to mark a sprite. The image
 shader applies the pane-relative fade and Haze after GPUI cover-crops the art,
 in the same draw as the image (`chat_background_fragment`, its pipeline built
 by the first frame that draws one).
-
-Everything else is the crates.io source unchanged. To move to a new
-gpui-pre, copy its `gpui-pre-apple` here and carry those changes over.

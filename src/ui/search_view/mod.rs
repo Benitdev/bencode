@@ -389,9 +389,7 @@ impl BenCodeApp {
             ))
             .child(self.render_search_scopes(cx))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_h_0()
                     .px_2()
@@ -588,9 +586,7 @@ impl BenCodeApp {
         let meta: AnyElement = match &hit.kind {
             HitKind::Thread { updated_at, .. } => {
                 let running = self.runs.contains_key(&hit.target_id);
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1p5()
                     .text_size(Text::Sm.px())
                     .text_color(fg.ink(Ink::Faint))

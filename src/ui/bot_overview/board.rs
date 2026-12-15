@@ -31,9 +31,7 @@ use crate::ui::tokens::{Ink, Text, Tone as _};
 
 /// A column's title and count; Done's folds the column.
 fn column_title(title: &str, count: usize, fg: Hsla) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_1()
         .px_2()
         .pb(px(6.0))

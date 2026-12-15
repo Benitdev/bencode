@@ -926,9 +926,7 @@ impl BenCodeApp {
             .then(|| issue.as_ref().and_then(NameIssue::emphasis))
             .flatten();
         let error = state.submit_error.is_some() || issue.as_ref().is_none_or(NameIssue::is_error);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .child(
                 div()
                     .flex()

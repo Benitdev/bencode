@@ -1,4 +1,4 @@
-gpui-pre-macos 0.3.14 (Zed's `gpui_macos`, gpui-pre snapshot of zed@f126950),
+gpui_platform_macos 0.3.0 (Zed GPUI),
 Copyright 2022 - 2025 Zed Industries, Inc., Apache-2.0 (LICENSE-APACHE).
 
 Modified for BenCode:
@@ -15,7 +15,7 @@ Modified for BenCode:
   frames until something resizes it.
 - src/window.rs, src/window/native_views.rs: BenCode's cutouts for native
   views layered behind the GPUI view (`hole_punch_marker` in
-  vendor/gpui-pre-apple): `draw` collects them from the scene (`cutouts`),
+  vendor/gpui_platform_apple): `draw` collects them from the scene (`cutouts`),
   `hitTest:` passes pointer events through their unobstructed parts
   (`cutout_passes_through`), and `resetCursorRects` leaves them to the
   native view's own cursors.
@@ -26,6 +26,3 @@ BenCode 0.3.10 also watched for frames that stopped (`watch_frames`) and
 yielded to AppKit's redraws during a live resize; 0.3.14's Metal display link
 wakes on GPUI's frame waker and draws into the drawables it hands out, so
 those are gone.
-
-Everything else is the crates.io source unchanged. To move to a new
-gpui-pre, copy its `gpui-pre-macos` here and carry those changes over.

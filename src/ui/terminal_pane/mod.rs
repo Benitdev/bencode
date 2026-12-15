@@ -675,12 +675,10 @@ impl BenCodeApp {
             ))
             .child(
                 glass
-                    .card(div().flex().flex_col().flex_1().min_w_0().min_h_0(), cx)
+                    .card(gpui::component::v_flex().flex_1().min_w_0().min_h_0(), cx)
                     .child(self.render_terminal_tabs(layout.side, cx))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        gpui::component::v_flex()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
@@ -800,9 +798,7 @@ impl BenCodeApp {
                 el.child(self.render_terminal_pane_header(ix, tab, active, cx))
             })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()

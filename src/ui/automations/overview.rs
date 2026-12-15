@@ -171,9 +171,7 @@ impl BenCodeApp {
         let fg = cx.theme().colors.fg;
         let amber = Status::Attention.color(fg);
         Some(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_2()
                 .mt_5()
                 .px_3()
@@ -227,9 +225,7 @@ impl BenCodeApp {
                         this.open_automation_run(&open, cx)
                     }))
                     .trailing(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_3()
                             .child(
                                 div()
@@ -289,9 +285,7 @@ impl BenCodeApp {
         });
         let finished = need.run_id.clone().map(|run_id| {
             let id = auto.id.clone();
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_1()
                 .child(
                     Button::new(("automation-need-run", ix), "Run now")
@@ -322,9 +316,7 @@ impl BenCodeApp {
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.select_automation(&id, cx)),
                 )
                 .trailing(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_1()
                         .children(open)
                         .children(finished),
@@ -411,9 +403,7 @@ impl BenCodeApp {
                     .color(tone),
             )
             .trailing(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .when(new, |el| {
                         el.child(
@@ -489,7 +479,7 @@ impl BenCodeApp {
         let text =
             |text: String, ink: Hsla| div().text_size(Text::Sm.px()).text_color(ink).child(text);
         let amber = Status::Attention.color(fg);
-        let trailing = div().flex().items_center().gap_2().map(|el| {
+        let trailing = gpui::component::h_flex().gap_2().map(|el| {
             if row.skipped {
                 let id = auto.id.clone();
                 el.child(text("Skipped".to_string(), amber))
@@ -545,9 +535,7 @@ impl BenCodeApp {
                     .px_6()
                     .py_10()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .justify_center()
                             .size(px(40.0))
                             .rounded(px(10.0))

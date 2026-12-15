@@ -77,7 +77,7 @@ fn main() {
     // The data folder is read while GPUI sets the platform up.
     let launch = launch::start();
 
-    let application = gpui_platform::application().with_assets(ui::icons::Assets);
+    let application = gpui::application().with_assets(ui::icons::Assets);
     startup_trace::mark("application created");
     // The Dock icon with no window on screen (hidden or minimized): bring
     // BenCode's window back.
@@ -89,151 +89,159 @@ fn main() {
             }
         }
     });
-    application
-        .run(|cx: &mut App| {
-            startup_trace::mark("application launched");
-            // Without bencode-ui's icons and theme nothing can be drawn.
-            if let Err(err) = bencode_ui::init(cx) {
-                log::error!("bencode-ui init failed: {err:#}");
-                cx.quit();
-                return;
-            }
-            app::commands::install(cx);
-            // Read on its own thread since `main` began; most launches find
-            // it done.
-            let mut launch = launch.wait();
-            startup_trace::mark("data folder read");
-            let saved = &launch.settings;
-            let system_dark = app::is_dark_appearance(cx.window_appearance());
-            let appearance = app::appearance_prefs(saved);
-            ui::theme::install(
-                app::theme_mode(saved.theme, system_dark),
-                &appearance.tint,
-                appearance.user_accent(),
-                cx,
-            );
-            ui::appearance::AppearanceTokens::set(appearance.tokens(), cx);
+    application.run(|cx: &mut App| {
+        startup_trace::mark("application launched");
+        // Without bencode-ui's icons and theme nothing can be drawn.
+        if let Err(err) = bencode_ui::init(cx) {
+            log::error!("bencode-ui init failed: {err:#}");
+            cx.quit();
+            return;
+        }
+        app::commands::install(cx);
+        // Read on its own thread since `main` began; most launches find
+        // it done.
+        let mut launch = launch.wait();
+        startup_trace::mark("data folder read");
+        let saved = &launch.settings;
+        let system_dark = app::is_dark_appearance(cx.window_appearance());
+        let appearance = app::appearance_prefs(saved);
+        ui::theme::install(
+            app::theme_mode(saved.theme, system_dark),
+            &appearance.tint,
+            appearance.user_accent(),
+            cx,
+        );
+        ui::appearance::AppearanceTokens::set(appearance.tokens(), cx);
 
-            let bounds = Bounds::centered(
-                None,
-                size(ui::scale::real_px(1200.0), ui::scale::real_px(780.0)),
-                cx,
-            );
-            // The frame bench and the window's pictures draw it by hand
-            // (`app/frame_bench.rs`, `app/snapshot.rs`): never shown, it
-            // takes no keyboard and no stray input changes what they draw.
-            let shown = !(app::frame_bench::enabled() || app::snapshots_enabled());
-            let options = WindowOptions {
-                show: shown,
-                focus: shown,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("BenCode".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(
-                        ui::scale::real_px(12.0),
-                        ui::scale::real_px(14.0),
-                    )),
-                }),
-                window_min_size: Some(size(
-                    ui::scale::real_px(880.0),
-                    ui::scale::real_px(560.0),
+        let bounds = Bounds::centered(
+            None,
+            size(ui::scale::real_px(1200.0), ui::scale::real_px(780.0)),
+            cx,
+        );
+        // The frame bench and the window's pictures draw it by hand
+        // (`app/frame_bench.rs`, `app/snapshot.rs`): never shown, it
+        // takes no keyboard and no stray input changes what they draw.
+        let shown = !(app::frame_bench::enabled() || app::snapshots_enabled());
+        let options = WindowOptions {
+            show: shown,
+            focus: shown,
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("BenCode".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(
+                    ui::scale::real_px(12.0),
+                    ui::scale::real_px(14.0),
                 )),
-                // The title bar's drag regions move the window themselves
-                // (`ui/window_drag.rs`), so dragging a tab no longer does.
-                app_owns_titlebar_drag: true,
-                ..Default::default()
-            };
+            }),
+            window_min_size: Some(size(ui::scale::real_px(880.0), ui::scale::real_px(560.0))),
+            // The title bar's drag regions move the window themselves
+            // (`ui/window_drag.rs`), so dragging a tab no longer does.
+            app_owns_titlebar_drag: true,
+            ..Default::default()
+        };
 
-            let import_error = launch.import_error.take();
-            let window = cx
-                .open_window(options, |window, cx| {
-                    startup_trace::mark("window opened");
-                    cx.new(|cx| ui::window_root::WindowRoot::new(window, launch, cx))
-                })
-                .expect("Failed to open BenCode window");
-            startup_trace::mark("open_window returned");
-            // The menu bar after the first frame, or soon anyway if the
-            // window does not draw (opened hidden).
-            let menus_due = std::rc::Rc::new(std::cell::Cell::new(true));
-            let install_menus = move |cx: &mut App| {
-                if menus_due.replace(false) {
-                    app::commands::install_menus(cx);
-                    startup_trace::mark("menus installed");
-                }
-            };
-            let after_frame = install_menus.clone();
-            let waiting = window.update(cx, |_, window, _| {
-                window.on_next_frame(move |_, cx| after_frame(cx));
-            });
-            if let Err(err) = waiting {
-                log::error!("could not wait for the first frame: {err:#}");
-            }
-            cx.spawn(async move |cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_millis(500))
-                    .await;
-                cx.update(install_menus);
-            })
-            .detach();
-            // Nothing to give back in a bench or snapshot run, whose window
-            // is never shown (so never active).
-            if shown {
-                gpu_trim::start(cx);
-            }
-            // BenCode's state, running agents included, lives in its one
-            // window, and macOS keeps the app running when it closes. So the
-            // close button takes the window off screen and hides the app, as
-            // ⌘H does; ⌘Q quits. Off screen, not only hidden: the floating
-            // chat taking the keys never brings it back. With the floating
-            // chat open, only this window goes.
-            let hide_on_close = window.update(cx, |_, window, cx| {
-                window.on_window_should_close(cx, |window, cx| {
-                    ui::native_window::order_out(window, cx);
-                    if cx.windows().len() <= 1 {
-                        cx.hide();
-                    }
-                    false
-                });
-            });
-            if let Err(err) = hide_on_close {
-                log::error!("could not make the close button hide BenCode: {err:#}");
-            }
-            // Coming back to BenCode (⌘Tab, the Dock) brings back the window
-            // the close button took off screen, as unhiding the app would.
-            if shown {
-                ui::native_window::on_app_active(cx, move |cx| {
-                    let shown = window.update(cx, |_, window, _| {
-                        if ui::native_window::is_ordered_out(window) {
-                            window.activate_window();
-                        }
-                    });
-                    if let Err(err) = shown {
-                        log::debug!("BenCode became active with its window gone: {err:#}");
-                    }
-                });
-            }
-            if let Some(err) = import_error {
-                let detail = format!(
-                    "{err}\n\nNothing will be saved this launch. BenCode will try the import again next time it starts."
-                );
-                let shown = window.update(cx, |_, window, cx| {
-                    // The answer does not matter; the dialog only informs.
-                    drop(window.prompt(
-                        gpui::PromptLevel::Critical,
-                        "BenCode could not import your MonoCode data",
-                        Some(&detail),
-                        &["OK"],
-                        cx,
-                    ));
-                });
-                if let Err(err) = shown {
-                    log::error!("could not show the import failure: {err:#}");
-                }
-            }
+        let import_error = launch.import_error.take();
+        let opening = cx.open_window(options, move |window, cx| {
+            startup_trace::mark("window opened");
+            let view = cx.new(|cx| ui::window_root::WindowRoot::new(window, launch, cx));
+            cx.new(|cx| gpui::component::Root::new(view, window, cx))
+        });
+        cx.spawn(async move |cx| {
+            let window = opening.await.expect("Failed to open BenCode window");
+            cx.update(|cx| finish_launch(window, shown, import_error, cx));
+        })
+        .detach();
+    });
+}
 
-            if shown {
-                ui::native_window::activate_app(cx);
+fn finish_launch(
+    window: gpui::WindowHandle<gpui::component::Root>,
+    shown: bool,
+    import_error: Option<String>,
+    cx: &mut App,
+) {
+    startup_trace::mark("open_window returned");
+    // The menu bar after the first frame, or soon anyway if the
+    // window does not draw (opened hidden).
+    let menus_due = std::rc::Rc::new(std::cell::Cell::new(true));
+    let install_menus = move |cx: &mut App| {
+        if menus_due.replace(false) {
+            app::commands::install_menus(cx);
+            startup_trace::mark("menus installed");
+        }
+    };
+    let after_frame = install_menus.clone();
+    let waiting = window.update(cx, |_, window, _| {
+        window.on_next_frame(move |_, cx| after_frame(cx));
+    });
+    if let Err(err) = waiting {
+        log::error!("could not wait for the first frame: {err:#}");
+    }
+    cx.spawn(async move |cx| {
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(500))
+            .await;
+        cx.update(install_menus);
+    })
+    .detach();
+    // Nothing to give back in a bench or snapshot run, whose window
+    // is never shown (so never active).
+    if shown {
+        gpu_trim::start(cx);
+    }
+    // BenCode's state, running agents included, lives in its one
+    // window, and macOS keeps the app running when it closes. So the
+    // close button takes the window off screen and hides the app, as
+    // ⌘H does; ⌘Q quits. Off screen, not only hidden: the floating
+    // chat taking the keys never brings it back. With the floating
+    // chat open, only this window goes.
+    let hide_on_close = window.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, |window, cx| {
+            ui::native_window::order_out(window, cx);
+            if cx.windows().len() <= 1 {
+                cx.hide();
+            }
+            false
+        });
+    });
+    if let Err(err) = hide_on_close {
+        log::error!("could not make the close button hide BenCode: {err:#}");
+    }
+    // Coming back to BenCode (⌘Tab, the Dock) brings back the window
+    // the close button took off screen, as unhiding the app would.
+    if shown {
+        ui::native_window::on_app_active(cx, move |cx| {
+            let shown = window.update(cx, |_, window, _| {
+                if ui::native_window::is_ordered_out(window) {
+                    window.activate_window();
+                }
+            });
+            if let Err(err) = shown {
+                log::debug!("BenCode became active with its window gone: {err:#}");
             }
         });
+    }
+    if let Some(err) = import_error {
+        let detail = format!(
+            "{err}\n\nNothing will be saved this launch. BenCode will try the import again next time it starts."
+        );
+        let shown = window.update(cx, |_, window, cx| {
+            // The answer does not matter; the dialog only informs.
+            drop(window.prompt(
+                gpui::PromptLevel::Critical,
+                "BenCode could not import your MonoCode data",
+                Some(&detail),
+                &["OK"],
+                cx,
+            ));
+        });
+        if let Err(err) = shown {
+            log::error!("could not show the import failure: {err:#}");
+        }
+    }
+
+    if shown {
+        ui::native_window::activate_app(cx);
+    }
 }

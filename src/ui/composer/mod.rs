@@ -1031,9 +1031,7 @@ impl BenCodeApp {
                     && !self.composer_menus.access_automation,
                 |el| el.child(over_composer(self.render_permission_picker_popover(cx))),
             );
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .px(px(10.0))
             .pb(px(6.0))
             .gap_2()
@@ -1272,9 +1270,7 @@ impl BenCodeApp {
             .map(|(_, ix)| *ix);
         let rows =
             queued.iter().enumerate().map(|(ix, item)| {
-                let row = div()
-                    .flex()
-                    .items_center()
+                let row = gpui::component::h_flex()
                     .gap_2()
                     .min_h(px(28.0))
                     .text_size(Text::Base.px())
@@ -1390,9 +1386,7 @@ impl BenCodeApp {
         let paused = self.queue_paused(session_id).then(|| {
             let sid = session_id.to_string();
             let hover = colors.fg.fill(Fill::Strong);
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_2()
                 .h(px(28.0))
                 .border_b_1()

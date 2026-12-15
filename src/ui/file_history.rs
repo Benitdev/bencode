@@ -43,9 +43,7 @@ impl BenCodeApp {
                 empty("Reading history…", format!("git log --follow -- {path}"))
             }
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(self.render_history_header(
@@ -55,7 +53,7 @@ impl BenCodeApp {
                 matches!(load, Some(Load::Loading)),
                 cx,
             ))
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .child(gpui::component::v_flex().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
@@ -82,9 +80,7 @@ impl BenCodeApp {
                 format!("{n} commits")
             }
         });
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .h(theme.control_height(ControlSize::Lg))
             .px_3()

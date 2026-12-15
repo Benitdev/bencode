@@ -189,9 +189,7 @@ impl BenCodeApp {
             }
             None => {
                 return section.pt_5().child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .text_size(Text::Base.px())
                         .text_color(fg.ink(Ink::Muted))
@@ -211,9 +209,7 @@ impl BenCodeApp {
             format!("{count} comments")
         };
         section.pt_5().child(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_2()
                 .text_size(Text::Base.px())
                 .text_color(fg.ink(Ink::Secondary))
@@ -425,9 +421,7 @@ impl BenCodeApp {
                 )
         });
         let replies = (!nested && !comment.replies.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_3()
                 .px_3()
                 .py_2()
@@ -471,9 +465,7 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_1()
             .child(
                 div()
@@ -543,14 +535,10 @@ impl BenCodeApp {
         let posting = self.inbox(cx).comment_posting;
         let typed = !self.inbox_comment_input.read(cx).text().trim().is_empty();
         let reply = self.inbox(cx).reply_to.clone();
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_2()
             .children(reply.as_ref().map(|reply| {
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .text_size(Text::Base.px())
                     .text_color(fg.ink(Ink::Secondary))

@@ -120,9 +120,7 @@ fn blame_card(
             full_date(commit.time)
         )
     };
-    let header = div()
-        .flex()
-        .items_center()
+    let header = gpui::component::h_flex()
         .gap_2()
         .child(
             Avatar::new(
@@ -139,9 +137,7 @@ fn blame_card(
         )
         .when(!when.is_empty(), |el| {
             el.child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .text_color(fg.ink(Ink::Muted))
                     .child(Icon::new(IconName::History).size(IconSize::Xs))
@@ -152,9 +148,7 @@ fn blame_card(
         let (copy_sha, open_sha) = (commit.sha.clone(), commit.sha.clone());
         let (cwd, subject) = (blame.cwd.clone(), commit.summary.clone());
         let open_app = app.clone();
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1()
             .child(
                 Button::new("editor-blame-open", commit.short_sha().to_string())
@@ -239,9 +233,7 @@ fn blame_card(
                 .child(message),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .justify_between()
                 .children(actions)
                 .child(history),

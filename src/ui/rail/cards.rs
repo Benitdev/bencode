@@ -102,9 +102,7 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1()
             .px_3()
             .pb(px(6.0))
@@ -165,9 +163,7 @@ impl BenCodeApp {
         let shown = preview_order(list, paths, self.rail_ui.reorder.as_ref());
         let draggable = paths.len() > 1;
         let (track_list, track_ids) = (list.to_string(), paths.to_vec());
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap(px(1.0))
             .on_drag_move::<DraggedRailProject>(cx.listener(
                 move |this, event: &DragMoveEvent<DraggedRailProject>, _, cx| {
@@ -222,7 +218,7 @@ impl BenCodeApp {
             .mb_2()
             .child(self.render_rail_section_header("Groups", Some(add.into_any_element()), cx))
             .child(
-                div().flex().flex_col().gap(px(1.0)).px_2().children(
+                gpui::component::v_flex().gap(px(1.0)).px_2().children(
                     groups
                         .iter()
                         .map(|(group, items)| self.render_group_section(group, items, cx)),
@@ -264,9 +260,7 @@ impl BenCodeApp {
                 .items_center()
                 .justify_center()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .justify_center()
                         .group_hover(header_group.clone(), |s| s.invisible())
                         .child(project_badge_icon(badge, color, false, cx)),

@@ -344,9 +344,7 @@ impl RenderOnce for ColorPicker {
                 cx.notify();
             })
         });
-        let row = div()
-            .flex()
-            .items_center()
+        let row = gpui::component::h_flex()
             .gap_2()
             .child(ColorSwatch::new((self.id.clone(), "preview"), current).size(ControlSize::Md))
             .child(

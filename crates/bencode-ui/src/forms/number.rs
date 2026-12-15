@@ -371,9 +371,7 @@ impl RenderOnce for NumberInput {
                 })
                 .child(Icon::new(icon).size(IconSize::Xs).color(colors.fg_muted))
         };
-        let stepper = div()
-            .flex()
-            .flex_col()
+        let stepper = gpui::component::v_flex()
             .h_full()
             .border_l_1()
             .border_color(colors.border)
@@ -391,9 +389,7 @@ impl RenderOnce for NumberInput {
             .size(self.size)
             .when_some(widest.filter(|_| ranged), Input::least)
             .prefix(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .child(grip)
                     .when_some(self.prefix, |prefix, symbol| {
@@ -401,9 +397,7 @@ impl RenderOnce for NumberInput {
                     }),
             )
             .suffix(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .children(self.suffix)
                     .child(stepper),

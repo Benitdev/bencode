@@ -121,9 +121,7 @@ impl BenCodeApp {
                             )),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1p5()
                             .text_size(Text::Sm.px())
                             .font_weight(FontWeight::SEMIBOLD)

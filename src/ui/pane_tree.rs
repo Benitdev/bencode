@@ -68,7 +68,7 @@ impl BenCodeApp {
         if !cx.has_active_drag() {
             self.clear_drop_hints();
         }
-        let shell = div().flex().flex_col().flex_1().min_w_0().h_full();
+        let shell = gpui::component::v_flex().flex_1().min_w_0().h_full();
 
         // The tree is a handful of ids; cloning it frees `self` for rendering.
         let Some(layout) = self.active_layout().cloned() else {

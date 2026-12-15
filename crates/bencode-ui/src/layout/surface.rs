@@ -29,9 +29,7 @@ fn heading(
     cx: &App,
 ) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    div()
-        .flex()
-        .flex_col()
+    gpui::component::v_flex()
         .gap_0p5()
         .min_w_0()
         .child(
@@ -198,9 +196,7 @@ impl RenderOnce for Panel {
             .border_color(theme.colors.border)
             .bg(theme.colors.surface)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .h(theme.control_height(ControlSize::Lg))
                     .pl_3()
@@ -214,7 +210,7 @@ impl RenderOnce for Panel {
                             .text_color(theme.colors.fg_muted)
                             .child(self.title),
                     )
-                    .child(div().flex().items_center().gap_0p5().children(self.actions)),
+                    .child(gpui::component::h_flex().gap_0p5().children(self.actions)),
             )
             .child(div().flex_1().children(self.body))
     }
@@ -308,9 +304,7 @@ impl RenderOnce for Fieldset {
                     .child(self.legend),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_3()
                     .p_4()
                     .rounded(theme.radius(Radius::Lg))

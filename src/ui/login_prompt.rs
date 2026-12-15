@@ -79,9 +79,7 @@ impl BenCodeApp {
                 )
                 .when(prompt.accepts_code, |el| {
                     el.child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1()
                             .h(px(32.0))
                             .mt_2()
