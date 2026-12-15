@@ -641,6 +641,16 @@ pub fn parse(markdown: &str) -> Vec<Block> {
 /// Like [`parse`], also returning each top-level block's byte range in
 /// `markdown` so raw-source Find matches map directly to their virtual row.
 pub fn parse_with_ranges(markdown: &str) -> (Vec<Block>, Vec<Range<usize>>) {
+    parse_document(markdown, false)
+}
+
+/// File previews interpret a few layout tags in table cells. Chat keeps
+/// literal HTML so generated snippets remain readable and searchable.
+pub(super) fn parse_preview(markdown: &str) -> Vec<Block> {
+    parse_document(markdown, true).0
+}
+
+fn parse_document(markdown: &str, preview: bool) -> (Vec<Block>, Vec<Range<usize>>) {
     let options = Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
@@ -670,6 +680,32 @@ pub fn parse_with_ranges(markdown: &str) -> (Vec<Block>, Vec<Range<usize>>) {
             && let Some(fence) = &mut builder.code
         {
             fence.closed = closes_fence(&markdown[range.clone()]);
+        }
+        if preview
+            && builder.table.is_some()
+            && let Event::InlineHtml(html) = &event
+        {
+            // Only parser-recognized tags. Never evaluate attributes or touch
+            // code spans, escaped text, or tags such as <div-custom>.
+            let name = html
+                .trim_start_matches('<')
+                .trim_start_matches('/')
+                .split([' ', '\t', '\n', '\r', '/', '>'])
+                .next()
+                .unwrap_or_default();
+            if name.eq_ignore_ascii_case("br") {
+                builder.event(Event::HardBreak, range);
+                continue;
+            }
+            if name.eq_ignore_ascii_case("div") {
+                if !builder.inline.text.is_empty() && !builder.inline.text.ends_with('\n') {
+                    builder.event(Event::HardBreak, range);
+                }
+                continue;
+            }
+            if name.eq_ignore_ascii_case("span") {
+                continue;
+            }
         }
         builder.event(event, range);
     }
@@ -1081,6 +1117,26 @@ mod tests {
             Block::Paragraph(_)
         ));
         assert!(matches!(&parse("see \\[x\\] here")[0], Block::Paragraph(_)));
+    }
+
+    #[test]
+    fn preview_table_layout_tags_preserve_text_and_code() {
+        let md = r#"| A | B |
+|---|---|
+|<div style="width:20px"><span>入荷</span><BR />確認</div><div>OK</div>|`<br>` <div-custom>|
+"#;
+        let preview = parse_preview(md);
+        let Block::Table { rows, .. } = &preview[0] else {
+            panic!()
+        };
+        assert_eq!(rows[0][0].text, "入荷\n確認\nOK");
+        assert_eq!(rows[0][1].text, "<br> <div-custom>");
+        assert_eq!(&rows[0][1].text[rows[0][1].spans[0].0.clone()], "<br>");
+        let chat = parse(md);
+        let Block::Table { rows, .. } = &chat[0] else {
+            panic!()
+        };
+        assert!(rows[0][0].text.contains("width:20px"));
     }
 
     #[test]

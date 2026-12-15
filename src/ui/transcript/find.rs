@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use bencode_ui::buttons::IconButton;
 use bencode_ui::primitives::{Icon, IconName};
@@ -38,61 +38,66 @@ pub struct FindState {
     /// moves on, since a long message shows in full only while current.
     shown_row: Option<usize>,
     /// The matches of the last search, reused while nothing it read changed.
-    cache: std::cell::RefCell<Option<FindCache>>,
+    cache: std::cell::RefCell<FindCache>,
     /// The matching Markdown part of the active split prose block, reused
     /// across scroll and pane redraws while query, block, and parse stay the
     /// same.
     part_cache: std::cell::RefCell<Option<FindPartCache>>,
 }
 
-/// The matches last found, and for what: the query and a stamp of the
-/// blocks' searchable text (cheap to recompute each frame).
+/// Arc::make_mut detaches weak pointers on edits, even if the new text
+/// has the same byte length. Weak pointers keep addresses unique without
+/// forcing a deep clone of a streaming block or retaining its contents.
+#[derive(Default)]
 struct FindCache {
     query: String,
-    len: usize,
-    stamp: u64,
+    blocks: Vec<Weak<Block>>,
     matches: Rc<Vec<usize>>,
+}
+
+impl FindCache {
+    fn search(&mut self, blocks: &[Arc<Block>], query: &str) -> Rc<Vec<usize>> {
+        if query.trim().is_empty() {
+            self.blocks.clear();
+            self.query.clear();
+            Rc::make_mut(&mut self.matches).clear();
+            return self.matches.clone();
+        }
+        let prefix = if self.query == query {
+            self.blocks
+                .iter()
+                .zip(blocks)
+                .take_while(|(old, new)| old.as_ptr() == Arc::as_ptr(new))
+                .count()
+        } else {
+            query.clone_into(&mut self.query);
+            0
+        };
+        if prefix != blocks.len() || prefix != self.blocks.len() {
+            self.blocks.truncate(prefix);
+            self.blocks
+                .extend(blocks[prefix..].iter().map(Arc::downgrade));
+            let hits = Rc::make_mut(&mut self.matches);
+            hits.truncate(hits.partition_point(|index| *index < prefix));
+            hits.extend(
+                find_blocks(&blocks[prefix..], query)
+                    .into_iter()
+                    .map(|index| index + prefix),
+            );
+        }
+        self.matches.clone()
+    }
 }
 
 struct FindPartCache {
     query: String,
     block: usize,
     parsed: Arc<super::markdown::ParsedMarkdown>,
-    text_len: usize,
+    source: Weak<Block>,
     part: Option<usize>,
 }
 
-/// Changes when a block's searchable text plausibly changed: the length of
-/// each part `block_text` joins, and the tool's status.
-fn find_stamp(blocks: &[Arc<Block>]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    for block in blocks {
-        let tool = |key: &str| block.tool.as_ref().and_then(|t| t.get(key));
-        let preview = |key: &str| tool("preview").and_then(|p| p.get(key));
-        let image = |key: &str| block.extra.get("image").and_then(|i| i.get(key));
-        let len = |value: Option<&Value>| value.and_then(Value::as_str).map(str::len);
-        block.role.hash(&mut hasher);
-        turns::text(block).len().hash(&mut hasher);
-        tool("status").and_then(Value::as_str).hash(&mut hasher);
-        for part in [
-            tool("title"),
-            image("name"),
-            image("alt"),
-            tool("detail"),
-            preview("query"),
-            preview("path"),
-            preview("output"),
-            preview("title"),
-        ] {
-            len(part).hash(&mut hasher);
-        }
-    }
-    hasher.finish()
-}
-
-/// MonoCode `transcriptBlockText`: the words a block shows, tool output
-/// included.
+/// The searchable text displayed by a block.
 pub fn block_text(block: &Block) -> String {
     let tool = |key: &str| block.tool.as_ref().and_then(|t| t.get(key));
     let preview = |key: &str| tool("preview").and_then(|p| p.get(key));
@@ -299,7 +304,7 @@ impl BenCodeApp {
         let mut cache = state.part_cache.borrow_mut();
         if let Some(hit) = cache.as_ref().filter(|c| {
             c.block == block
-                && c.text_len == text.len()
+                && c.source.as_ptr() == Arc::as_ptr(b)
                 && c.query == query
                 && Arc::ptr_eq(&c.parsed, parsed)
         }) {
@@ -310,7 +315,7 @@ impl BenCodeApp {
             query: query.to_string(),
             block,
             parsed: Arc::clone(parsed),
-            text_len: text.len(),
+            source: Arc::downgrade(b),
             part,
         });
         part
@@ -339,22 +344,7 @@ impl BenCodeApp {
         };
         let input = self.find_input.read(cx);
         let query = input.text();
-        let (len, stamp) = (session.blocks.len(), find_stamp(&session.blocks));
-        let mut cache = state.cache.borrow_mut();
-        if let Some(hit) = cache
-            .as_ref()
-            .filter(|c| c.query == query && c.len == len && c.stamp == stamp)
-        {
-            return hit.matches.clone();
-        }
-        let matches = Rc::new(find_blocks(&session.blocks, query));
-        *cache = Some(FindCache {
-            query: query.to_string(),
-            len,
-            stamp,
-            matches: matches.clone(),
-        });
-        matches
+        state.cache.borrow_mut().search(&session.blocks, query)
     }
 
     /// ⌘F: opens the bar on the focused thread with the last query selected.
@@ -658,27 +648,24 @@ mod tests {
     }
 
     #[test]
-    fn the_find_stamp_follows_searchable_text() {
-        let mut tool = block("t", "tool", "");
-        Arc::make_mut(&mut tool).tool = Some(json!({ "title": "ls", "status": "in_progress" }));
-        let blocks = [block("a", "assistant", "hello"), tool];
-        let was = find_stamp(&blocks);
-        assert_eq!(find_stamp(&blocks.clone()), was);
-
-        let mut grown = blocks.clone();
-        Arc::make_mut(&mut grown[0]).text = Some("hello there".into());
-        assert_ne!(find_stamp(&grown), was);
-
-        let mut finished = blocks.clone();
-        Arc::make_mut(&mut finished[1]).tool =
-            Some(json!({ "title": "ls", "status": "completed" }));
-        assert_ne!(find_stamp(&finished), was);
-
-        let mut answered = blocks.clone();
-        Arc::make_mut(&mut answered[1]).tool = Some(
-            json!({ "title": "ls", "status": "in_progress", "preview": { "output": "a.rs" } }),
-        );
-        assert_ne!(find_stamp(&answered), was);
+    fn find_refreshes_equal_length_edits_and_tracks_the_streaming_tail() {
+        let mut cache = FindCache::default();
+        let mut blocks = vec![block("a", "assistant", "yes"), block("t", "tool", "")];
+        Arc::make_mut(&mut blocks[1]).tool = Some(json!({"preview":{"output":"bad"}}));
+        let initial = cache.search(&blocks, "yes");
+        assert_eq!(*initial, [0]);
+        assert!(Rc::ptr_eq(&initial, &cache.search(&blocks, "yes")));
+        Arc::make_mut(&mut blocks[1]).tool = Some(json!({"preview":{"output":"yes"}}));
+        assert_eq!(*cache.search(&blocks, "yes"), [0, 1]);
+        Arc::make_mut(&mut blocks[0]).text = Some("bad".into());
+        assert_eq!(*cache.search(&blocks, "yes"), [1]);
+        blocks.push(block("b", "user", "YES"));
+        assert_eq!(*cache.search(&blocks, "yes"), [1, 2]);
+        blocks.truncate(1);
+        assert!(cache.search(&blocks, "yes").is_empty());
+        assert_eq!(*cache.search(&blocks, "bad"), [0]);
+        assert!(cache.search(&blocks, " ").is_empty());
+        assert_eq!(*cache.search(&blocks, "bad"), [0]);
     }
 
     #[test]
