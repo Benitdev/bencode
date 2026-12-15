@@ -79,6 +79,7 @@ impl ActiveTheme for App {
 
 impl Theme {
     pub(crate) fn init(cx: &mut App) {
+        gpui::init(cx);
         cx.set_global(Theme {
             mode: Mode::Light,
             high_contrast: false,
@@ -94,6 +95,52 @@ impl Theme {
             mono_family: ".AppleSystemUIFontMonospaced".into(),
             reduced_motion: false,
             platform: Platform::current(),
+        });
+        Self::sync_components(cx);
+    }
+
+    fn sync_components(cx: &mut App) {
+        use gpui::component::{Theme as KitTheme, ThemeMode};
+        let theme = cx.theme();
+        let mode = if theme.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let colors = theme.colors.clone();
+        let font = theme.font_family.clone();
+        let mono = theme.mono_family.clone();
+        let radius = theme.radius(Radius::Md).to_pixels(gpui::px(16.0));
+        if KitTheme::global(cx).mode != mode {
+            KitTheme::change(mode, None, cx);
+        }
+        KitTheme::update(cx, |kit| {
+            kit.font_family = font;
+            kit.mono_font_family = mono;
+            kit.radius = radius;
+            let c = &mut kit.colors;
+            // The shell paints the background, including the native glass.
+            c.background = gpui::transparent_black();
+            c.foreground = colors.fg;
+            c.muted = colors.sunken;
+            c.muted_foreground = colors.fg_muted;
+            c.border = colors.border;
+            c.input = colors.border_strong;
+            c.primary = colors.accent;
+            c.primary_hover = colors.accent_hover;
+            c.primary_foreground = colors.on_accent;
+            c.secondary = colors.surface;
+            c.secondary_foreground = colors.fg;
+            c.secondary_hover = colors.hover;
+            c.secondary_active = colors.active;
+            c.ring = colors.focus;
+            c.accent = colors.selection;
+            c.accent_foreground = colors.fg;
+            c.popover = colors.overlay;
+            c.popover_foreground = colors.fg;
+            c.danger = colors.danger;
+            c.switch = colors.border_strong;
+            c.switch_thumb = colors.on_accent;
         });
     }
 
@@ -119,7 +166,7 @@ impl Theme {
         theme.mode = mode;
         theme.transition += 1;
         theme.colors = theme.target();
-        cx.refresh_windows();
+        Self::sync_components(cx);
     }
 
     /// The owner's palette for `mode`, as an edited or imported theme gives, or none to bring the built-in one back. The colors fade to it when `mode` shows. High contrast and color-blind safe charts change the built-in palettes alone.
@@ -166,7 +213,7 @@ impl Theme {
                         return false;
                     }
                     theme.colors = from.mix(&to, motion::ease_in_out_cubic(t));
-                    cx.refresh_windows();
+                    Self::sync_components(cx);
                     t < 1.0
                 });
                 if !running {

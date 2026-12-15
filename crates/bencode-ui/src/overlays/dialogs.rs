@@ -236,9 +236,7 @@ impl RenderOnce for PromptDialog {
         let theme = cx.theme();
         let colors = &theme.colors;
         let (button, lifted) = (send.clone(), send);
-        let field = div()
-            .flex()
-            .flex_col()
+        let field = gpui::component::v_flex()
             .gap_1p5()
             .when_some(self.label, |field, label| {
                 field.child(

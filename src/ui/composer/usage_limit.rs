@@ -284,9 +284,7 @@ impl BenCodeApp {
                 .text_size(Text::Base.px())
                 .text_color(fg.ink(Ink::Secondary))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .child(
                             Icon::new(IconName::Gauge)

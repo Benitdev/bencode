@@ -73,9 +73,7 @@ impl BenCodeApp {
 
         let fg = cx.theme().colors.fg;
         Some(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_1p5()
                 .px_4()
                 .pt_2()
@@ -130,9 +128,7 @@ impl BenCodeApp {
             } else {
                 gate.choices.clone()
             };
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .flex_wrap()
                 .gap_2()
                 .pt_2()
@@ -166,9 +162,7 @@ impl BenCodeApp {
             .px_4()
             .py_2()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_1p5()
                     .p_3()
                     .rounded(px(10.0))
@@ -184,15 +178,11 @@ impl BenCodeApp {
                         fg.fill(Fill::Faint)
                     })
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .justify_between()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
+                                gpui::component::h_flex()
                                     .gap_1p5()
                                     .children(avatar)
                                     .child(
@@ -228,9 +218,7 @@ impl BenCodeApp {
                     })
                     .when(pending && mcp_locked, |el| {
                         el.child(
-                            div()
-                                .flex()
-                                .items_center()
+                            gpui::component::h_flex()
                                 .gap_1()
                                 .pt_0p5()
                                 .text_size(Text::Sm.px())
@@ -260,7 +248,7 @@ impl BenCodeApp {
         let state = self.rooms.runs.get(session_id)?;
         let fg = cx.theme().colors.fg;
         let running = self.is_agent_running_in(session_id);
-        let avatars = div().flex().items_center().gap(px(2.0)).children(
+        let avatars = gpui::component::h_flex().gap(px(2.0)).children(
             state.members.iter().take(4).filter_map(|m| {
                 let bot = self.bot(&m.bot_id)?;
                 Some(crate::ui::figure::figure_still(
@@ -321,9 +309,7 @@ impl BenCodeApp {
                 .px_4()
                 .py_1()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .justify_between()
                         .gap_2()
                         .px_3()
@@ -333,9 +319,7 @@ impl BenCodeApp {
                         .border_color(fg.fill(Fill::Line))
                         .bg(fg.fill(Fill::Faint))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
+                            gpui::component::h_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .gap_2()

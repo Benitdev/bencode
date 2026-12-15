@@ -11,8 +11,8 @@
 
 [package]
 edition = "2024"
-name = "gpui-pre-apple"
-version = "0.3.14"
+name = "gpui_platform_apple"
+version = "0.3.0"
 build = "build.rs"
 publish = true
 autolib = false
@@ -20,16 +20,11 @@ autobins = false
 autoexamples = false
 autotests = false
 autobenches = false
-description = "Zed's `gpui_apple` crate (gpui-pre snapshot of zed@f126950)"
+description = "Metal rendering, task dispatch and system services shared by GPUI's Apple backends"
 readme = false
 license = "Apache-2.0"
-repository = "https://github.com/zed-industries/zed"
+repository = "https://github.com/zed-industries/gpui"
 resolver = "2"
-
-[package.metadata.gpui-pre]
-zed-crate = "gpui_apple"
-zed-version = "0.1.0"
-zed-rev = "f126950f9d3b62666f97437ae5d4ccac2272c4db"
 
 [features]
 bench-support = ["gpui/bench-support"]
@@ -44,27 +39,23 @@ runtime_shaders = []
 test-support = ["gpui/test-support"]
 
 [lib]
-name = "gpui_apple"
-path = "src/gpui_apple.rs"
+name = "gpui_platform_apple"
+path = "src/gpui_platform_apple.rs"
 doctest = false
 
 [dependencies.gpui]
-version = "=0.3.14"
+version = "=0.3.0"
 default-features = false
-package = "gpui-pre"
+package = "gpui"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.anyhow]
 version = "1.0.86"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.async-task]
-version = "4.7"
+version = "4.8.0"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.block2]
 version = "0.6"
-
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.collections]
-version = "=0.3.14"
-package = "gpui-pre-collections"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.core-foundation]
 version = "0.10"
@@ -91,7 +82,7 @@ default-features = false
 version = "0.2"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.font-kit]
-version = "0.14.1-zed"
+version = "=0.3.0"
 features = ["source"]
 optional = true
 default-features = false
@@ -101,8 +92,8 @@ package = "zed-font-kit"
 version = "0.3.34"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.gpui_util]
-version = "=0.3.14"
-package = "gpui-pre-util"
+version = "=0.3.0"
+package = "gpui_util"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.image]
 version = "0.25.1"
@@ -140,7 +131,7 @@ version = "0.6"
 version = "0.6"
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-core-foundation]
-version = "0.3.2"
+version = "=0.3.2"
 features = [
     "std",
     "CFData",
@@ -153,7 +144,7 @@ features = [
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-core-graphics]
-version = "0.3.2"
+version = "=0.3.2"
 features = [
     "CGDirectDisplay",
     "CGColorSpace",
@@ -166,12 +157,13 @@ features = [
     "std",
     "CTFont",
     "CTFontDescriptor",
+    "CTParagraphStyle",
 ]
 optional = true
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-core-video]
-version = "0.3.2"
+version = "=0.3.2"
 features = [
     "CVBuffer",
     "CVImageBuffer",
@@ -185,7 +177,7 @@ features = [
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-foundation]
-version = "0.3.2"
+version = "=0.3.2"
 features = [
     "NSArray",
     "NSAttributedString",
@@ -223,6 +215,7 @@ features = [
     "std",
     "block2",
     "dispatch2",
+    "objc2-core-foundation",
     "MTLAllocation",
     "MTLBlitCommandEncoder",
     "MTLBuffer",
@@ -244,13 +237,13 @@ features = [
 default-features = false
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies.objc2-quartz-core]
-version = "0.3.2"
+version = "=0.3.2"
 features = [
     "std",
     "CALayer",
-    "CAMetalDisplayLink",
     "CAMetalLayer",
     "objc2-metal",
+    "CADisplayLink",
     "objc2-core-foundation",
     "objc2-core-graphics",
     "objc2-metal",
@@ -286,6 +279,25 @@ version = "2.0.12"
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies.cbindgen]
 version = "0.28.0"
 default-features = false
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.build-dependencies.serde_json]
+version = "1.0.144"
+features = [
+    "preserve_order",
+    "raw_value",
+]
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies.objc2-core-video]
+version = "=0.3.2"
+features = [
+    "CVBuffer",
+    "CVImageBuffer",
+    "CVBase",
+]
+default-features = false
+
+[lints.cargo]
+unused_dependencies = "allow"
 
 [lints.clippy]
 dbg_macro = "deny"

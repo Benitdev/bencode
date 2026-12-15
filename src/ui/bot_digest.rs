@@ -66,9 +66,7 @@ impl BenCodeApp {
             .variant(ButtonVariant::Ghost)
             .tooltip("Set these aside")
             .on_click(cx.listener(move |this, _, _, cx| this.set_bot_digest_aside(&bot_id, cx)));
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .gap_2()
             .pl(px(10.0))
             .pr_1()

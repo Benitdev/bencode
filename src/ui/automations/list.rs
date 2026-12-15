@@ -101,9 +101,7 @@ impl BenCodeApp {
                 ))
                 .into_any_element()
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .child(
                 div()
@@ -368,9 +366,7 @@ impl BenCodeApp {
         // A switched-off automation reads quieter, not hidden.
         let off = !auto.enabled;
         let muted = fg.ink(if off { Ink::Faint } else { Ink::Muted });
-        let name = div()
-            .flex()
-            .items_center()
+        let name = gpui::component::h_flex()
             .gap(px(6.0))
             .min_w_0()
             // Room for the switch.
@@ -412,9 +408,7 @@ impl BenCodeApp {
             }
             CardStatus::Scheduled(_) => (Some(IconName::Clock), muted),
         };
-        let status = div()
-            .flex()
-            .items_center()
+        let status = gpui::component::h_flex()
             .gap(px(6.0))
             .min_w_0()
             .text_size(Text::Sm.px())
@@ -519,9 +513,7 @@ impl BenCodeApp {
                     |r| format!("Bot Room · {}", r.display_name()),
                 );
                 let avatars =
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap(px(1.0))
                         .children(room.into_iter().flat_map(|r| {
                             r.members.iter().take(3).filter_map(|m| {
@@ -548,9 +540,7 @@ impl BenCodeApp {
                     .child(HarnessIcon::new(auto.harness.clone()).size(px(14.0)))
                     .into_any_element()
             };
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap(px(6.0))
             .min_w_0()
             .text_size(Text::Sm.px())

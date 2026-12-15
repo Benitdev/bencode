@@ -1,16 +1,17 @@
+use gpui::component::button::{ButtonCustomVariant, ButtonVariants};
 use std::rc::Rc;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, rems,
+    ScrollHandle, SharedString, Styled, Window, div, prelude::*, rems,
 };
 
 use super::button::label_size;
 use crate::{
     layout::{measure_width, on_axis, reveal_when_focused, text_width},
     motion::{self, Axis, Marker, glide, measure_item, measure_origin, slide},
-    primitives::{FocusRing, Icon, IconName, Tooltip, tab_stop},
+    primitives::{FocusRing, Icon, IconName, tab_stop},
     theme::{ActiveTheme, ControlSize, Elevation, Fill, Radius, Theme, Tone as _},
     typography::Ellipsis,
 };
@@ -136,7 +137,7 @@ impl RenderOnce for SegmentedControl {
                     .top_0()
                     .bottom_0()
                     .debug_selector(|| "segment-thumb".into())
-                    .rounded(theme.radius(Radius::Md))
+                    .map(|el| Styled::rounded(el, theme.radius(Radius::Md)))
                     .bg(thumb_bg)
                     .border_1()
                     .border_color(thumb_border)
@@ -166,11 +167,16 @@ impl RenderOnce for SegmentedControl {
                     label.clone()
                 };
                 let (change, measure) = (self.on_change.clone(), state.clone());
-                let segment = div()
-                    .id(("segment", ix))
+                let segment = gpui::component::button::Button::new(("segment", ix))
+                    .p_0()
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .foreground(if on { colors.fg } else { colors.fg_muted })
+                            .hover_foreground(colors.fg),
+                    )
                     .role(Role::RadioButton)
-                    .aria_toggled(on.into())
-                    .aria_label(spoken)
+                    .toggled(on)
+                    .accessibility_label(spoken)
                     .relative()
                     .flex()
                     .flex_auto()
@@ -180,7 +186,7 @@ impl RenderOnce for SegmentedControl {
                     .gap_1p5()
                     .h(theme.control_height(self.size))
                     .px(theme.control_padding(self.size))
-                    .rounded(theme.radius(Radius::Md))
+                    .map(|el| Styled::rounded(el, theme.radius(Radius::Md)))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .text_size(theme.text_size(text))
@@ -190,7 +196,6 @@ impl RenderOnce for SegmentedControl {
                         FontWeight::MEDIUM
                     })
                     .text_color(fg)
-                    .when(!on, |el| el.hover(|style| style.text_color(colors.fg)))
                     .debug_selector(move || format!("segment {named}"))
                     .cursor_pointer()
                     .track_focus(&focus)
@@ -211,9 +216,7 @@ impl RenderOnce for SegmentedControl {
                     .when_some(icon, |segment, icon| {
                         segment.child(Icon::new(icon).size(icon_size).color(fg))
                     })
-                    .when(compact, |segment| {
-                        segment.tooltip(Tooltip::text(label.clone()))
-                    })
+                    .when(compact, |segment| segment.tooltip(label.clone()))
                     .when(!label.is_empty() && !compact, |segment| {
                         segment.child(
                             div()

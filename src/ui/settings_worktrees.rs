@@ -91,9 +91,7 @@ impl BenCodeApp {
             Some(error) => format!("Refresh failed: {error}. Click to retry."),
             None => "Refresh worktrees".into(),
         };
-        let actions = div()
-            .flex()
-            .items_center()
+        let actions = gpui::component::h_flex()
             .gap_1()
             .child(
                 self.refresh_control("worktrees-refresh", None, page.loading, cx)
@@ -198,9 +196,7 @@ impl BenCodeApp {
                         facts.join(" · ")
                     ))
                     .control(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1()
                             .child(Badge::new(status).tone(tone))
                             .child(
@@ -248,9 +244,7 @@ impl BenCodeApp {
                 .child(text)
         };
         let field = |title: &'static str, control: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap(px(6.0))
                 .child(label(title))
                 .child(control)
@@ -314,9 +308,7 @@ impl BenCodeApp {
         let can_create = !busy && !self.worktree_creation_name(cx).is_empty();
         let close = app_callback(cx, |this, cx| this.close_worktree_creation(cx));
         let confirm = app_callback(cx, |this, cx| this.confirm_worktree_creation(cx));
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_4()
             .child(div().text_size(Text::Base.px()).text_color(fg.ink(Ink::Secondary)).child(format!(
                 "An independent working copy of {}. Existing uncommitted changes stay in their current working copy.",
@@ -385,9 +377,7 @@ impl BenCodeApp {
                 .into_any_element()
         };
         let count = deletion.session_ids.len();
-        let mut list = div()
-            .flex()
-            .flex_col()
+        let mut list = gpui::component::v_flex()
             .gap_2()
             .mt(px(10.0))
             .pt(px(10.0))
@@ -488,9 +478,7 @@ impl BenCodeApp {
         });
         let mut dialog = Dialog::new("delete-worktree", "Delete worktree?", close)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap(px(14.0))
                     .text_size(Text::Md.px())
                     .line_height(relative(1.5))

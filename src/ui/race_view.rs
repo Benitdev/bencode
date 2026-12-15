@@ -53,9 +53,7 @@ impl BenCodeApp {
                 .child("This race is gone: its threads were deleted.")
                 .into_any_element();
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .min_h_0()
             .child(self.render_race_header(race, cx))
@@ -119,9 +117,7 @@ impl BenCodeApp {
                     .child(race.headline().to_string()),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .mt_1()
                     .child(
@@ -234,9 +230,7 @@ impl BenCodeApp {
                                         .child(format!("−{}", file.removed)),
                                 )
                         };
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_2()
                             .py_0p5()
                             .text_size(Text::Sm.px())
@@ -286,9 +280,7 @@ impl BenCodeApp {
             this.races.confirm_keep = Some((race_id.clone(), keep_id.clone()));
             this.redraw_regions(&[Region::FilePane], cx);
         });
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -306,9 +298,7 @@ impl BenCodeApp {
                     .border_b_1()
                     .border_color(fg.fill(Fill::Line))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_2()
                             .child(HarnessIcon::new(entrant.harness.clone()).size(px(16.0)))
                             .child(
@@ -334,9 +324,7 @@ impl BenCodeApp {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1()
                             .mt_1()
                             .text_size(Text::Sm.px())

@@ -172,10 +172,13 @@ fn framed(svg: &str, width: f32, height: f32) -> Result<(String, Size<Pixels>), 
     let tree = usvg::Tree::from_data(svg.as_bytes(), &options)
         .map_err(|error| MathError::said(format!("{error}")))?;
     let ink = tree.root().abs_stroke_bounding_box();
-    let left = ink.left().min(0.0);
-    let top = ink.top().min(0.0);
-    let right = ink.right().max(width);
-    let bottom = ink.bottom().max(height);
+    // A fallback face selected by GPUI can overhang the system face usvg
+    // measured. Leave room around text, keeping path-only equations tight.
+    let bleed = if svg.contains("<text") { 2.0 } else { 0.0 };
+    let left = ink.left().min(0.0) - bleed;
+    let top = ink.top().min(0.0) - bleed;
+    let right = ink.right().max(width) + bleed;
+    let bottom = ink.bottom().max(height) + bleed;
     let (w, h) = (right - left, bottom - top);
     Ok((wrapped(svg, [left, top, w, h])?, size(px(w), px(h))))
 }

@@ -432,9 +432,7 @@ impl BenCodeApp {
         }
         // The navigator's sections above give way before the threads go
         // under the search and a couple of cards.
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h(px(THREADS_MIN_HEIGHT))
             .child(self.render_session_search(cx))
@@ -788,9 +786,7 @@ fn sessions_empty(cx: &Context<BenCodeApp>) -> impl IntoElement {
                     }
                 }))
         });
-    div()
-        .flex()
-        .flex_col()
+    gpui::component::v_flex()
         .min_h_full()
         .items_center()
         .justify_center()

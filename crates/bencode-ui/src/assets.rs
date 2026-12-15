@@ -10,14 +10,21 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        Ok(Self::get(path).map(|file| file.data))
+        match Self::get(path) {
+            Some(file) => Ok(Some(file.data)),
+            None => Ok(gpui::assets::Assets::get(path).map(|file| file.data)),
+        }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        Ok(Self::iter()
+        let mut paths: Vec<_> = Self::iter()
             .filter(|name| name.starts_with(path))
             .map(SharedString::from)
-            .collect())
+            .collect();
+        paths.extend(gpui::assets::Assets.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
     }
 }
 

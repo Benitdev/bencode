@@ -73,7 +73,7 @@ pub(crate) fn typed_fields(
     commit: Commit,
     cx: &App,
 ) -> Div {
-    let stack = div().flex().flex_col().gap_1();
+    let stack = gpui::component::v_flex().gap_1();
     match format {
         Format::Hex => stack.child(
             div()

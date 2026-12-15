@@ -311,9 +311,7 @@ pub(crate) fn hang(
     let confirm = move |key: &str| key == "enter" || (spaced && key == "space");
     let head = field.map(|field| {
         let theme = cx.theme();
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_2()
             .px_2()
             .pb_1()

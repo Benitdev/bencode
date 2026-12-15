@@ -120,9 +120,7 @@ impl BenCodeApp {
             }
             (None, None) => div().flex_1().into_any_element(),
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(self.render_browser_toolbar(id, cx))
@@ -149,9 +147,7 @@ impl BenCodeApp {
                 .variant(ButtonVariant::Ghost)
                 .tooltip(tip)
         };
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1()
             .h(px(34.0))
             .w_full()
@@ -270,9 +266,7 @@ impl BenCodeApp {
     fn render_picker_hint(&self, cx: &Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = &theme.colors;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .px_3()
             .py_1()
             .border_b_1()

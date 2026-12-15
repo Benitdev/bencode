@@ -166,9 +166,7 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let section = self.bots.settings_section;
-        let nav = div()
-            .flex()
-            .flex_col()
+        let nav = gpui::component::v_flex()
             .flex_none()
             .gap(px(1.0))
             .w(px(NAV_WIDTH))
@@ -250,9 +248,7 @@ impl BenCodeApp {
             .child(crate::ui::frost::dialog_frost(15.0, colors.bg, cx))
             .child(nav)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -410,9 +406,7 @@ impl BenCodeApp {
                 )),
             )
             .into_any_element();
-        let groups = div()
-            .flex()
-            .flex_col()
+        let groups = gpui::component::v_flex()
             .gap_7()
             .pt_7()
             .children(
@@ -447,9 +441,7 @@ impl BenCodeApp {
                     .child("General"),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .items_center()
                     .pb_6()
                     .pt_4()
@@ -808,9 +800,7 @@ impl BenCodeApp {
         };
         div()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .child(title("Body"))
                     .child(shuffle),
@@ -1065,9 +1055,7 @@ impl BenCodeApp {
             .child(field)
             .children(conflict)
             .children(error);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .child(page_header("Soul", None, fg))
             .child(crate::ui::scrollbar::Scrolled::new(
@@ -1134,9 +1122,7 @@ impl BenCodeApp {
             .px_2()
             .py_2()
             .child(list);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .child(page_header("Memory", add, fg))
             .children(state.memory_error.clone().map(|err| {
@@ -1273,9 +1259,7 @@ impl BenCodeApp {
     /// Enter or leaving the field saves, Escape closes it as it was.
     fn render_fact_editor(&self, cx: &Context<Self>) -> AnyElement {
         let fg = cx.theme().colors.fg;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap(px(10.0))
             .rounded(px(6.0))
             .bg(fg.fill(Fill::Hover))

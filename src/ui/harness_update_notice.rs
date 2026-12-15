@@ -154,16 +154,12 @@ impl BenCodeApp {
                 }
             };
             // `article px-3 py-2.5`, `divide-y divide-stroke` between them.
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .px_3()
                 .py(px(10.0))
                 .when(ix > 0, |el| el.border_t_1().border_color(stroke))
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .child(HarnessIcon::new(id).size(px(16.0)))
                         .child(
@@ -219,9 +215,7 @@ impl BenCodeApp {
             .overflow_hidden()
             // `flex items-center gap-2 border-b border-stroke px-3 py-2`
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .px_3()
                     .py_2()

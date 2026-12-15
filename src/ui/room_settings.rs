@@ -63,7 +63,7 @@ impl BenCodeApp {
                 room.clamped_budget()
             );
 
-            let avatars = div().flex().items_center().gap(px(2.0)).children(
+            let avatars = gpui::component::h_flex().gap(px(2.0)).children(
                 room.members.iter().take(3).filter_map(|m| {
                     let bot = self.bot(&m.bot_id)?;
                     Some(crate::ui::figure::figure_still(
@@ -79,9 +79,7 @@ impl BenCodeApp {
                     .leading(avatars)
                     .description(description)
                     .control(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1()
                             .child(
                                 IconButton::new(
@@ -173,9 +171,7 @@ impl BenCodeApp {
                     .then(|| editor.role_inputs.get(&bot_id).cloned())
                     .flatten();
 
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_1p5()
                     .p_2()
                     .rounded(px(8.0))
@@ -191,9 +187,7 @@ impl BenCodeApp {
                         fg.fill(Fill::Faint)
                     })
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .justify_between()
                             .gap_2()
                             .child(
@@ -283,16 +277,12 @@ impl BenCodeApp {
         };
 
         let budget = editor.turn_budget;
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .w_full()
             .min_w_0()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_1()
                     .child(
                         div()
@@ -303,9 +293,7 @@ impl BenCodeApp {
                     .child(Input::new(&editor.name_input).size(ControlSize::Sm)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_1()
                     .child(
                         div()
@@ -316,12 +304,10 @@ impl BenCodeApp {
                     .child(Input::new(&editor.description_input).size(ControlSize::Sm)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .gap_1p5()
                     .child(
-                        div().flex().items_center().justify_between().child(
+                        gpui::component::h_flex().justify_between().child(
                             div()
                                 .text_size(Text::Sm.px())
                                 .text_color(fg.ink(Ink::Secondary))
@@ -334,9 +320,7 @@ impl BenCodeApp {
                     .children(member_rows),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .gap_2()
                     .pt_1()
@@ -393,9 +377,7 @@ impl BenCodeApp {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .gap_3()
                     .child(

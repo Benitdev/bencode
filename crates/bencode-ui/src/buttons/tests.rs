@@ -64,6 +64,41 @@ fn a_loading_button_ignores_presses_and_keeps_its_tab_stop(cx: &mut TestAppConte
     );
 }
 
+#[gpui::test]
+fn tab_skips_disabled_icon_and_activates_the_next_once(cx: &mut TestAppContext) {
+    use super::IconButton;
+    use crate::primitives::IconName;
+
+    struct Toolbar {
+        root: FocusHandle,
+        presses: Vec<&'static str>,
+    }
+
+    impl Render for Toolbar {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            FocusScope::new(&self.root)
+                .root()
+                .size_full()
+                .children(["disabled", "enabled"].map(|id| {
+                    IconButton::new(id, IconName::X)
+                        .disabled(id == "disabled")
+                        .on_click(cx.listener(move |this, _, _, _| this.presses.push(id)))
+                }))
+        }
+    }
+
+    cx.update(crate::init_for_tests);
+    let (view, cx) = cx.add_window_view(|_, cx| Toolbar {
+        root: cx.focus_handle(),
+        presses: Vec::new(),
+    });
+    let root = view.read_with(cx, |toolbar, _| toolbar.root.clone());
+    cx.update(|window, cx| window.focus(&root, cx));
+    press("tab", cx);
+    press("enter", cx);
+    view.read_with(cx, |toolbar, _| assert_eq!(toolbar.presses, ["enabled"]));
+}
+
 /// Segments whose chosen value left with a change of list.
 struct Stale;
 

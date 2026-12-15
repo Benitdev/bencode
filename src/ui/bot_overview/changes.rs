@@ -135,9 +135,7 @@ impl BenCodeApp {
                     .text_color(color)
                     .child(text)
             });
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(tabs)
@@ -165,7 +163,7 @@ impl BenCodeApp {
             .branch
             .clone()
             .unwrap_or_else(|| project.status.branch.clone());
-        let mut actions = div().flex().items_center().gap_2().mt_2().child(
+        let mut actions = gpui::component::h_flex().gap_2().mt_2().child(
             Button::new("bot-commit", "Commit")
                 .size(ControlSize::Sm)
                 .disabled(!can_commit)
@@ -211,9 +209,7 @@ impl BenCodeApp {
             .border_b_1()
             .border_color(fg.opacity(STROKE))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1p5()
                     .mb_2()
                     .text_size(Text::Sm.px())
@@ -263,9 +259,7 @@ impl BenCodeApp {
             .overflow_y_scroll()
             .py_1()
             .child(list);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(commit_box)

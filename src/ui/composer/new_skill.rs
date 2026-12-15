@@ -246,9 +246,7 @@ impl BenCodeApp {
                     .child(SharedString::from(text))
             }))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_end()
                     .gap_1()
                     .child(

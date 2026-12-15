@@ -434,16 +434,12 @@ impl BenCodeApp {
                     .child(icon.size(IconSize::Sm).color(tint)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap_0p5()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_2()
                             .min_w_0()
                             .child(

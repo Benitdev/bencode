@@ -172,9 +172,7 @@ impl RenderOnce for Diagram {
                 .justify_center()
                 .child(img(picture).w(shape.width).h(shape.height).max_w_full())
                 .into_any_element(),
-            Some(Err(why)) => div()
-                .flex()
-                .flex_col()
+            Some(Err(why)) => gpui::component::v_flex()
                 .gap_1()
                 .p_3()
                 .rounded(radius)

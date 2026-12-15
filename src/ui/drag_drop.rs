@@ -40,9 +40,7 @@ impl Render for DraggedFile {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let colors = &theme.colors;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .min_w_0()
             .gap_1p5()
             .px_3()

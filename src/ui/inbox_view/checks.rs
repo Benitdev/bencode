@@ -608,9 +608,7 @@ impl BenCodeApp {
             } else {
                 colors.warning
             };
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_0p5()
                 .px_2()
                 .py_1()
@@ -631,9 +629,7 @@ impl BenCodeApp {
         });
         let steps = details.steps.iter().map(|step| {
             let (icon, tint) = check_mark(step.state, cx);
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_2()
                 .px_2()
                 .py_1()

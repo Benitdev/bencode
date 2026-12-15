@@ -121,18 +121,20 @@ impl RenderOnce for Dialog {
             .flex_col()
             .gap_1()
             .child(
-                div()
+                gpui::component::label::Label::new(self.title.clone())
+                    .id(self.title)
+                    .line_height(window.text_style().line_height)
                     .text_size(theme.text_size(TextSize::Lg))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors.fg)
-                    .child(self.title),
+                    .text_color(colors.fg),
             )
             .when_some(self.detail, |heading, detail| {
                 heading.child(
-                    div()
+                    gpui::component::label::Label::new(detail.clone())
+                        .id(detail)
+                        .line_height(window.text_style().line_height)
                         .text_size(theme.text_size(TextSize::Sm))
-                        .text_color(colors.fg_muted)
-                        .child(detail),
+                        .text_color(colors.fg_muted),
                 )
             });
         let buttons: Vec<AnyElement> = self
@@ -168,9 +170,7 @@ impl RenderOnce for Dialog {
                 .size_full()
                 .bg(colors.bg)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .justify_between()
                         .gap_4()
                         .px_6()
@@ -210,7 +210,7 @@ impl RenderOnce for Dialog {
                     .id((self.id.clone(), "body"))
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(div().flex().flex_col().gap_5().children(self.body))
+                    .child(gpui::component::v_flex().gap_5().children(self.body))
             });
             div()
                 .id(self.id.clone())

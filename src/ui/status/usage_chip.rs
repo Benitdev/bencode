@@ -526,9 +526,7 @@ impl BenCodeApp {
             // Each model group has its own limits; the thread's comes first.
             let mut groups = antigravity::GROUPS;
             groups.sort_by_key(|group| *group != chip.active_id);
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap(px(6.0))
                 .children(groups.into_iter().flat_map(|group| {
                     let limits = self.usage_data.read(cx).limits(provider, group);
@@ -560,7 +558,7 @@ impl BenCodeApp {
                         .collect::<Vec<_>>()
                 }))
         } else {
-            div().flex().flex_col().gap(px(6.0)).children(
+            gpui::component::v_flex().gap(px(6.0)).children(
                 windows
                     .iter()
                     .map(|(kind, window)| card(usage_window_card(*kind, window, now, colors))),
@@ -638,9 +636,7 @@ impl BenCodeApp {
         let tz = TimeZone::system();
 
         let header = (!grants.is_empty()).then(|| {
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .justify_between()
                 .px_1()
                 .pb(px(6.0))
@@ -713,15 +709,11 @@ impl BenCodeApp {
                             .border_1()
                             .border_color(fg.fill(Fill::Hover))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
+                                gpui::component::h_flex()
                                     .justify_between()
                                     .gap_2()
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
+                                        gpui::component::h_flex()
                                             .gap(px(5.0))
                                             .min_w_0()
                                             .child(
@@ -804,7 +796,7 @@ impl BenCodeApp {
                     )
                 })
                 .when(!cards.is_empty(), |el| {
-                    el.child(div().flex().flex_col().gap(px(6.0)).children(cards))
+                    el.child(gpui::component::v_flex().gap(px(6.0)).children(cards))
                 })
                 .into_any_element(),
         )

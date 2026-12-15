@@ -142,9 +142,7 @@ impl BenCodeApp {
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_none()
                     .gap_2()
                     .p_2()
@@ -324,18 +322,14 @@ impl BenCodeApp {
 fn render_file_row(name: &str, path: &str, count: usize, cx: &gpui::App) -> impl IntoElement {
     let colors = &cx.theme().colors;
     let fg = colors.fg;
-    div()
-        .flex()
-        .flex_col()
+    gpui::component::v_flex()
         .justify_center()
         .h(px(FILE_ROW))
         .px_2()
         .border_t_1()
         .border_color(fg.fill(Fill::Line))
         .child(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap(px(6.0))
                 .child(resolve_entry_icon(name, false, false).size(ENTRY_ICON))
                 .child(
@@ -371,9 +365,7 @@ fn render_file_row(name: &str, path: &str, count: usize, cx: &gpui::App) -> impl
 
 /// MonoCode's search fields: a tinted box around the input.
 fn field(input: &Entity<bencode_ui::forms::TextInput>, size: f32, fg: Hsla) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_1()
         .min_h(px(28.0))
         .pl_2()

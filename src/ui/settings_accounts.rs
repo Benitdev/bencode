@@ -40,9 +40,7 @@ pub(crate) fn provider_header(
     fg: gpui::Hsla,
     action: impl IntoElement,
 ) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_4()
         .px_4()
         .py(px(14.0))
@@ -231,9 +229,7 @@ impl BenCodeApp {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap(px(6.0))
                             .min_w_0()
                             .child(
@@ -264,9 +260,7 @@ impl BenCodeApp {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap(px(10.0))
                             .min_w_0()
                             .mt(px(2.0))

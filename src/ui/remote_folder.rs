@@ -159,9 +159,7 @@ impl BenCodeApp {
             .border_color(fg.fill(Fill::Strong))
             .child(folders);
         let red_400: Hsla = rgb(RED_400).into();
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .child(picker)
             .child(Input::new(&self.remote.path_input))

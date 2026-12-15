@@ -178,9 +178,7 @@ impl BenCodeApp {
             .child(div().flex_1().min_h_2())
             .child(
                 // `flex w-full flex-col items-center gap-1 py-1.5`
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .items_center()
                     .w_full()
                     .gap_1()
@@ -368,9 +366,7 @@ impl BenCodeApp {
                 ))
         });
         Some(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .items_center()
                 .gap_1p5()
                 .children(buttons)
@@ -630,9 +626,7 @@ impl BenCodeApp {
                     .size(IconSize::Sm)
                     .color(fg.ink(Ink::Secondary)),
             );
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .gap_1()
             .pl(px(10.0))
             .pr(px(4.0))
@@ -742,9 +736,7 @@ impl BenCodeApp {
                 .child(format!("Show all ({extra} more)"))
         });
         Some(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .child(header)
                 .when(empty, |el| {
                     el.child(

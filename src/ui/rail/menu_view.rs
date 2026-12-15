@@ -563,9 +563,7 @@ impl BenCodeApp {
                     .child("Badge"),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .gap_1()
                     .children(BadgeMark::ALL.iter().map(|&mark| {
@@ -647,9 +645,7 @@ impl BenCodeApp {
                     .child("Look"),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .children(Body::ALL.iter().map(|&body| {
                         let figure = Figure { body, ..current };

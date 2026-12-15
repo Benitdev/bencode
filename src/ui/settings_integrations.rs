@@ -372,9 +372,7 @@ impl BenCodeApp {
                  you make in the Inbox.",
             ),
         };
-        let actions = div()
-            .flex()
-            .items_center()
+        let actions = gpui::component::h_flex()
             .gap_2()
             .child(
                 Button::new("jira-create-token", "Create API token")

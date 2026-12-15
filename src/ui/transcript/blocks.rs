@@ -615,14 +615,10 @@ impl BenCodeApp {
                     ButtonVariant::Subtle
                 })
         };
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .text_size(Text::Sm.px())
                     .text_color(colors.fg.ink(Ink::Secondary))
@@ -696,9 +692,7 @@ impl BenCodeApp {
         let note_text = text.clone();
         let time = block.started_at.and_then(clock_time);
         let colors = &cx.theme().colors;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_0p5()
             .h(px(24.0))
             .opacity(0.0)

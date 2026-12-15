@@ -33,9 +33,7 @@ pub(crate) fn account_status_label(status: &AccountStatus, colors: &Palette) -> 
         AccountTone::Exhausted => (colors.danger, colors.danger),
         AccountTone::Checking | AccountTone::Unknown => (fg.ink(Ink::Faint), fg.ink(Ink::Faint)),
     };
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap(px(6.0))
         .min_w_0()
         .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot))
@@ -115,9 +113,7 @@ pub(crate) fn usage_meter(
 
 /// A page's title row with its back arrow.
 fn page_header(back: gpui::Stateful<gpui::Div>, title: String, fg: Hsla) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_1()
         .h(px(28.0))
         .child(
@@ -264,9 +260,7 @@ impl BenCodeApp {
                                 ),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
+                            gpui::component::h_flex()
                                 .gap_3()
                                 .min_w_0()
                                 .mt_1()
@@ -313,7 +307,7 @@ impl BenCodeApp {
                 },
                 fg,
             ))
-            .child(div().flex().flex_col().gap_1().mt_2().children(rows))
+            .child(gpui::component::v_flex().gap_1().mt_2().children(rows))
             .child(
                 div()
                     .id("usage-add-account")
@@ -390,9 +384,7 @@ impl BenCodeApp {
                     .child("Account name"),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .h(px(32.0))
                     .mt(px(6.0))
                     .px(px(10.0))
@@ -493,18 +485,14 @@ impl BenCodeApp {
         let title = provider.title();
         let state = &self.usage.sign_in;
         let complete = *state == SignIn::Complete;
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .items_center()
             .justify_center()
             .min_h(px(272.0))
             .px_5()
             .py_6()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_center()
                     .size(px(64.0))
                     .rounded(px(16.0))
@@ -592,9 +580,7 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let (provider, account_id) = (account.provider.clone(), account.id.clone());
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap(px(10.0))
             .mt_2()
             .px_3()
@@ -619,9 +605,7 @@ impl BenCodeApp {
                             }),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_2()
                             .min_w_0()
                             .mt(px(2.0))

@@ -448,9 +448,7 @@ fn render_badge_base(
         }
         None => {
             let font_px = (size * 0.60).clamp(8.5, 18.0);
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .justify_center()
                 .text_size(px(font_px))
                 .line_height(relative(1.0))

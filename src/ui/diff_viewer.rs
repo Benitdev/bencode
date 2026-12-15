@@ -1119,9 +1119,7 @@ impl BenCodeApp {
             location
         };
         let colors = &cx.theme().colors;
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .min_h_0()
             .child(
@@ -1265,9 +1263,7 @@ impl BenCodeApp {
             .absolute()
             .size_full()
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .min_h_0()
             .child(self.render_doc_bar(key, doc, cx))
@@ -1452,9 +1448,7 @@ impl BenCodeApp {
             DocRow::Fold { file, id, hidden } => self.render_fold(key, *file, *id, *hidden, cx),
             DocRow::Gap(_, header) => {
                 let fg = cx.theme().colors.fg;
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .w_full()
                     .h(px(LINE_HEIGHT + 4.0))
                     .bg(fg.fill(Fill::Faint))
@@ -1590,9 +1584,7 @@ impl BenCodeApp {
             .when(!pinned && ix > 0, |el| el.pt_2())
             .when(pinned, |el| el.bg(pinned_backdrop))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .h(px(32.0))
                     .px_2p5()
@@ -1751,9 +1743,7 @@ impl BenCodeApp {
                 .child(Icon::new(icon).size(IconSize::Xs).color(fg.ink(Ink::Muted)))
         };
         let all_key = key.to_string();
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1()
             .w_full()
             .h(px(FOLD_HEIGHT))
@@ -1881,9 +1871,7 @@ fn line_row(
         LineKind::Del => (Some((diff.del_bg, diff.del_gutter)), diff.del_fg),
         LineKind::Context => (None, fg.ink(Ink::Faint)),
     };
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .h(px(LINE_HEIGHT))
         .overflow_hidden()
         .when_some(tint, |el, (row, _)| el.bg(row))
@@ -1938,9 +1926,7 @@ fn render_picture_pair(file: &DocFile, cx: &gpui::App) -> AnyElement {
     let colors = &cx.theme().colors;
     let fg = colors.fg;
     let side = |label: &'static str, picture: Option<&Picture>| {
-        let frame = div()
-            .flex()
-            .items_center()
+        let frame = gpui::component::h_flex()
             .justify_center()
             .h(px(PICTURE_HEIGHT))
             .p_2()

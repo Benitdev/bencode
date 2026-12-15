@@ -281,9 +281,7 @@ impl BenCodeApp {
                 .child(crate::ui::frost::dialog_frost(15.0, colors.bg, cx))
                 .child(self.render_settings_nav(cx))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    gpui::component::v_flex()
                         .flex_1()
                         .min_w_0()
                         .h_full()
@@ -314,9 +312,7 @@ impl BenCodeApp {
         let fg = cx.theme().colors.fg;
         let current = self.settings_tab;
         let groups = SETTINGS_GROUPS.iter().map(|(label, tabs)| {
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap(px(1.0))
                 .child(
                     div()
@@ -339,9 +335,7 @@ impl BenCodeApp {
                     .on_click(cx.listener(move |this, _, _, cx| this.select_settings_tab(tab, cx)))
                 }))
         });
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_none()
             .w(px(NAV_WIDTH))
             .h_full()
@@ -440,9 +434,7 @@ impl BenCodeApp {
     fn render_settings_general(&self, cx: &Context<Self>) -> SettingsPage {
         let model = &self.selected_model;
         let harness = model.split_once(':').map_or("", |(harness, _)| harness);
-        let default_model = div()
-            .flex()
-            .items_center()
+        let default_model = gpui::component::h_flex()
             .gap_2()
             .text_size(Text::Base.px())
             .text_color(cx.theme().colors.fg)
@@ -631,9 +623,7 @@ impl BenCodeApp {
         // MonoCode shows the reason beside the switch while it is on.
         let status = match self.alerts.permission {
             Permission::Denied if notifications => Some(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .child("Permission needed")
                     .child(
@@ -684,9 +674,7 @@ impl BenCodeApp {
                          notification to open that session.",
                     )
                     .control(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_3()
                             .text_size(Text::Base.px())
                             .text_color(muted)
@@ -885,9 +873,7 @@ impl BenCodeApp {
                     ))
                     .description(pretty_path(&project.path))
                     .control(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1()
                             .child(
                                 Button::new(
@@ -945,9 +931,7 @@ fn mcp_row(server: &crate::mcp::McpConnection, fg: gpui::Hsla) -> SettingsRow {
             pretty_path(&server.config_path)
         ))
         .control(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_2()
                 .child(Badge::new(server.transport.clone()).tone(Tone::Neutral))
                 .child(Badge::new(status).tone(tone).dot()),
@@ -987,9 +971,7 @@ impl BenCodeApp {
             _ => ("Check for updates", IconName::RefreshCw),
         };
         let current = state.current_version().to_string();
-        let controls = div()
-            .flex()
-            .items_center()
+        let controls = gpui::component::h_flex()
             .gap_2()
             .child(
                 Button::new("about-whats-new", "What's new")

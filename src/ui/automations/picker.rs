@@ -44,9 +44,7 @@ fn card_head(
                 .child(Icon::new(icon).size(IconSize::Sm).color(fg.ink(Ink::Body))),
         )
         .child(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap(px(4.0))
                 .min_w_0()
                 .child(
@@ -175,9 +173,7 @@ impl BenCodeApp {
             name => name,
         };
         Some(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_3()
                 .mb_5()
                 .px_4()
@@ -247,9 +243,7 @@ impl BenCodeApp {
             ))
             .child(div().flex_1())
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap(px(6.0))
                     .pt_3()
                     .text_size(Text::Sm.px())

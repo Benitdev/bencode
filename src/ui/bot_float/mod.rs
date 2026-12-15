@@ -1125,9 +1125,7 @@ impl BotFloat {
             .border_color(fg.fill(Fill::Selected))
             .child(figure_view(bot.figure, 28.0, color, bot.look, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .justify_center()
                     .min_h(px(28.0))
                     .min_w_0()
@@ -1190,9 +1188,7 @@ impl BotFloat {
             // MonoCode `/monocode.png` at `size-18`.
             None => crate::ui::rail::app_icon(72.0).into_any_element(),
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .items_center()
@@ -1253,9 +1249,7 @@ impl Render for BotFloat {
             .cloned();
         let session_id = self.shown.session.clone();
 
-        let card = div()
-            .flex()
-            .flex_col()
+        let card = gpui::component::v_flex()
             .flex_1()
             .min_w_0()
             .my(px(CARD_GAP))
@@ -1432,6 +1426,27 @@ fn hide_button(cx: &mut Context<BotFloat>) -> impl IntoElement {
     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
 }
 
+/// Typed access to the chat hosted inside Kit's window root.
+#[derive(Clone, Copy)]
+pub struct FloatWindow(WindowHandle<gpui::component::Root>);
+
+impl FloatWindow {
+    pub fn update<R>(
+        &self,
+        cx: &mut impl gpui::AppContext,
+        update: impl FnOnce(&mut BotFloat, &mut Window, &mut Context<BotFloat>) -> R,
+    ) -> anyhow::Result<R> {
+        self.0.update(cx, |root, window, cx| {
+            let view = root
+                .view()
+                .clone()
+                .downcast::<BotFloat>()
+                .map_err(|_| anyhow::anyhow!("floating window has no chat view"))?;
+            Ok(view.update(cx, |float, cx| update(float, window, cx)))
+        })?
+    }
+}
+
 /// Opens the floating chat on `bot_id`, above the other windows: at the
 /// top right of the screen the pointer is on, no taller than it leaves
 /// room for (MonoCode `mono_chat.rs` `build`).
@@ -1440,7 +1455,7 @@ pub fn open(
     main: AnyWindowHandle,
     bot_id: String,
     cx: &mut App,
-) -> anyhow::Result<WindowHandle<BotFloat>> {
+) -> gpui::Task<anyhow::Result<FloatWindow>> {
     let [width, height] = app
         .read(cx)
         .settings
@@ -1488,12 +1503,13 @@ pub fn open(
         focus: false,
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         crate::ui::native_window::make_floating_panel(window);
         let float = cx.new(|cx| BotFloat::new(app, main, bot_id, window, cx));
         crate::ui::native_window::present_floating_panel(window, cx);
-        float
-    })
+        cx.new(|cx| gpui::component::Root::new(float, window, cx))
+    });
+    cx.spawn(async move |_| opening.await.map(FloatWindow))
 }
 
 /// An app message waiting behind the turn (a completion report): the Bot

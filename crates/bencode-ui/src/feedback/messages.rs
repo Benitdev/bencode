@@ -67,7 +67,7 @@ impl Alert {
 }
 
 impl RenderOnce for Alert {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = &theme.colors;
         let close = (self.id.clone(), "dismiss");
@@ -95,10 +95,11 @@ impl RenderOnce for Alert {
                     .flex_col()
                     .gap_1()
                     .child(
-                        div()
+                        gpui::component::label::Label::new(self.title.clone())
+                            .id(self.title)
+                            .line_height(window.text_style().line_height)
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors.fg)
-                            .child(self.title),
+                            .text_color(colors.fg),
                     )
                     .when_some(self.body, |text, body| {
                         text.child(div().text_color(colors.fg_muted).child(body))

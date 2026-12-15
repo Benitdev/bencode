@@ -95,9 +95,7 @@ impl Render for OrchestrationTip {
             .overflow_hidden()
             .p(px(10.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .gap_3()
                     .child(
@@ -410,9 +408,7 @@ impl BenCodeApp {
                     .flex_col()
                     .gap_2()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1p5()
                             .text_size(Text::Sm.px())
                             .text_color(fg.ink(Ink::Muted))

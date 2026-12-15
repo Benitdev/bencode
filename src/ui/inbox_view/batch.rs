@@ -318,9 +318,7 @@ impl BenCodeApp {
                 .child(text)
         };
         let include = batch.include_linked;
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .text_size(Text::Md.px())
             .line_height(relative(1.5))

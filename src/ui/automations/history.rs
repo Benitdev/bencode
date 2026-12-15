@@ -69,9 +69,7 @@ fn grid_row(
     status: impl IntoElement,
     duration: impl IntoElement,
 ) -> Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_4()
         .px_4()
         .child(div().flex_1().min_w_0().child(trigger))
@@ -130,9 +128,7 @@ impl BenCodeApp {
                 )
                 .children(rows)
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_3()
             .child(title)
             .child(table)
@@ -157,9 +153,7 @@ impl BenCodeApp {
             (None, Some(error)) => error.clone(),
             (None, None) => "This run has no session yet".to_string(),
         };
-        let trigger = div()
-            .flex()
-            .items_center()
+        let trigger = gpui::component::h_flex()
             .gap_2()
             .min_w_0()
             .text_color(fg)
@@ -173,9 +167,7 @@ impl BenCodeApp {
                 .color(fg.ink(Ink::Muted)),
             )
             .child(div().min_w_0().truncate().child(trigger_label(run, draft)));
-        let pill = div()
-            .flex()
-            .items_center()
+        let pill = gpui::component::h_flex()
             .h(px(20.0))
             .px_2()
             .rounded_full()

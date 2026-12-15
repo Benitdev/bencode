@@ -159,9 +159,7 @@ impl BenCodeApp {
             .mx_auto()
             .p_5()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .items_center()
                     .gap_3()
                     .mb_5()

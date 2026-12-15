@@ -54,23 +54,23 @@ impl RenderOnce for SettingsPage {
                 div()
                     .pb_4()
                     .child(
-                        div()
+                        gpui::component::label::Label::new(self.title.clone())
+                            .id(self.title)
                             .text_size(Text::Title.px())
                             .line_height(relative(1.25))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(self.description.map(|text| {
-                        div()
+                        gpui::component::label::Label::new(text.clone())
+                            .id(text)
                             .mt(px(6.0))
                             .max_w(px(576.0))
                             .text_size(Text::Md.px())
                             .line_height(relative(RELAXED))
                             .text_color(fg.ink(Ink::Muted))
-                            .child(text)
                     })),
             )
-            .child(div().flex().flex_col().gap_8().children(self.groups))
+            .child(gpui::component::v_flex().gap_8().children(self.groups))
     }
 }
 
@@ -123,7 +123,7 @@ impl SettingsGroup {
 }
 
 impl RenderOnce for SettingsGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
         // `flex items-end gap-4 pb-2.5`; `text-[13px] font-semibold`; `mt-1
         // text-[12px] leading-relaxed text-content/45`; action `pb-0.5`.
@@ -137,18 +137,19 @@ impl RenderOnce for SettingsGroup {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
+                        gpui::component::label::Label::new(self.title.clone())
+                            .id(self.title)
+                            .line_height(window.text_style().line_height)
                             .text_size(Text::Md.px())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(self.description.map(|text| {
-                        div()
+                        gpui::component::label::Label::new(text.clone())
+                            .id(text)
                             .mt_1()
                             .text_size(Text::Base.px())
                             .line_height(relative(RELAXED))
                             .text_color(fg.ink(Ink::Muted))
-                            .child(text)
                     })),
             )
             .children(self.action.map(|action| {
@@ -169,10 +170,8 @@ impl RenderOnce for SettingsGroup {
                 })
                 .child(row)
         });
-        div().flex().flex_col().child(head).child(
-            div()
-                .flex()
-                .flex_col()
+        gpui::component::v_flex().child(head).child(
+            gpui::component::v_flex()
                 .overflow_hidden()
                 .rounded(px(12.0))
                 .border_1()
@@ -255,7 +254,7 @@ impl SettingsRow {
 }
 
 impl RenderOnce for SettingsRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let description_color = if self.error {
@@ -267,9 +266,7 @@ impl RenderOnce for SettingsRow {
         // `flex gap-6 px-4 py-3.5`; label `text-[13px] font-medium`; control
         // `flex min-w-0 max-w-[60%] shrink-0 flex-wrap items-center
         // justify-end gap-2`.
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_6()
             .px_4()
             .py(px(14.0))
@@ -292,12 +289,13 @@ impl RenderOnce for SettingsRow {
                                     .gap_2()
                                     .min_w_0()
                                     .child(
-                                        div()
+                                        gpui::component::label::Label::new(self.label.clone())
+                                            .id(self.label)
+                                            .line_height(window.text_style().line_height)
                                             .min_w_0()
                                             .truncate()
                                             .text_size(Text::Md.px())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(self.label),
+                                            .font_weight(FontWeight::MEDIUM),
                                     )
                                     .children(self.aside.map(|aside| {
                                         div()
@@ -309,12 +307,12 @@ impl RenderOnce for SettingsRow {
                                     })),
                             )
                             .children(self.description.map(|text| {
-                                div()
+                                gpui::component::label::Label::new(text.clone())
+                                    .id(text)
                                     .mt_1()
                                     .text_size(Text::Base.px())
                                     .line_height(relative(RELAXED))
                                     .text_color(description_color)
-                                    .child(text)
                             })),
                     ),
             )

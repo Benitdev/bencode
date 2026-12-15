@@ -41,9 +41,7 @@ impl SearchPopover<'_> {
         let fg = colors.fg;
         let (close_icon, close_tip, close) = self.close;
         let dismiss = self.dismiss;
-        let search = div()
-            .flex()
-            .items_center()
+        let search = gpui::component::h_flex()
             .gap_2()
             .px_3()
             .py(px(6.0))

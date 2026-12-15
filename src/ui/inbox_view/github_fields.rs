@@ -1197,9 +1197,7 @@ impl BenCodeApp {
         .detail(item.title.clone())
         .focus_first(input_focus)
         .child(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_3()
                 .child(
                     SegmentedControl::new("pr-review-action", dialog.action.key())

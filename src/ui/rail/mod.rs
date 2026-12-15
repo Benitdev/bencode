@@ -369,9 +369,7 @@ impl BenCodeApp {
                 empty,
                 cx,
             ));
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_initial()
             .min_h_0()
             .max_h(relative(PROJECTS_SHARE))
