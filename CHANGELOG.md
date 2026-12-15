@@ -4,7 +4,17 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
-## [0.2.31] - 2026-12-14
+## [0.2.31] - 2026-12-15
+
+- **Open PDFs, CSV, and TSV files in tabs.** On macOS, zoom in on local PDFs
+  or open them in your default app. Switch between a table preview and raw
+  text for CSV and TSV files, including UTF-16 files with a byte order mark.
+- **More reliable local file links.** Markdown links now handle spaces,
+  percent-encoded paths, home directory shortcuts, and fragments.
+- **Find in Conversation stays current.** Search results refresh when
+  messages change.
+- **Clearer Markdown tables.** Previews respect line breaks and hide
+  layout tags inside table cells while preserving inline code.
 
 - **Play local videos in native tabs.** Open `.mp4`, `.mov`, and `.m4v` files
   directly in a file tab on macOS with native playback controls.
