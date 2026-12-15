@@ -9,6 +9,7 @@ mod icons;
 mod menu;
 mod ops;
 mod search;
+pub(crate) use search::SearchRows;
 mod tints;
 
 use std::collections::{HashMap, HashSet};
@@ -148,7 +149,8 @@ pub struct FileTreeState {
     /// A file to open in the editor on the next frame.
     pub pending_open: Option<String>,
     /// The tree's scroll pane, read to build only the rows in view.
-    scroll: ScrollHandle,
+    pub(crate) scroll: ScrollHandle,
+    layout: Option<TreeLayout>,
     /// The git tints for the current `git_status`, built once per status
     /// change rather than per frame; cleared by [`Self::invalidate_tints`].
     tints: Option<Rc<GitTints>>,
@@ -193,6 +195,7 @@ impl FileTreeState {
 
     /// Switches to `root`, keeping the old root's folding and selection.
     fn switch_root(&mut self, root: &str) {
+        self.layout = None;
         let old = std::mem::take(&mut self.root);
         if !old.is_empty() {
             self.saved.insert(
@@ -306,21 +309,95 @@ fn reveal_step(
     Some(open)
 }
 
-/// One line of the flattened tree.
-enum Row<'a> {
-    Entry { entry: &'a FsEntry, depth: usize },
-    Name { depth: usize, is_dir: bool },
-    Note { text: String, depth: usize },
+/// Directory keys are shared by sibling rows. The listing owns the file names.
+enum Row {
+    Entry {
+        dir: Rc<str>,
+        index: usize,
+        depth: usize,
+    },
+    Name {
+        depth: usize,
+        is_dir: bool,
+    },
+    Note {
+        text: String,
+        depth: usize,
+    },
 }
 
-impl Row<'_> {
-    /// The row's laid-out height; `None` for the name field, whose
-    /// message line can wrap.
-    fn height(&self) -> Option<f32> {
-        match self {
-            Row::Entry { .. } => Some(ROW_HEIGHT),
-            Row::Note { .. } => Some(NOTE_HEIGHT),
-            Row::Name { .. } => None,
+struct TreeLayout {
+    rows: Vec<Row>,
+    offsets: virtual_rows::RowOffsets,
+    show_excluded: bool,
+    collapsed: bool,
+    edit: Option<TreeEdit>,
+}
+
+impl FileTreeState {
+    fn ensure_layout(&mut self, show_excluded: bool) {
+        if self.layout.as_ref().is_some_and(|layout| {
+            layout.show_excluded == show_excluded
+                && layout.collapsed == self.root_collapsed
+                && layout.edit == self.edit
+        }) {
+            return;
+        }
+        let mut rows = Vec::new();
+        if !self.root_collapsed {
+            self.collect_rows("", 0, show_excluded, &mut rows);
+        }
+        let offsets = virtual_rows::RowOffsets::new(rows.iter().map(|row| match row {
+            Row::Note { .. } => NOTE_HEIGHT,
+            _ => ROW_HEIGHT,
+        }));
+        self.layout = Some(TreeLayout {
+            rows,
+            offsets,
+            show_excluded,
+            collapsed: self.root_collapsed,
+            edit: self.edit.clone(),
+        });
+    }
+
+    fn collect_rows(&self, dir: &str, depth: usize, show_excluded: bool, out: &mut Vec<Row>) {
+        let entries = self.dir_cache.get(dir);
+        if let Some(error) = self.dir_errors.get(dir) {
+            out.push(Row::Note {
+                text: error.clone(),
+                depth,
+            });
+        }
+        let dir: Rc<str> = dir.into();
+        for is_dir in [true, false] {
+            if matches!(&self.edit, Some(TreeEdit::Create { parent, is_dir: folder }) if parent == dir.as_ref() && *folder == is_dir)
+            {
+                out.push(Row::Name { depth, is_dir });
+            }
+            if is_dir && entries.is_none() && !self.dir_errors.contains_key(dir.as_ref()) {
+                out.push(Row::Note {
+                    text: "…".into(),
+                    depth,
+                });
+            }
+            for (index, entry) in entries.into_iter().flatten().enumerate() {
+                if entry.is_dir != is_dir || (!show_excluded && entry.ignored) {
+                    continue;
+                }
+                if matches!(&self.edit, Some(TreeEdit::Rename{path,..}) if *path == entry.rel_path)
+                {
+                    out.push(Row::Name { depth, is_dir });
+                } else {
+                    out.push(Row::Entry {
+                        dir: dir.clone(),
+                        index,
+                        depth,
+                    });
+                }
+                if is_dir && self.expanded_paths.contains(&entry.rel_path) {
+                    self.collect_rows(&entry.rel_path, depth + 1, show_excluded, out);
+                }
+            }
         }
     }
 }
@@ -369,69 +446,6 @@ impl BenCodeApp {
         }
     }
 
-    /// MonoCode `TreeChildren` order: an error, a new folder's field, "…"
-    /// while listing, folders, a new file's field, files.
-    fn collect_rows<'a>(&'a self, rel_dir: &str, depth: usize, out: &mut Vec<Row<'a>>) {
-        let tree = &self.file_tree;
-        let creating = match &tree.edit {
-            Some(TreeEdit::Create { parent, is_dir }) if parent == rel_dir => Some(*is_dir),
-            _ => None,
-        };
-        if let Some(error) = tree.dir_errors.get(rel_dir) {
-            out.push(Row::Note {
-                text: error.clone(),
-                depth,
-            });
-        }
-        if creating == Some(true) {
-            out.push(Row::Name {
-                depth,
-                is_dir: true,
-            });
-        }
-        let entries = tree.dir_cache.get(rel_dir);
-        if entries.is_none() && !tree.dir_errors.contains_key(rel_dir) {
-            out.push(Row::Note {
-                text: "…".into(),
-                depth,
-            });
-        }
-        // MonoCode `TreeChildren`: excluded entries only with "Show excluded files".
-        let show_excluded = self.appearance.show_excluded_files;
-        let visible: Vec<&FsEntry> = entries
-            .into_iter()
-            .flatten()
-            .filter(|e| show_excluded || !e.ignored)
-            .collect();
-        for entry in visible.iter().filter(|e| e.is_dir) {
-            self.push_entry(entry, depth, out);
-        }
-        if creating == Some(false) {
-            out.push(Row::Name {
-                depth,
-                is_dir: false,
-            });
-        }
-        for entry in visible.iter().filter(|e| !e.is_dir) {
-            self.push_entry(entry, depth, out);
-        }
-    }
-
-    fn push_entry<'a>(&'a self, entry: &'a FsEntry, depth: usize, out: &mut Vec<Row<'a>>) {
-        let renaming = matches!(&self.file_tree.edit, Some(TreeEdit::Rename { path, .. }) if *path == entry.rel_path);
-        if renaming {
-            out.push(Row::Name {
-                depth,
-                is_dir: entry.is_dir,
-            });
-        } else {
-            out.push(Row::Entry { entry, depth });
-        }
-        if entry.is_dir && self.file_tree.expanded_paths.contains(&entry.rel_path) {
-            self.collect_rows(&entry.rel_path, depth + 1, out);
-        }
-    }
-
     pub fn render_file_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let cwd = self.sync_tree_root(cx);
         let fg = cx.theme().colors.fg;
@@ -447,45 +461,42 @@ impl BenCodeApp {
         self.follow_active_tree_file();
         self.advance_tree_reveal(cx);
         let tints = self.file_tree_tints();
-        let root_open = !self.file_tree.root_collapsed;
-        let mut rows = Vec::new();
-        if root_open {
-            self.collect_rows("", 0, &mut rows);
-        }
-        let reveal = self.file_tree.pending_reveal.as_deref().and_then(|path| {
+        self.file_tree
+            .ensure_layout(self.appearance.show_excluded_files);
+        let tree = &self.file_tree;
+        let layout = tree.layout.as_ref().expect("tree layout built");
+        let rows = &layout.rows;
+        let reveal = tree.pending_reveal.as_deref().and_then(|path| {
             rows.iter().position(|row| {
-                matches!(row, Row::Entry { entry, .. } if !entry.is_dir && entry.rel_path == path)
+                let Row::Entry { dir, index, .. } = row else {
+                    return false;
+                };
+                let entry = &tree.dir_cache[dir.as_ref()][*index];
+                !entry.is_dir && entry.rel_path == path
             })
         });
         let selected = reveal
-            .and(self.file_tree.pending_reveal.as_deref())
-            .or(self.file_tree.selected_path.as_deref());
-        // Only the rows in view are built; spacers stand in for the rest.
-        // The error line above the rows has no known height, so everything
-        // is built while it shows.
-        let visible = if self.file_tree.op_error.is_some() {
+            .and(tree.pending_reveal.as_deref())
+            .or(tree.selected_path.as_deref());
+        // Inline validation and operation errors can wrap to unknown heights.
+        let visible = if tree.op_error.is_some() || tree.edit.is_some() {
             virtual_rows::Window::all(rows.len())
         } else {
-            let heights: Vec<Option<f32>> = rows.iter().map(Row::height).collect();
-            let scroll = &self.file_tree.scroll;
-            let visible = virtual_rows::for_scroll(&heights, scroll, 0.0);
-            if let Some(ix) = reveal.filter(|ix| !visible.range.contains(ix)) {
-                virtual_rows::reveal(&heights, ix, scroll, 0.0);
-                virtual_rows::for_scroll(&heights, scroll, 0.0)
-            } else {
-                visible
-            }
+            layout.offsets.visible(&tree.scroll, reveal)
         };
         let rendered: Vec<AnyElement> = rows[visible.range.clone()]
             .iter()
             .map(|row| match row {
-                Row::Entry { entry, depth } => self.render_tree_entry(
-                    entry,
-                    *depth,
-                    selected == Some(entry.rel_path.as_str()),
-                    &tints,
-                    cx,
-                ),
+                Row::Entry { dir, index, depth } => {
+                    let entry = &tree.dir_cache[dir.as_ref()][*index];
+                    self.render_tree_entry(
+                        entry,
+                        *depth,
+                        selected == Some(entry.rel_path.as_str()),
+                        &tints,
+                        cx,
+                    )
+                }
                 Row::Name { depth, is_dir } => self.render_name_row(*depth, *is_dir, cx),
                 Row::Note { text, depth } => div()
                     .pl(px(28.0 + *depth as f32 * INDENT))
@@ -689,7 +700,7 @@ impl BenCodeApp {
                 window.focus(&this.file_tree_focus, cx);
                 this.file_tree.select(String::new());
                 this.file_tree.root_collapsed = !this.file_tree.root_collapsed;
-                cx.notify();
+                this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -821,7 +832,9 @@ impl BenCodeApp {
                 this.file_tree.select(click_rel.clone());
                 if is_dir {
                     this.toggle_folder_expanded(&click_rel, cx);
-                } else if event.click_count() < 2 {
+                    return;
+                }
+                if event.click_count() < 2 {
                     this.open_file_in_editor(&click_rel, window, cx);
                 }
                 cx.notify();
@@ -1023,10 +1036,10 @@ impl BenCodeApp {
         let current = self.file_tree.drop_target.as_ref();
         if over && current != Some(&target) {
             self.file_tree.drop_target = Some(target);
-            cx.notify();
+            self.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
         } else if !over && current == Some(&target) {
             self.file_tree.drop_target = None;
-            cx.notify();
+            self.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
         }
     }
 }
@@ -1034,6 +1047,50 @@ impl BenCodeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_tree_tracks_visibility_edits_and_root_switches() {
+        let mut tree = FileTreeState::default();
+        tree.switch_root("a");
+        tree.dir_cache.insert(
+            String::new(),
+            ["file", "hidden", "src"]
+                .map(|name| FsEntry {
+                    name: name.into(),
+                    rel_path: name.into(),
+                    is_dir: name == "src",
+                    ignored: name == "hidden",
+                })
+                .to_vec(),
+        );
+        tree.expanded_paths.insert("src".into());
+        tree.ensure_layout(false);
+        assert!(matches!(
+            tree.layout.as_ref().unwrap().rows.as_slice(),
+            [
+                Row::Entry { index: 2, .. },
+                Row::Note { depth: 1, .. },
+                Row::Entry { index: 0, .. }
+            ]
+        ));
+        tree.ensure_layout(true);
+        assert_eq!(tree.layout.as_ref().unwrap().rows.len(), 4);
+        tree.edit = Some(TreeEdit::Create {
+            parent: String::new(),
+            is_dir: false,
+        });
+        tree.ensure_layout(true);
+        assert!(matches!(
+            tree.layout.as_ref().unwrap().rows[2],
+            Row::Name { .. }
+        ));
+        tree.switch_root("b");
+        tree.ensure_layout(true);
+        assert!(matches!(
+            tree.layout.as_ref().unwrap().rows.as_slice(),
+            [Row::Note { .. }]
+        ));
+    }
 
     #[test]
     fn a_refresh_lists_the_root_and_open_folders_only() {

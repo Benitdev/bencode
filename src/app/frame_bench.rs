@@ -6,8 +6,8 @@
 //! first draw), and every frame of a fling from the end of the longest
 //! thread to its start and back.
 //!
-//! With a fresh scratch HOME, set BENCODE_FRAME_BENCH_CASE to `markdown`
-//! or `transcript` for isolated synthetic cases.
+//! With a fresh scratch HOME, set BENCODE_FRAME_BENCH_CASE to `markdown`,
+//! `transcript` or `explorer` for isolated synthetic cases.
 //!
 //! Run it on a copy of the data folder (a scratch `HOME`, see AGENTS.md):
 //! it changes the layout as it goes and saves it. The launch jobs that
@@ -849,10 +849,79 @@ async fn markdown(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) ->
     Ok(())
 }
 
+/// Exercise both Explorer panes without listing a real repository.
+async fn explorer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+    use crate::project_search::{SearchMatch, SearchResult};
+    use crate::ui::file_tree::FsEntry;
+    let root = std::env::temp_dir()
+        .join("bencode-synthetic-explorer")
+        .to_string_lossy()
+        .into_owned();
+    let scroll = this.update(cx, |app, cx| {
+        app.current_cwd = root.clone();
+        app.file_tree.root = root;
+        app.file_tree.dir_cache.insert(
+            String::new(),
+            (0..20000)
+                .map(|i| {
+                    let name = format!("module_{i}.rs");
+                    FsEntry {
+                        rel_path: name.clone(),
+                        name,
+                        is_dir: false,
+                        ignored: false,
+                    }
+                })
+                .collect(),
+        );
+        app.show_inspector(InspectorMode::Files, cx);
+        cx.notify();
+        app.file_tree.scroll.clone()
+    })?;
+    measure_explorer_scroll("Explorer (20000 files)", scroll, cx).await?;
+    let scroll = this.update(cx, |app, cx| {
+        let search = &mut app.project_search;
+        search.open = true;
+        search.searched.query = "needle".into();
+        search.set_result(SearchResult {
+            matches: (0..500)
+                .map(|i| SearchMatch {
+                    relative: format!("src/module_{}.rs", i / 3),
+                    line: i + 1,
+                    column: 1,
+                    preview: "needle in a haystack".into(),
+                })
+                .collect(),
+            truncated: true,
+        });
+        let scroll = search.scroll.clone();
+        cx.notify();
+        scroll
+    })?;
+    measure_explorer_scroll("Project search (500 matches)", scroll, cx).await
+}
+
+async fn measure_explorer_scroll(
+    name: &str,
+    scroll: gpui::ScrollHandle,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    settle(cx).await?;
+    anyhow::ensure!(scroll.bounds().size.width > px(0.), "{name} missing");
+    let mut samples = Vec::new();
+    for _ in 0..frames() {
+        samples.push(scroll_frame(cx, scroll.bounds().center(), 64.)?);
+    }
+    anyhow::ensure!(scroll.offset().y < px(0.), "{name} did not scroll");
+    print_frames(name, samples);
+    Ok(())
+}
+
 async fn run(this: WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
     cx.update(|window, _| window.resize(size(px(WINDOW.0), px(WINDOW.1))))?;
     cx.background_executor().timer(SETTLE).await;
     match std::env::var("BENCODE_FRAME_BENCH_CASE").as_deref() {
+        Ok("explorer") => return explorer(&this, cx).await,
         Ok("markdown") => return markdown(&this, cx).await,
         Ok("transcript") => return transcript(&this, cx).await,
         _ => {}

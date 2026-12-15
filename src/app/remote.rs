@@ -35,6 +35,7 @@ pub struct FolderDialog {
     pub machine: Option<String>,
     /// The folder listed below the path, and its subfolders.
     pub listing: Option<Listing>,
+    pub scroll: gpui::UniformListScrollHandle,
     pub loading: bool,
     pub opening: bool,
     pub error: Option<String>,
@@ -49,11 +50,28 @@ pub struct Listing {
     pub folders: Vec<String>,
 }
 
+impl Listing {
+    // Keep a slot for the empty message even when the parent is available.
+    pub fn row_count(&self) -> usize {
+        usize::from(self.parent.is_some()) + self.folders.len().max(1)
+    }
+
+    pub fn row(&self, ix: usize) -> Option<(&str, String)> {
+        if ix == 0
+            && let Some(parent) = &self.parent
+        {
+            return Some(("..", parent.clone()));
+        }
+        let name = self.folders.get(ix - usize::from(self.parent.is_some()))?;
+        Some((name, format!("{}/{name}", self.path.trim_end_matches('/'))))
+    }
+}
+
 /// What the host has, for the composer's pickers in its projects.
 #[derive(Clone, Debug, Default)]
 pub struct MachineCatalog {
     pub harnesses: Vec<HarnessWire>,
-    pub models: HashMap<HarnessKind, Vec<ModelOption>>,
+    pub models: HashMap<HarnessKind, Arc<[ModelOption]>>,
     pub loading: bool,
 }
 
@@ -480,7 +498,7 @@ impl BenCodeApp {
                 );
                 match listed {
                     Ok(list) => {
-                        models.insert(wire.harness, list);
+                        models.insert(wire.harness, Arc::from(list));
                     }
                     // The picker keeps this computer's list for it.
                     Err(err) => log::info!("remote: {}'s models: {err}", wire.harness.label()),
@@ -589,6 +607,7 @@ impl BenCodeApp {
                 match listed {
                     Ok(listing) => {
                         let path = listing.path.clone();
+                        dialog.scroll = gpui::UniformListScrollHandle::new();
                         dialog.listing = Some(listing);
                         this.remote
                             .path_input
@@ -686,7 +705,7 @@ fn listing(path: &str, entries: Vec<EntryWire>) -> Listing {
         .filter(|entry| entry.meta.kind == EntryKind::Dir || entry.meta.target_is_dir)
         .map(|entry| entry.name)
         .collect();
-    folders.sort_by_key(|name| name.to_lowercase());
+    folders.sort_by_cached_key(|name| name.to_lowercase());
     folders.truncate(MAX_FOLDERS);
     let trimmed = path.trim_end_matches('/');
     let parent = match trimmed.rsplit_once('/') {
@@ -738,5 +757,26 @@ mod tests {
         assert_eq!(list.folders, ["A", "b"]);
         assert_eq!(listing("/home", vec![]).parent.as_deref(), Some("/"));
         assert_eq!(listing("/", vec![]).parent, None);
+    }
+
+    #[test]
+    fn virtual_folder_rows_include_parent_and_empty_state() {
+        let root = listing("/", vec![entry("work", EntryKind::Dir)]);
+        assert_eq!(root.row_count(), 1);
+        assert_eq!(root.row(0), Some(("work", "/work".into())));
+        let empty = listing("/work", vec![]);
+        assert_eq!(empty.row_count(), 2);
+        assert_eq!(empty.row(0), Some(("..", "/".into())));
+        assert_eq!(empty.row(1), None);
+        let full = listing(
+            "/work/",
+            (0..=MAX_FOLDERS)
+                .map(|i| entry(&format!("{i:04}"), EntryKind::Dir))
+                .collect(),
+        );
+        assert_eq!(full.row_count(), MAX_FOLDERS + 1);
+        assert_eq!(full.row(1), Some(("0000", "/work/0000".into())));
+        assert!(full.row(MAX_FOLDERS).is_some());
+        assert!(full.row(MAX_FOLDERS + 1).is_none());
     }
 }

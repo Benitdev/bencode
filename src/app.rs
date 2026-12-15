@@ -321,6 +321,7 @@ pub struct BenCodeApp {
     pub skill_name_input: Entity<TextInput>,
     pub mcp_tags: std::rc::Rc<std::cell::RefCell<std::sync::Arc<Vec<McpTag>>>>,
     pub model_picker_index: usize,
+    pub model_scroll: gpui::UniformListScrollHandle,
     pub favorite_models: Vec<String>,
     /// MonoCode's sidebar folders, per project.
     pub session_folders: std::collections::BTreeMap<String, Vec<session_folders::SessionFolder>>,
@@ -1561,6 +1562,7 @@ impl BenCodeApp {
             skill_name_input,
             mcp_tags,
             model_picker_index: 0,
+            model_scroll: gpui::UniformListScrollHandle::new(),
             favorite_models: Vec::new(),
             session_folders: Default::default(),
             recent_models: Vec::new(),
