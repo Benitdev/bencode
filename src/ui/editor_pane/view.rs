@@ -56,9 +56,6 @@ impl BenCodeApp {
                 if is_csv_path(&file.path) {
                     return self.render_csv_preview(&file.path, &file.handle, cx);
                 }
-                if file.handle.previews_html() {
-                    return self.render_html_preview(&file.handle);
-                }
             }
             // ⌘-click: the editor places the caret, then the caret's
             // observer goes to the definition (`app/go_to_definition.rs`).
@@ -267,7 +264,7 @@ impl BenCodeApp {
             })
     }
 
-    /// Preview / Source toggle for markdown, CSV/TSV and HTML files.
+    /// Preview / Source toggle for markdown and CSV/TSV files.
     fn view_mode_toggle(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {
         if !is_previewable_path(path) {
             return None;

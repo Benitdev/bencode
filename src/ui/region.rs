@@ -559,7 +559,6 @@ impl BenCodeApp {
             Region::FilePane => {
                 self.videos.settle(&self.file_pane);
                 self.pdfs.settle(&self.file_pane);
-                self.sync_html_preview(window, cx);
                 self.browser.drawn.set(None);
                 let pane = self.render_file_pane(cx).into_any_element();
                 self.browser.hide_undrawn();
@@ -592,7 +591,6 @@ impl BenCodeApp {
         if !self.file_pane_drawn {
             self.videos.hide();
             self.pdfs.hide();
-            self.hide_html_previews();
             self.browser.drawn.set(None);
             self.browser.hide_undrawn();
         }

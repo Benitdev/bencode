@@ -30,23 +30,26 @@ pub fn is_csv_path(path: &str) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("csv") || ext.eq_ignore_ascii_case("tsv"))
 }
 
-// Bound both the number of elements per rendered row and the parsed heap.
-const MAX_COLUMNS: usize = 128;
-const MAX_CELLS: usize = 500_000;
+pub(super) struct CsvPreviewCache {
+    source: String,
+    table: Rc<CsvTable>,
+    scroll: gpui::UniformListScrollHandle,
+}
 
-pub(super) enum CsvPreviewCache {
-    Loading {
-        _task: gpui::Task<()>,
-    },
-    Limited(&'static str),
-    Ready {
-        table: Rc<CsvTable>,
-        scroll: gpui::UniformListScrollHandle,
-    },
+impl CsvPreviewCache {
+    fn new(path: &str, source: &str) -> Self {
+        let delimiter = detect_delimiter(path, source);
+        let table = Rc::new(parse_csv(source, delimiter));
+        Self {
+            source: source.to_owned(),
+            table,
+            scroll: gpui::UniformListScrollHandle::new(),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
-pub(super) struct CsvTable {
+struct CsvTable {
     headers: Vec<SharedString>,
     rows: Vec<Vec<SharedString>>,
     col_widths: Vec<f32>,
@@ -139,16 +142,22 @@ fn count_unquoted(bytes: &[u8], delim: u8) -> usize {
 
 /// RFC 4180 CSV/TSV parser supporting quoted fields, escaped quotes (`""`),
 /// and embedded newlines.
-fn parse_csv(text: &str, delimiter: u8) -> Result<CsvTable, &'static str> {
+fn parse_csv(text: &str, delimiter: u8) -> CsvTable {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let mut records = parse_records(text, delimiter)?;
+    let mut records = parse_records(text, delimiter);
+    if records
+        .last()
+        .is_some_and(|row| row.len() == 1 && row[0].is_empty())
+    {
+        records.pop();
+    }
     if records.is_empty() {
-        return Ok(CsvTable {
+        return CsvTable {
             headers: Vec::new(),
             rows: Vec::new(),
             col_widths: Vec::new(),
             delimiter,
-        });
+        };
     }
     let headers = records.remove(0);
     let rows = records;
@@ -165,17 +174,17 @@ fn parse_csv(text: &str, delimiter: u8) -> Result<CsvTable, &'static str> {
                 .clamp(COL_MIN_WIDTH, COL_MAX_WIDTH)
         })
         .collect();
-    Ok(CsvTable {
+    CsvTable {
         headers,
         rows,
         col_widths,
         delimiter,
-    })
+    }
 }
 
-fn parse_records(text: &str, delimiter: u8) -> Result<Vec<Vec<SharedString>>, &'static str> {
+fn parse_records(text: &str, delimiter: u8) -> Vec<Vec<SharedString>> {
     if text.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let bytes = text.as_bytes();
     let mut records = Vec::new();
@@ -185,18 +194,9 @@ fn parse_records(text: &str, delimiter: u8) -> Result<Vec<Vec<SharedString>>, &'
     let mut in_quotes = false;
     let mut field_start = true;
 
-    let mut cells = 0;
-    let mut push_field = |row: &mut Vec<SharedString>, field: &mut String| {
-        if row.len() >= MAX_COLUMNS {
-            return Err("More than 128 columns. Switch to Source to view the full file.");
-        }
-        if cells >= MAX_CELLS {
-            return Err("More than 500,000 cells. Switch to Source to view the full file.");
-        }
-        cells += 1;
+    let push_field = |row: &mut Vec<SharedString>, field: &mut String| {
         row.push(SharedString::from(single_line_cell(field)));
         field.clear();
-        Ok(())
     };
 
     while i < bytes.len() {
@@ -224,11 +224,11 @@ fn parse_records(text: &str, delimiter: u8) -> Result<Vec<Vec<SharedString>>, &'
             continue;
         }
         if b == delimiter {
-            push_field(&mut row, &mut field)?;
+            push_field(&mut row, &mut field);
             field_start = true;
             i += 1;
         } else if b == b'\r' {
-            push_field(&mut row, &mut field)?;
+            push_field(&mut row, &mut field);
             records.push(std::mem::take(&mut row));
             field_start = true;
             i += if bytes.get(i + 1) == Some(&b'\n') {
@@ -237,7 +237,7 @@ fn parse_records(text: &str, delimiter: u8) -> Result<Vec<Vec<SharedString>>, &'
                 1
             };
         } else if b == b'\n' {
-            push_field(&mut row, &mut field)?;
+            push_field(&mut row, &mut field);
             records.push(std::mem::take(&mut row));
             field_start = true;
             i += 1;
@@ -248,11 +248,11 @@ fn parse_records(text: &str, delimiter: u8) -> Result<Vec<Vec<SharedString>>, &'
             i += ch.len_utf8();
         }
     }
-    if !field_start || !row.is_empty() {
-        push_field(&mut row, &mut field)?;
+    if !field.is_empty() || !row.is_empty() {
+        push_field(&mut row, &mut field);
         records.push(row);
     }
-    Ok(records)
+    records
 }
 
 fn single_line_cell(raw: &str) -> String {
@@ -268,46 +268,15 @@ impl BenCodeApp {
         &self,
         path: &str,
         handle: &super::EditorHandle,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
+        let text = handle.entity.read(cx).text();
         let mut cache = handle.csv_preview.borrow_mut();
-        if cache.is_none() {
-            let source = handle.entity.read(cx).text().to_owned();
-            let key = path.to_owned();
-            let csv_path = key.clone();
-            let parse = cx
-                .background_executor()
-                .spawn(async move { parse_csv(&source, detect_delimiter(&csv_path, &source)) });
-            // Edits, reloads and closing the tab drop the task before it can
-            // install stale rows. Keep only the parsed table after completion.
-            let task = cx.spawn(async move |this, cx| {
-                let result = parse.await;
-                if let Err(err) = this.update(cx, |app, cx| {
-                    if let Some(handle) = app.editor.files.get_handle_mut(&key) {
-                        *handle.csv_preview.get_mut() = Some(match result {
-                            Ok(table) => CsvPreviewCache::Ready {
-                                table: Rc::new(table),
-                                scroll: gpui::UniformListScrollHandle::new(),
-                            },
-                            Err(message) => CsvPreviewCache::Limited(message),
-                        });
-                        app.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
-                    }
-                }) {
-                    log::debug!("CSV preview closed: {err:#}");
-                }
-            });
-            *cache = Some(CsvPreviewCache::Loading { _task: task });
+        if cache.as_ref().is_none_or(|old| old.source != text) {
+            *cache = Some(CsvPreviewCache::new(path, text));
         }
-        let (table, scroll) = match cache.as_ref().expect("csv preview cache populated") {
-            CsvPreviewCache::Ready { table, scroll } => (table.clone(), scroll),
-            CsvPreviewCache::Loading { .. } => {
-                return div().p_3().child("Loading table…").into_any_element();
-            }
-            CsvPreviewCache::Limited(message) => {
-                return div().p_3().child(*message).into_any_element();
-            }
-        };
+        let cache = cache.as_ref().expect("csv preview cache populated");
+        let table = cache.table.clone();
         if table.headers.is_empty() && table.rows.is_empty() {
             return div()
                 .flex()
@@ -439,14 +408,12 @@ impl BenCodeApp {
                 })
                 .collect()
         })
-        .track_scroll(scroll)
+        .track_scroll(&cache.scroll)
         .flex_1()
         .min_h_0()
         .w_full();
 
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -469,9 +436,7 @@ impl BenCodeApp {
                     .w_full()
                     .overflow_x_scroll()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        gpui::component::v_flex()
                             .h_full()
                             .w(px(total_w))
                             .min_w_full()
@@ -500,34 +465,11 @@ mod tests {
     fn parses_rfc4180_quoted_fields_bom_and_newlines() {
         let input =
             "\u{FEFF}id,name,note\r\n1,\"Tem \"\"57\"\"\",\"line1\nline2\"\r\n2,Plain,ok\r\n";
-        let table = parse_csv(input, b',').unwrap();
+        let table = parse_csv(input, b',');
         assert_eq!(table.headers, vec!["id", "name", "note"]);
         assert_eq!(table.rows.len(), 2);
         assert_eq!(table.rows[0], vec!["1", "Tem \"57\"", "line1 ↵ line2"]);
         assert_eq!(table.rows[1], vec!["2", "Plain", "ok"]);
-    }
-
-    #[test]
-    fn preserves_empty_quoted_record_with_or_without_newline() {
-        for end in ["", "\n", "\r\n"] {
-            let input = format!("name\nAlice\n\"\"{end}");
-            let table = parse_csv(&input, b',').unwrap();
-            assert_eq!(table.rows.len(), 2);
-            assert_eq!(table.rows[1], vec![""]);
-        }
-    }
-
-    #[test]
-    fn rejects_excessive_table_sizes() {
-        assert!(parse_csv(&",".repeat(MAX_COLUMNS - 1), b',').is_ok());
-        assert!(parse_csv(&",".repeat(MAX_COLUMNS), b',').is_err());
-        assert!(
-            parse_csv(
-                &format!("{}\n", ",".repeat(99)).repeat(MAX_CELLS / 100 + 1),
-                b','
-            )
-            .is_err()
-        );
     }
 
     #[test]

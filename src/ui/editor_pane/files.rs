@@ -179,10 +179,6 @@ fn has_utf8_sequence(bytes: &[u8]) -> bool {
 }
 
 pub fn read_text_file(path: &Path, limit: u64) -> Result<String, ReadError> {
-    read_encoded(path, limit).map(|(text, _)| text)
-}
-
-pub(super) fn read_encoded(path: &Path, limit: u64) -> Result<(String, Encoding), ReadError> {
     let lenient_encoding = super::csv_preview::is_csv_path(&path.to_string_lossy());
     if let Some(remote) = path.to_str().filter(|p| crate::remote::is_remote(p)) {
         let file = crate::remote::files::read(remote, limit + 1).map_err(ReadError::from)?;
@@ -210,30 +206,30 @@ fn check_size(bytes: u64, limit: u64) -> Result<(), ReadError> {
     Ok(())
 }
 
-#[cfg(test)]
-fn decode_text(bytes: Vec<u8>) -> Result<String, ReadError> {
-    decode_for_path(bytes, false).map(|(text, _)| text)
+/// Decodes bytes as editable text, supporting UTF-8 and BOM-marked UTF-16.
+pub fn decode_text(bytes: Vec<u8>) -> Result<String, ReadError> {
+    decode_file_bytes(bytes, false)
 }
 
-fn decode_for_path(bytes: Vec<u8>, lenient_8bit: bool) -> Result<(String, Encoding), ReadError> {
+fn decode_for_path(bytes: Vec<u8>, lenient_8bit: bool) -> Result<String, ReadError> {
+    if lenient_8bit {
+        decode_file_bytes(bytes, true)
+    } else {
+        decode_text(bytes)
+    }
+}
+
+fn decode_file_bytes(bytes: Vec<u8>, lenient_8bit: bool) -> Result<String, ReadError> {
     if let Some(decoded) = decode_utf16_bom(&bytes) {
-        let encoding = if bytes[0] == 255 {
-            Encoding::Utf16Le
-        } else {
-            Encoding::Utf16Be
-        };
-        return decoded.map(|text| (text, encoding));
+        return decoded;
     }
     let sniff = &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)];
     if sniff.contains(&0) {
         return Err(ReadError::Binary);
     }
     match String::from_utf8(bytes) {
-        Ok(text) => Ok((text, Encoding::Utf8)),
-        // A damaged UTF-8 export must not be silently reinterpreted as Windows-1252.
-        Err(err) if lenient_8bit && !has_utf8_sequence(err.as_bytes()) => {
-            Ok((decode_lenient_8bit(err.as_bytes()), Encoding::Windows1252))
-        }
+        Ok(text) => Ok(text),
+        Err(err) if lenient_8bit => Ok(decode_lenient_8bit(err.as_bytes())),
         Err(_) => Err(ReadError::NotUtf8),
     }
 }
@@ -266,14 +262,17 @@ fn decode_utf16_bom(bytes: &[u8]) -> Option<Result<String, ReadError>> {
     Some(Ok(out))
 }
 
-// Windows-1252 C1 range (0x80..=0x9F).
-const CP1252: [char; 32] = [
-    '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
-    '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
-    '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
-    '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
-];
+/// Fallback for non-UTF-8 CSV/TSV exports (Windows-1252 / Latin-1 or UTF-8
+/// with stray invalid bytes).
 fn decode_lenient_8bit(bytes: &[u8]) -> String {
+    // Windows-1252 C1 range (0x80..=0x9F).
+    const CP1252: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
         match b {
@@ -483,33 +482,5 @@ mod tests {
         assert_eq!(detect_language("x.tsx"), "TypeScript");
         assert_eq!(detect_language("items.csv"), "CSV");
         assert_eq!(detect_language("items.tsv"), "TSV");
-    }
-    #[test]
-    fn editor_saves_original_encoding_and_refuses_lossy_changes() {
-        use super::super::{disk_sync::content_hash, save_unless_changed};
-        let dir = temp_dir("roundtrip");
-        let file = dir.join("prices.csv");
-        for encoding in [Encoding::Utf16Le, Encoding::Utf16Be, Encoding::Utf8] {
-            let before = "name\nTiếng Việt 🎵";
-            let after = "name\nTiếng Việt 🎵 mới";
-            fs::write(&file, encoding.encode(before).unwrap()).unwrap();
-            assert!(save_unless_changed(&file, after, content_hash(before)).is_ok());
-            assert_eq!(
-                read_encoded(&file, 1024).unwrap(),
-                (after.to_owned(), encoding)
-            );
-        }
-        fs::write(&file, b"caf\xe9,\x8010").unwrap();
-        assert!(save_unless_changed(&file, "café,€20", content_hash("café,€10")).is_ok());
-        assert_eq!(fs::read(&file).unwrap(), b"caf\xe9,\x8020");
-        assert!(save_unless_changed(&file, "café,🎵", content_hash("café,€20")).is_err());
-        assert_eq!(fs::read(&file).unwrap(), b"caf\xe9,\x8020");
-
-        let mixed = ["Tiếng Việt".as_bytes(), &[0xff]].concat();
-        fs::write(&file, &mixed).unwrap();
-        assert_eq!(read_text_file(&file, 1024), Err(ReadError::NotUtf8));
-        assert!(save_unless_changed(&file, "overwrite", content_hash("café,€20")).is_err());
-        assert_eq!(fs::read(&file).unwrap(), mixed);
-        fs::remove_dir_all(dir).unwrap();
     }
 }
