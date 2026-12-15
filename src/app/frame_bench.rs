@@ -6,6 +6,9 @@
 //! first draw), and every frame of a fling from the end of the longest
 //! thread to its start and back.
 //!
+//! With a fresh scratch HOME, set BENCODE_FRAME_BENCH_CASE to `markdown`
+//! or `transcript` for isolated synthetic cases.
+//!
 //! Run it on a copy of the data folder (a scratch `HOME`, see AGENTS.md):
 //! it changes the layout as it goes and saves it. The launch jobs that
 //! reach the network, the Keychain or an agent stay off while it runs
@@ -577,22 +580,30 @@ async fn fling(
             still = 0;
         }
         last = Some(top);
-        let started = Instant::now();
-        cx.update(|window, cx| {
-            let event = gpui::ScrollEvent {
-                position: center,
-                // A positive delta scrolls the content down: toward the start.
-                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-step))),
-                modifiers: Default::default(),
-                touch_phase: gpui::TouchPhase::Moved,
-                source: gpui::ScrollSource::Pointer,
-            };
-            window.dispatch_event(gpui::PlatformInput::Scroll(event), cx);
-        })?;
-        draw(cx)?;
-        took.push(started.elapsed());
+        took.push(scroll_frame(cx, center, step)?);
     }
     Ok(took)
+}
+
+fn scroll_frame(
+    cx: &mut AsyncWindowContext,
+    center: gpui::Point<gpui::Pixels>,
+    step: f32,
+) -> Result<Duration> {
+    let started = Instant::now();
+    cx.update(|window, cx| {
+        let event = gpui::ScrollEvent {
+            position: center,
+            // A positive delta scrolls the content down: toward the start.
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-step))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        };
+        window.dispatch_event(gpui::PlatformInput::Scroll(event), cx);
+    })?;
+    draw(cx)?;
+    Ok(started.elapsed())
 }
 
 fn print_frames(name: &str, mut took: Vec<Duration>) {
@@ -713,9 +724,132 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+/// A repeatable conversation without importing history or starting an agent.
+async fn transcript(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+    use crate::db::Block;
+    let blocks = (0..2000)
+        .map(|i| {
+            let id = i.to_string();
+            Arc::new(if i % 2 == 0 {
+                Block::new(id, "user", format!("Check row {i}"))
+            } else {
+                let text = format!(
+                    "## Results for {i}\n\nVerified **Japanese** 入荷一覧 in `sample.md`.\n\n\
+                 - Open the file\n- Resize the pane\n- Confirm the output"
+                );
+                Block::new(id, "assistant", text)
+            })
+        })
+        .collect();
+    let id = this
+        .update(cx, |app, cx| {
+            let id = app.create_session_row(&app.current_cwd.clone(), cx);
+            let session = app.sessions.iter_mut().find(|s| s.id == id)?;
+            session.blocks = blocks;
+            app.open_session(id.clone(), cx);
+            Some(id)
+        })?
+        .ok_or_else(|| anyhow::anyhow!("missing benchmark thread"))?;
+    settle(cx).await?;
+    println!("{:<52} {:>8} {:>8} {:>8}", "case", "median", "p95", "max");
+    for find in [false, true] {
+        if find {
+            this.update(cx, |app, cx| {
+                app.find_input
+                    .update(cx, |input, cx| input.set_text("Verified", cx));
+                app.open_find(cx);
+            })?;
+            settle(cx).await?;
+            let count = this.update(cx, |app, cx| app.find_hits(&id, cx).1)?;
+            anyhow::ensure!(count == 1000, "unexpected match count {count}");
+        }
+        let mut took = Vec::with_capacity(frames());
+        for _ in 0..frames() {
+            let started = Instant::now();
+            this.update(cx, |app, cx| app.redraw_thread(&id, cx))?;
+            draw(cx)?;
+            took.push(started.elapsed());
+        }
+        print_frames(
+            if find {
+                "Chat redraw with Find (1000 hits)"
+            } else {
+                "Chat redraw (2000 blocks)"
+            },
+            took,
+        );
+    }
+    this.update(cx, |app, cx| app.close_find(cx))?;
+    run_flings(this, &id, cx).await
+}
+
+/// BENCODE_FRAME_BENCH_CASE=markdown runs in an empty scratch HOME.
+/// Exercise the editor's real list and split pane, including wrapped Japanese cells.
+async fn markdown(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+    let mut text = format!("|{}\n|{}\n", "Column|".repeat(11), "---|".repeat(11));
+    for row in 1..=1763 {
+        use std::fmt::Write;
+        writeln!(
+            text,
+            r#"|{row}|入荷一覧|業務メニュー|手順 `menu`|<div style="max-width:220px">確認</div>|P1|担当者|テスト|2026-12-14|Story|{}|"#,
+            "結果".repeat(row % 20 + 1)
+        )?;
+    }
+    this.update_in(cx, |app, window, cx| {
+        app.stage_preview_bench(text, window, cx)
+    })?;
+    settle(cx).await?;
+    let list = this
+        .update(cx, |app, _| {
+            app.editor.files.active()?.handle.preview_list()
+        })?
+        .ok_or_else(|| anyhow::anyhow!("Markdown preview did not render"))?;
+    let width = list.viewport_bounds().size.width;
+    anyhow::ensure!(
+        width > px(0.) && list.item_count() == 1764,
+        "missing Markdown rows"
+    );
+    println!(
+        "Markdown preview, {} items, width {width:?}",
+        list.item_count()
+    );
+    println!("{:<52} {:>8} {:>8} {:>8}", "case", "median", "p95", "max");
+    let n = frames();
+    let mut scrolling = Vec::with_capacity(n);
+    for _ in 0..n {
+        scrolling.push(scroll_frame(cx, list.viewport_bounds().center(), 96.)?);
+    }
+    anyhow::ensure!(
+        list.logical_scroll_top().item_ix > 0 || list.logical_scroll_top().offset_in_item > px(0.),
+        "preview did not scroll"
+    );
+    print_frames("Markdown scroll", scrolling);
+    let mut resizing = Vec::with_capacity(n);
+    let mut resized = false;
+    for i in 0..n {
+        let started = Instant::now();
+        this.update(cx, |app, cx| {
+            let share = 0.35 + 0.30 * (i % 60).abs_diff(30) as f32 / 30.;
+            app.file_pane_shares = [1. - share, share];
+            cx.notify();
+        })?;
+        draw(cx)?;
+        resizing.push(started.elapsed());
+        resized |= list.viewport_bounds().size.width != width;
+    }
+    anyhow::ensure!(resized, "preview did not resize");
+    print_frames("Markdown resize", resizing);
+    Ok(())
+}
+
 async fn run(this: WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
     cx.update(|window, _| window.resize(size(px(WINDOW.0), px(WINDOW.1))))?;
     cx.background_executor().timer(SETTLE).await;
+    match std::env::var("BENCODE_FRAME_BENCH_CASE").as_deref() {
+        Ok("markdown") => return markdown(&this, cx).await,
+        Ok("transcript") => return transcript(&this, cx).await,
+        _ => {}
+    }
     let thread = this.update(cx, |app, cx| {
         let longest = app
             .sessions

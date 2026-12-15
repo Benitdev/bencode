@@ -1494,7 +1494,7 @@ pub(crate) struct PreviewDocument {
 
 impl PreviewDocument {
     pub(crate) fn new(body: &str) -> Self {
-        let blocks = parse(body);
+        let blocks = parse::parse_preview(body);
         let mut items = Vec::new();
         let mut weights = Vec::new();
         for (part, block) in blocks.iter().enumerate() {

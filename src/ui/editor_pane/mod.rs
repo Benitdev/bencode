@@ -346,6 +346,22 @@ impl BenCodeApp {
         cx.notify();
     }
 
+    /// Stage the frame benchmark's document without touching a workspace file.
+    pub(crate) fn stage_preview_bench(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = "frame-bench.md".to_owned();
+        self.editor.requested = Some(path.clone());
+        self.open_pane_tab(PaneTab::File { path: path.clone() }, true, cx);
+        self.editor
+            .view_modes
+            .insert(path.clone(), FileViewMode::Preview);
+        self.finish_open(path.clone(), path.into(), Ok(text), window, cx);
+    }
+
     fn finish_open(
         &mut self,
         path: String,

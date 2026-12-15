@@ -107,6 +107,15 @@ pub fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
     (None, text)
 }
 
+impl super::EditorHandle {
+    pub(crate) fn preview_list(&self) -> Option<gpui::ListState> {
+        self.preview
+            .borrow()
+            .as_ref()
+            .map(|cache| cache.list.clone())
+    }
+}
+
 impl BenCodeApp {
     /// The view `path` is shown in: its own choice, else the last one made.
     pub(crate) fn file_view_mode(&self, path: &str) -> FileViewMode {
