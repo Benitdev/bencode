@@ -82,9 +82,9 @@ impl BenCodeApp {
                 .text_color(fg.ink(Ink::Muted))
                 .child("No description")
                 .into_any_element(),
-            NoteMode::Preview => {
-                AgentMarkdown::new("note-preview", note.body.clone()).into_any_element()
-            }
+            NoteMode::Preview => AgentMarkdown::new("note-preview", note.body.clone())
+                .on_open_file(self.markdown_open_file(cx))
+                .into_any_element(),
         };
         let page = div()
             .id("note-detail")

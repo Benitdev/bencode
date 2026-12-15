@@ -425,7 +425,9 @@ impl BenCodeApp {
         self.file_tree.followed_activation = Some(activation);
         let file = match self.file_pane.active() {
             Some(PaneTab::File { path }) => self.editor.absolute_path(path),
-            Some(PaneTab::Image { path } | PaneTab::Video { path }) => Some(Path::new(path)),
+            Some(PaneTab::Image { path } | PaneTab::Video { path } | PaneTab::Pdf { path }) => {
+                Some(Path::new(path))
+            }
             _ => None,
         };
         self.file_tree.pending_reveal =

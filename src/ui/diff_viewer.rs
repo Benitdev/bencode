@@ -566,6 +566,7 @@ fn entries_for(tab: &PaneTab, store: &CheckpointStore) -> Result<(String, Vec<En
         PaneTab::File { .. }
         | PaneTab::Image { .. }
         | PaneTab::Video { .. }
+        | PaneTab::Pdf { .. }
         | PaneTab::Browser { .. }
         | PaneTab::FileHistory { .. }
         | PaneTab::WorkItem { .. }

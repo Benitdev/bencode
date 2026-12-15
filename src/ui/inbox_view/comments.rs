@@ -417,7 +417,8 @@ impl BenCodeApp {
                         SharedString::from(format!("comment-{}{language}", comment.id)),
                         translated.map_or_else(|| comment.body.clone().into(), |t| t.body.clone()),
                     )
-                    .selectable(select.clone()),
+                    .selectable(select.clone())
+                    .on_open_file(self.markdown_open_file(cx)),
                 )
         });
         let replies = (!nested && !comment.replies.is_empty()).then(|| {

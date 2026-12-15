@@ -14,6 +14,7 @@ mod auth;
 mod container;
 pub mod mcp;
 pub mod page;
+pub mod pdf;
 pub mod scripts;
 pub mod scripts_ext;
 #[cfg(target_os = "macos")]

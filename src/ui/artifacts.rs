@@ -353,7 +353,8 @@ impl BenCodeApp {
                     let markdown = crate::ui::transcript::markdown::AgentMarkdown::new(
                         SharedString::from(format!("artifact-md-{}", artifact.id)),
                         artifact.body.clone(),
-                    );
+                    )
+                    .on_open_file(self.markdown_open_file(cx));
                     let scroll = div()
                         .id("artifact-body")
                         .flex_1()

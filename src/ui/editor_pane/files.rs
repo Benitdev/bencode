@@ -59,6 +59,8 @@ pub fn detect_language(path: &str) -> &'static str {
         "css" | "scss" => "CSS",
         "sh" | "bash" | "zsh" => "Shell",
         "sql" => "SQL",
+        "csv" => "CSV",
+        "tsv" => "TSV",
         _ => "Plain text",
     }
 }
@@ -68,6 +70,12 @@ pub fn resolve_path(cwd: &str, path: &str) -> PathBuf {
     let candidate = Path::new(path);
     if crate::remote::is_remote(path) {
         return candidate.to_path_buf();
+    }
+    if !crate::remote::is_remote(cwd)
+        && let Some(rest) = path.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home).join(rest);
     }
     if candidate.is_absolute() {
         // An absolute path in a project on a machine is a path there.
@@ -107,6 +115,7 @@ pub fn count_lines(text: &str) -> usize {
 
 /// Reads a text file, refusing directories, oversized files, binaries and non-UTF-8.
 pub fn read_text_file(path: &Path, limit: u64) -> Result<String, ReadError> {
+    let lenient_encoding = super::csv_preview::is_csv_path(&path.to_string_lossy());
     if let Some(remote) = path.to_str().filter(|p| crate::remote::is_remote(p)) {
         let file = crate::remote::files::read(remote, limit + 1)
             .map_err(|e| ReadError::Io(e.to_string()))?;
@@ -115,7 +124,7 @@ pub fn read_text_file(path: &Path, limit: u64) -> Result<String, ReadError> {
         }
         check_size(file.meta.size, limit)?;
         check_size(file.bytes.0.len() as u64, limit)?;
-        return decode_text(file.bytes.0);
+        return decode_for_path(file.bytes.0, lenient_encoding);
     }
     let meta = fs::metadata(path).map_err(|e| ReadError::Io(e.to_string()))?;
     if !meta.is_file() {
@@ -124,7 +133,7 @@ pub fn read_text_file(path: &Path, limit: u64) -> Result<String, ReadError> {
     check_size(meta.len(), limit)?;
     let bytes = fs::read(path).map_err(|e| ReadError::Io(e.to_string()))?;
     check_size(bytes.len() as u64, limit)?;
-    decode_text(bytes)
+    decode_for_path(bytes, lenient_encoding)
 }
 
 fn check_size(bytes: u64, limit: u64) -> Result<(), ReadError> {
@@ -134,13 +143,82 @@ fn check_size(bytes: u64, limit: u64) -> Result<(), ReadError> {
     Ok(())
 }
 
-/// Decodes bytes as editable text.
+/// Decodes bytes as editable text, supporting UTF-8 and BOM-marked UTF-16.
 pub fn decode_text(bytes: Vec<u8>) -> Result<String, ReadError> {
+    decode_file_bytes(bytes, false)
+}
+
+fn decode_for_path(bytes: Vec<u8>, lenient_8bit: bool) -> Result<String, ReadError> {
+    if lenient_8bit {
+        decode_file_bytes(bytes, true)
+    } else {
+        decode_text(bytes)
+    }
+}
+
+fn decode_file_bytes(bytes: Vec<u8>, lenient_8bit: bool) -> Result<String, ReadError> {
+    if let Some(decoded) = decode_utf16_bom(&bytes) {
+        return decoded;
+    }
     let sniff = &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)];
     if sniff.contains(&0) {
         return Err(ReadError::Binary);
     }
-    String::from_utf8(bytes).map_err(|_| ReadError::NotUtf8)
+    match String::from_utf8(bytes) {
+        Ok(text) => Ok(text),
+        Err(err) if lenient_8bit => Ok(decode_lenient_8bit(err.as_bytes())),
+        Err(_) => Err(ReadError::NotUtf8),
+    }
+}
+
+/// Decodes UTF-16 LE (`FF FE`) or UTF-16 BE (`FE FF`) when a BOM is present.
+fn decode_utf16_bom(bytes: &[u8]) -> Option<Result<String, ReadError>> {
+    let (le, rest) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (true, rest),
+        [0xFE, 0xFF, rest @ ..] => (false, rest),
+        _ => return None,
+    };
+    let (chunks, remainder) = rest.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Some(Err(ReadError::NotUtf8));
+    }
+    let units = chunks.iter().map(|&pair| {
+        if le {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        }
+    });
+    let mut out = String::with_capacity(rest.len() / 2);
+    for ch in char::decode_utf16(units) {
+        match ch {
+            Ok(ch) => out.push(ch),
+            Err(_) => return Some(Err(ReadError::NotUtf8)),
+        }
+    }
+    Some(Ok(out))
+}
+
+/// Fallback for non-UTF-8 CSV/TSV exports (Windows-1252 / Latin-1 or UTF-8
+/// with stray invalid bytes).
+fn decode_lenient_8bit(bytes: &[u8]) -> String {
+    // Windows-1252 C1 range (0x80..=0x9F).
+    const CP1252: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            0x00..=0x7F => out.push(b as char),
+            0x80..=0x9F => out.push(CP1252[(b - 0x80) as usize]),
+            0xA0..=0xFF => out.push(b as char),
+        }
+    }
+    out
 }
 
 /// Writes through a sibling temp file and a rename, keeping the original's permissions.
@@ -308,6 +386,22 @@ mod tests {
     }
 
     #[test]
+    fn decode_supports_utf16_bom_and_lenient_csv() {
+        let utf16_le = vec![0xFF, 0xFE, b'a', 0, b',', 0, b'b', 0];
+        assert_eq!(decode_text(utf16_le).unwrap(), "a,b");
+
+        let utf16_be = vec![0xFE, 0xFF, 0, b'a', 0, b',', 0, b'b'];
+        assert_eq!(decode_text(utf16_be).unwrap(), "a,b");
+
+        let dir = temp_dir("csv-enc");
+        let csv = dir.join("export.csv");
+        // Windows-1252 euro sign (0x80) and accented e (0xE9).
+        fs::write(&csv, b"item,price\ncaf\xe9,\x8010\n").unwrap();
+        assert_eq!(read_text_file(&csv, 64).unwrap(), "item,price\ncafé,€10\n");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn helpers_resolve_paths_and_count_lines() {
         assert_eq!(
             resolve_path("/ws", "src/a.rs"),
@@ -318,5 +412,7 @@ mod tests {
         assert_eq!(count_lines(""), 1);
         assert_eq!(count_lines("a\nb\n"), 3);
         assert_eq!(detect_language("x.tsx"), "TypeScript");
+        assert_eq!(detect_language("items.csv"), "CSV");
+        assert_eq!(detect_language("items.tsv"), "TSV");
     }
 }

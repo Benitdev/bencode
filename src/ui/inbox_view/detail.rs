@@ -968,6 +968,7 @@ impl BenCodeApp {
                     source.clone(),
                 )
                 .selectable(self.inbox_seg_ctx(&key, block, view, cx))
+                .on_open_file(self.markdown_open_file(cx))
                 .into_any_element(),
                 None => div().into_any_element(),
             },
