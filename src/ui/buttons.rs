@@ -1,7 +1,7 @@
 //! Shared tooltips and copy buttons.
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
@@ -121,13 +121,17 @@ impl CopyButton {
     }
 }
 
+#[derive(Default)]
+struct CopyState {
+    copied: bool,
+    generation: u64,
+}
+
 impl RenderOnce for CopyButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| None::<Instant>);
+        let state = window.use_keyed_state(self.id.clone(), cx, |_, _| CopyState::default());
         let shown_for = self.shown_for;
-        let copied = state
-            .read(cx)
-            .is_some_and(|at| shown_for.is_none_or(|shown| at.elapsed() < shown));
+        let copied = state.read(cx).copied;
         let click = {
             let (text, on_copied) = (self.text.clone(), self.on_copied.clone());
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -136,15 +140,22 @@ impl RenderOnce for CopyButton {
                     return;
                 };
                 cx.write_to_clipboard(ClipboardItem::new_string(text));
-                state.update(cx, |at, cx| {
-                    *at = Some(Instant::now());
+                let generation = state.update(cx, |copy, cx| {
+                    copy.copied = true;
+                    copy.generation = copy.generation.wrapping_add(1);
                     cx.notify();
+                    copy.generation
                 });
                 if let Some(shown) = shown_for {
-                    let state = state.clone();
+                    let weak = state.downgrade();
                     cx.spawn(async move |cx| {
                         cx.background_executor().timer(shown).await;
-                        state.update(cx, |_, cx| cx.notify());
+                        let _ = weak.update(cx, |copy, cx| {
+                            if copy.generation == generation {
+                                copy.copied = false;
+                                cx.notify();
+                            }
+                        });
                     })
                     .detach();
                 }

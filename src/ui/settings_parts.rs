@@ -15,6 +15,30 @@ use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 /// `leading-relaxed`.
 const RELAXED: f32 = 1.625;
 
+/// Renders `text` as a Kit `LiveRegion` when `live_id` is set, or as a Kit
+/// `Label` otherwise, applying the exact `StyleRefinement` directly on it.
+fn live_or_label(
+    live_id: Option<gpui::ElementId>,
+    text: SharedString,
+    style: impl FnOnce(Div) -> Div,
+) -> AnyElement {
+    use gpui::Refineable as _;
+    let mut template = style(div());
+    let refined = std::mem::take(template.style());
+    match live_id {
+        Some(id) => {
+            let mut el = gpui::component::live_region::LiveRegion::new(id, text);
+            el.style().refine(&refined);
+            el.into_any_element()
+        }
+        None => {
+            let mut el = gpui::component::label::Label::new(text.clone()).id(text);
+            el.style().refine(&refined);
+            el.into_any_element()
+        }
+    }
+}
+
 /// MonoCode `PageHeader` over the page's groups.
 #[derive(IntoElement)]
 pub struct SettingsPage {
@@ -315,28 +339,14 @@ impl RenderOnce for SettingsRow {
                                     .items_baseline()
                                     .gap_2()
                                     .min_w_0()
-                                    .child(match self.live_id {
-                                        Some(id) => gpui::component::live_region::LiveRegion::new(
-                                            id, self.label,
-                                        )
-                                        .line_height(window.text_style().line_height)
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(Text::Md.px())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(fg)
-                                        .into_any_element(),
-                                        None => {
-                                            gpui::component::label::Label::new(self.label.clone())
-                                                .id(self.label)
-                                                .line_height(window.text_style().line_height)
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(Text::Md.px())
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .into_any_element()
-                                        }
-                                    })
+                                    .child(live_or_label(self.live_id, self.label, |el| {
+                                        el.line_height(window.text_style().line_height)
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(Text::Md.px())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(fg)
+                                    }))
                                     .children(self.aside.map(|aside| {
                                         div()
                                             .flex_none()
@@ -347,23 +357,12 @@ impl RenderOnce for SettingsRow {
                                     })),
                             )
                             .children(self.description.map(|text| {
-                                match self.live_description_id {
-                                    Some(id) => {
-                                        gpui::component::live_region::LiveRegion::new(id, text)
-                                            .mt_1()
-                                            .text_size(Text::Base.px())
-                                            .line_height(relative(RELAXED))
-                                            .text_color(description_color)
-                                            .into_any_element()
-                                    }
-                                    None => gpui::component::label::Label::new(text.clone())
-                                        .id(text)
-                                        .mt_1()
+                                live_or_label(self.live_description_id, text, |el| {
+                                    el.mt_1()
                                         .text_size(Text::Base.px())
                                         .line_height(relative(RELAXED))
                                         .text_color(description_color)
-                                        .into_any_element(),
-                                }
+                                })
                             })),
                     ),
             )
@@ -410,23 +409,19 @@ struct SettingsNote {
 impl RenderOnce for SettingsNote {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = cx.theme().colors.fg.ink(Ink::Muted);
-        match self.live_id {
-            Some(id) => gpui::component::live_region::LiveRegion::new(id, self.text)
-                .px_4()
-                .py(px(14.0))
-                .text_size(Text::Base.px())
-                .line_height(relative(RELAXED))
-                .text_color(color)
-                .into_any_element(),
-            None => div()
-                .px_4()
-                .py(px(14.0))
-                .text_size(Text::Base.px())
-                .line_height(relative(RELAXED))
-                .text_color(color)
-                .child(self.text)
-                .into_any_element(),
-        }
+        let content: AnyElement = match self.live_id {
+            Some(id) => {
+                gpui::component::live_region::LiveRegion::new(id, self.text).into_any_element()
+            }
+            None => self.text.into_any_element(),
+        };
+        div()
+            .px_4()
+            .py(px(14.0))
+            .text_size(Text::Base.px())
+            .line_height(relative(RELAXED))
+            .text_color(color)
+            .child(content)
     }
 }
 

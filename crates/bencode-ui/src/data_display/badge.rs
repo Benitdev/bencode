@@ -117,15 +117,13 @@ impl RenderOnce for Badge {
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// A short label for a kind, a topic or a filter: an optional icon, the label, and an x when it can be removed. It is never wider than its container; a long label ends in an ellipsis. With `on_click` it is a filter's toggle: outlined while off, tinted while `selected`.
+/// A short label for a kind, a topic or a filter: an optional avatar or color dot, the label, and an x when it can be removed. It is never wider than its container; a long label ends in an ellipsis. With `on_click` it is a filter's toggle: outlined while off, tinted while `selected`.
 #[derive(IntoElement)]
 pub struct Tag {
     id: ElementId,
     label: SharedString,
-    icon: Option<IconName>,
     avatar: Option<SharedString>,
     dot_color: Option<Hsla>,
-    tone: Tone,
     on_remove: Option<Handler>,
     on_click: Option<Handler>,
     selected: bool,
@@ -136,10 +134,8 @@ impl Tag {
         Self {
             id: id.into(),
             label: label.into(),
-            icon: None,
             avatar: None,
             dot_color: None,
-            tone: Tone::Neutral,
             on_remove: None,
             on_click: None,
             selected: false,
@@ -182,12 +178,13 @@ impl RenderOnce for Tag {
         let theme = cx.theme();
         let colors = &theme.colors;
         let toggle = self.on_click.is_some();
-        let (fill, text) = match self.tone {
-            Tone::Neutral if self.selected => (colors.selection, colors.fg),
+        let (fill, text) = if self.selected {
+            (colors.selection, colors.fg)
+        } else if toggle {
             // An off toggle is outlined, quieter than a tag that is on.
-            Tone::Neutral if toggle => (gpui::transparent_black(), colors.fg_muted),
-            Tone::Neutral => (colors.fg.fill(Fill::Line), colors.fg),
-            other => other.colors(colors),
+            (gpui::transparent_black(), colors.fg_muted)
+        } else {
+            (colors.fg.fill(Fill::Line), colors.fg)
         };
         let (remove, named) = (self.id.clone(), self.id.clone());
         let hover = colors.fg.fill(Fill::Hover);
@@ -219,13 +216,6 @@ impl RenderOnce for Tag {
             })
             .text_size(theme.text_size(TextSize::Sm))
             .text_color(text)
-            .when_some(self.icon, |tag, icon| {
-                tag.child(
-                    div()
-                        .flex_none()
-                        .child(Icon::new(icon).size(IconSize::Xs).color(text)),
-                )
-            })
             .when_some(self.avatar, |tag, name| {
                 let tone = tint(&name, colors);
                 let letters = initials(&name);

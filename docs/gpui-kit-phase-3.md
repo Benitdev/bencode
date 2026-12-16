@@ -1,8 +1,8 @@
 # GPUI Kit 1.0 in BenCode
 
-The empty Inbox shows Skeleton and ShimmerText throughout loading.
-With reduced motion, it shows only the static loading label.
-Existing rows stay visible on refresh.
+The empty Inbox shows Skeleton and ShimmerText on MarkLayer throughout loading
+so `Region::Surface` stays cached. With reduced motion, it shows only the static
+loading label. Existing rows stay visible on refresh.
 
 Agent status, subagent names, sidebar cards, rail labels and floating chat
 use Kit ShimmerText with a synchronized 1.8-second sweep. Cached regions
@@ -14,10 +14,11 @@ Run the isolated benchmark in [performance.md](performance.md) with
 that an animated label reached the layer before timing draws.
 
 Both copy actions share one in-app Notification ID. Load errors stay inline
-as Alerts so a toast timeout cannot hide a failure. Expanded CI jobs use a
-Table for all steps. The BarChart compares steps with usable timestamps in
-execution order, including zero durations. It needs two measurements and at
-least one positive value. Hover a bar for the step name and seconds.
+as Alerts so a toast timeout cannot hide a failure. Expanded CI jobs keep
+BenCode's glass step rows and use Kit's BarChart to compare steps with usable
+timestamps in execution order, including zero durations. It needs two
+measurements and at least one positive value. Hover a bar for the step name and
+seconds.
 
 ## Larger components
 

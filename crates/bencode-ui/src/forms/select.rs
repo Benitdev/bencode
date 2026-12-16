@@ -27,6 +27,7 @@ pub(crate) struct Picker {
     pub highlighted: usize,
     pub anchor: Bounds<Pixels>,
     scroll: Option<VirtualListScrollHandle>,
+    sizes: Rc<Vec<gpui::Size<Pixels>>>,
     pub revealed: Option<usize>,
     /// What a long list is filtered by, typed while it is open.
     pub query: String,
@@ -65,6 +66,13 @@ impl Picker {
         }
         scroll.clone()
     }
+
+    pub fn sizes(&mut self, count: usize, height: Pixels) -> Rc<Vec<gpui::Size<Pixels>>> {
+        if self.sizes.len() != count || self.sizes.first().is_some_and(|s| s.height != height) {
+            self.sizes = Rc::new(vec![gpui::size(gpui::px(0.0), height); count]);
+        }
+        self.sizes.clone()
+    }
 }
 
 /// Sizes an invisible layer to its parent and records the bounds in `state`.
@@ -84,7 +92,7 @@ pub(crate) fn measure_anchor(state: Entity<Picker>) -> impl IntoElement {
 }
 
 /// Up, Down, Home and End over `rows` from `at`; `None` for other keys.
-pub(crate) fn moved(event: &KeyDownEvent, rows: &[Choice], at: usize) -> Option<usize> {
+fn moved(event: &KeyDownEvent, rows: &[Choice], at: usize) -> Option<usize> {
     let last = rows.len().checked_sub(1)?;
     match event.keystroke.key.as_str() {
         "down" => Some(step(rows, at, 1)),
@@ -238,8 +246,94 @@ pub(crate) fn filtered_choices(
 
 /// A long list's filter: a text field of its own, so an input method
 /// (Vietnamese Telex, say) composes in it as anywhere else.
-pub(crate) struct Filter {
-    pub input: Entity<TextInput>,
+struct Filter {
+    input: Entity<TextInput>,
+}
+
+/// Keyed filter field shared by `Select` and `MultiSelect` when a list exceeds
+/// [`SEARCHABLE`].
+pub(crate) fn filter_input(
+    id: &ElementId,
+    searchable: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<TextInput>> {
+    searchable.then(|| {
+        window
+            .use_keyed_state((id.clone(), "filter"), cx, |window, cx| Filter {
+                input: cx.new(|cx| {
+                    TextInput::new(window, cx).placeholder(i18n::text(cx, "select.filter", &[]))
+                }),
+            })
+            .read(cx)
+            .input
+            .clone()
+    })
+}
+
+/// Builds the popup's search header when `open` and a `filter` field is active.
+pub(crate) fn filter_header(
+    filter: Option<&Entity<TextInput>>,
+    open: bool,
+    picker: &Entity<Picker>,
+    rows: &Rc<Vec<Choice>>,
+    on_enter: &Pick,
+    on_escape: &Run,
+    cx: &App,
+) -> Option<AnyElement> {
+    filter.filter(|_| open).map(|input| {
+        let (walk_picker, walk_rows) = (picker.clone(), rows.clone());
+        let (enter_picker, enter_pick) = (picker.clone(), on_enter.clone());
+        let escape = on_escape.clone();
+        filter_row(
+            input,
+            move |by, _, cx| {
+                if walk_rows.is_empty() {
+                    return;
+                }
+                let at = walk_picker.read(cx).highlighted.min(walk_rows.len() - 1);
+                Picker::show(&walk_picker, true, step(&walk_rows, at, by), cx);
+            },
+            move |window, cx| {
+                let at = enter_picker.read(cx).highlighted;
+                enter_pick(at, window, cx);
+            },
+            move |window, cx| escape(window, cx),
+            cx,
+        )
+    })
+}
+
+/// Common open/arrow/enter/escape key handling shared by `Select` and `MultiSelect`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_picker_key(
+    event: &KeyDownEvent,
+    open: bool,
+    picker: &Entity<Picker>,
+    rows: &[Choice],
+    on_open: &Run,
+    on_enter: &Pick,
+    on_close: &Run,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let at = picker.read(cx).highlighted;
+    let key = event.keystroke.key.as_str();
+    if !open {
+        if matches!(key, "down" | "up" | "enter" | "space") {
+            cx.stop_propagation();
+            on_open(window, cx);
+        }
+    } else if let Some(to) = moved(event, rows, at) {
+        cx.stop_propagation();
+        Picker::show(picker, true, to, cx);
+    } else if matches!(key, "enter" | "space") {
+        cx.stop_propagation();
+        on_enter(at, window, cx);
+    } else if key == "escape" {
+        cx.stop_propagation();
+        on_close(window, cx);
+    }
 }
 
 /// Whether `filter` holds the keyboard. Its keys reach the trigger too, and
@@ -251,7 +345,7 @@ pub(crate) fn typing_in(filter: Option<&Entity<TextInput>>, window: &Window, cx:
 /// The filter row atop a long list: the search icon and the field, which
 /// has the keyboard while the list is open. Up and Down walk the list,
 /// Enter picks, Escape closes; the field keeps the rest.
-pub(crate) fn filter_row(
+fn filter_row(
     filter: &Entity<TextInput>,
     walk: impl Fn(isize, &mut Window, &mut App) + 'static,
     enter: impl Fn(&mut Window, &mut App) + 'static,
@@ -326,18 +420,7 @@ pub(crate) fn listing(
     let picker = window.use_keyed_state((id.clone(), "picker"), cx, |_, _| Picker::default());
     // A long list filters through a field of its own.
     let all = rows;
-    let searchable = all.len() > SEARCHABLE;
-    let filter = searchable.then(|| {
-        window
-            .use_keyed_state((id.clone(), "filter"), cx, |window, cx| Filter {
-                input: cx.new(|cx| {
-                    TextInput::new(window, cx).placeholder(i18n::text(cx, "select.filter", &[]))
-                }),
-            })
-            .read(cx)
-            .input
-            .clone()
-    });
+    let filter = filter_input(id, all.len() > SEARCHABLE, window, cx);
     let filter_focused = typing_in(filter.as_ref(), window, cx);
     if picker.read(cx).open && !focus.is_focused(window) && !filter_focused {
         log::info!("list {id:?}: closed on blur");
@@ -360,12 +443,21 @@ pub(crate) fn listing(
     if picker.read(cx).highlighted >= rows.len() {
         picker.update(cx, |picker, _| picker.highlighted = start);
     }
-    let (open, highlighted, anchor, scroll) = picker.update(cx, |picker, _| {
+    let row_height = cx
+        .theme()
+        .control_height(ControlSize::Md)
+        .to_pixels(window.rem_size());
+    let (open, highlighted, anchor, scroll, sizes) = picker.update(cx, |picker, _| {
         (
             picker.open,
             picker.highlighted,
             picker.anchor,
             picker.scroll(filter.is_some()),
+            if filter.is_some() {
+                picker.sizes(rows.len(), row_height)
+            } else {
+                Rc::default()
+            },
         )
     });
     let pick: Pick = {
@@ -418,27 +510,15 @@ pub(crate) fn listing(
         open_list,
         close_list.clone(),
     );
-    let header = filter.as_ref().filter(|_| open).map(|input| {
-        let (walk_picker, walk_rows) = (picker.clone(), rows.clone());
-        let (enter_picker, enter_pick) = (picker.clone(), pick.clone());
-        let escape = close_list.clone();
-        filter_row(
-            input,
-            move |by, _, cx| {
-                if walk_rows.is_empty() {
-                    return;
-                }
-                let at = walk_picker.read(cx).highlighted.min(walk_rows.len() - 1);
-                Picker::show(&walk_picker, true, step(&walk_rows, at, by), cx);
-            },
-            move |window, cx| {
-                let at = enter_picker.read(cx).highlighted;
-                enter_pick(at, window, cx);
-            },
-            move |window, cx| escape(window, cx),
-            cx,
-        )
-    });
+    let header = filter_header(
+        filter.as_ref(),
+        open,
+        &picker,
+        &rows,
+        &pick,
+        &close_list,
+        cx,
+    );
     trigger
         .aria_expanded(open)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
@@ -452,25 +532,17 @@ pub(crate) fn listing(
             if typing_in(filtering.as_ref(), window, cx) {
                 return;
             }
-            let at = keys.read(cx).highlighted;
-            let key = event.keystroke.key.as_str();
-            if !open {
-                if matches!(key, "down" | "up" | "enter" | "space") {
-                    cx.stop_propagation();
-                    key_open(window, cx);
-                }
-                return;
-            }
-            if let Some(to) = moved(event, &keyed_rows, at) {
-                cx.stop_propagation();
-                Picker::show(&keys, true, to, cx);
-            } else if matches!(key, "enter" | "space") {
-                cx.stop_propagation();
-                enter(at, window, cx);
-            } else if key == "escape" {
-                cx.stop_propagation();
-                key_close(window, cx);
-            }
+            handle_picker_key(
+                event,
+                open,
+                &keys,
+                &keyed_rows,
+                &key_open,
+                &enter,
+                &key_close,
+                window,
+                cx,
+            );
         })
         .child(measure_anchor(picker))
         .when(open, |trigger| {
@@ -484,6 +556,7 @@ pub(crate) fn listing(
                     pick,
                     dismiss: Some(Rc::new(move |window, cx| close_list(window, cx))),
                     scroll,
+                    sizes,
                     filter,
                     header,
                     empty: Some(i18n::text(cx, "select.no_matches", &[])),
@@ -662,6 +735,7 @@ impl Select {
 mod searchable {
     use super::*;
     use gpui::component::{
+        Sizable as _, Size,
         combobox::{Combobox, ComboboxEvent, ComboboxState},
         searchable_list::{SearchableListItem, SearchableVec},
     };
@@ -739,7 +813,13 @@ mod searchable {
                 }
                 binding.combo.clone()
             });
+            let size = match select.size {
+                ControlSize::Sm => Size::Small,
+                ControlSize::Md => Size::Medium,
+                ControlSize::Lg => Size::Large,
+            };
             Combobox::new(&combo)
+                .with_size(size)
                 .w_full()
                 .disabled(select.disabled)
                 .highlight_matches(true)

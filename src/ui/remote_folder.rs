@@ -154,10 +154,7 @@ impl BenCodeApp {
                         });
                         gpui::component::h_flex()
                             .id(("remote-folder", ix))
-                            .tooltip(move |window, cx| {
-                                gpui::component::tooltip::Tooltip::new(path.clone())
-                                    .build(window, cx)
-                            })
+                            .tooltip(bencode_ui::primitives::Tooltip::text(path))
                             .gap_2()
                             .px_2()
                             .h(px(32.0))

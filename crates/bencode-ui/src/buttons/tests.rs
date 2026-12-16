@@ -126,3 +126,47 @@ fn a_choice_missing_from_its_segments_marks_none(cx: &mut TestAppContext) {
         "no thumb marks a choice"
     );
 }
+
+#[gpui::test]
+fn toggles_activate_once_on_space_and_enter(cx: &mut TestAppContext) {
+    use super::Toggles;
+
+    struct Days {
+        root: FocusHandle,
+        mon: bool,
+        events: Vec<bool>,
+    }
+
+    impl Render for Days {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = cx.entity();
+            FocusScope::new(&self.root).root().size_full().child(
+                Toggles::new("days")
+                    .option("mon", "Mon", self.mon)
+                    .on_toggle(move |_, next, _, cx| {
+                        view.update(cx, |days, cx| {
+                            days.mon = next;
+                            days.events.push(next);
+                            cx.notify();
+                        });
+                    }),
+            )
+        }
+    }
+
+    cx.update(crate::init_for_tests);
+    let (view, cx) = cx.add_window_view(|_, cx| Days {
+        root: cx.focus_handle(),
+        mon: false,
+        events: Vec::new(),
+    });
+    let root = view.read_with(cx, |days, _| days.root.clone());
+    cx.update(|window, cx| window.focus(&root, cx));
+    press("tab", cx);
+    press("space", cx);
+    press("enter", cx);
+    view.read_with(cx, |days, _| {
+        assert_eq!(days.events, [true, false]);
+        assert!(!days.mon);
+    });
+}

@@ -262,6 +262,8 @@ pub(crate) struct Popup {
     pub pick: Pick,
     pub dismiss: Option<Run>,
     pub scroll: VirtualListScrollHandle,
+    /// Cached row sizes for searchable virtualized menus.
+    pub sizes: Rc<Vec<gpui::Size<Pixels>>>,
     pub filter: Option<Entity<super::TextInput>>,
     /// Drawn above the rows, outside their scroll (a long select's filter).
     pub header: Option<AnyElement>,
@@ -313,12 +315,11 @@ impl Popup {
             let height = theme
                 .control_height(ControlSize::Md)
                 .to_pixels(window.rem_size());
-            let sizes = Rc::new(vec![gpui::size(px(0.), height); count]);
             rows.h(height * count as f32).child(
                 v_virtual_list(
                     input,
                     (self.id.clone(), "choices"),
-                    sizes,
+                    self.sizes,
                     move |_, range, _, cx| {
                         range
                             .map(|ix| {

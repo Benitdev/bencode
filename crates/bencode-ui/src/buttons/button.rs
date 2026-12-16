@@ -3,21 +3,15 @@ use gpui::component::{
     button::{Button as KitButton, ButtonCustomVariant, ButtonVariants},
 };
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
-    MouseButton, RenderOnce, SharedString, Window, div, prelude::*, transparent_black,
+    AnyElement, App, ClickEvent, ElementId, FontWeight, Hsla, IntoElement, MouseButton, RenderOnce,
+    SharedString, Window, div, prelude::*, transparent_black,
 };
 
 use crate::{
     motion::Spinner,
     primitives::{FocusRing, Icon, IconName},
-    theme::{
-        ActiveTheme, ControlSize, Fill, IconSize, Mix, Palette, Platform, Radius, TextSize,
-        Tone as _,
-    },
-    typography::{
-        Ellipsis,
-        keys::{keystroke, keystroke_labels},
-    },
+    theme::{ActiveTheme, ControlSize, Fill, IconSize, Mix, Palette, Radius, TextSize, Tone as _},
+    typography::Ellipsis,
 };
 
 pub(crate) type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
@@ -126,26 +120,18 @@ pub(crate) enum Slot {
     Last,
 }
 
-/// A keystroke in gpui key syntax as `platform` spells it: `⌘S`, or `Ctrl+S`.
-pub(crate) fn shortcut_text(source: &str, platform: Platform) -> String {
-    let glue = if platform == Platform::Mac { "" } else { "+" };
-    keystroke_labels(&keystroke(source, platform), platform).join(glue)
-}
-
 #[derive(IntoElement)]
 pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Option<IconName>,
     trailing_icon: Option<IconName>,
-    shortcut: Option<SharedString>,
     variant: ButtonVariant,
     size: ControlSize,
     disabled: bool,
     loading: bool,
     loading_icon: Option<LoadingIcon>,
     full_width: bool,
-    focus: Option<FocusHandle>,
     pub(crate) slot: Option<Slot>,
     on_click: Option<ClickHandler>,
 }
@@ -157,14 +143,12 @@ impl Button {
             label: label.into(),
             icon: None,
             trailing_icon: None,
-            shortcut: None,
             variant: ButtonVariant::default(),
             size: ControlSize::default(),
             disabled: false,
             loading: false,
             loading_icon: None,
             full_width: false,
-            focus: None,
             slot: None,
             on_click: None,
         }
@@ -234,8 +218,6 @@ impl RenderOnce for Button {
         let link = self.variant == ButtonVariant::Link;
         let icon = |name| Icon::new(name).size(icon_size).color(tone.fg);
         let radius = theme.radius(Radius::Md);
-        let platform = cx.theme().platform;
-        let hint = self.shortcut.map(|source| shortcut_text(&source, platform));
         let spinner = (self.id.clone(), "spinner");
         let name = self.label.clone();
         let parts = div()
@@ -248,16 +230,7 @@ impl RenderOnce for Button {
             .when(!self.label.is_empty(), |el| {
                 el.child(div().min_w_0().child(Ellipsis::new(self.label)))
             })
-            .when_some(self.trailing_icon, |el, name| el.child(icon(name)))
-            .when_some(hint, |el, hint| {
-                el.child(
-                    div()
-                        .pl_1()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(tone.fg.opacity(0.55))
-                        .child(hint),
-                )
-            });
+            .when_some(self.trailing_icon, |el, name| el.child(icon(name)));
 
         KitButton::new(self.id)
             .custom(
@@ -319,10 +292,6 @@ impl RenderOnce for Button {
                         .when(!self.loading, |el| el.opacity(0.45))
                         .cursor_not_allowed();
                 }
-                let el = match &self.focus {
-                    Some(handle) => el.track_focus(handle),
-                    None => el,
-                };
                 if self.loading {
                     return el.focus_ring(cx).on_mouse_down(MouseButton::Left, claim);
                 }
@@ -335,7 +304,7 @@ impl RenderOnce for Button {
 }
 
 /// A button answers its own press: no focus moves, no text selection starts.
-fn claim(_: &gpui::MouseDownEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
+pub(crate) fn claim(_: &gpui::MouseDownEvent, window: &mut gpui::Window, cx: &mut gpui::App) {
     window.prevent_default();
     crate::selection::claim_press(cx);
 }

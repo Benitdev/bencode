@@ -24,7 +24,7 @@ use crate::ui::tokens::Text;
 
 impl BenCodeApp {
     /// The pane's active file: toolbar, disk conflict and editor.
-    pub(crate) fn render_editor_file(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_editor_file(&self, cx: &mut Context<Self>) -> impl IntoElement {
         gpui::component::v_flex()
             .flex_1()
             .min_h_0()

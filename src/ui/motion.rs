@@ -29,6 +29,27 @@ pub(super) fn shimmer_text(text: impl Into<gpui::SharedString>, cx: &App) -> Any
     })
 }
 
+/// Kit animates the skeleton on the mark layer so cached regions stay asleep.
+pub(super) fn skeleton(height: gpui::Pixels, cx: &App) -> AnyElement {
+    use crate::ui::tokens::{Fill, Tone as _};
+    use bencode_ui::theme::ActiveTheme;
+
+    let placeholder = gpui::div().w_full().h(height).rounded_sm().bg(cx
+        .theme()
+        .colors
+        .fg
+        .fill(Fill::Strong));
+    if crate::ui::spinner::still(cx) {
+        return placeholder.into_any_element();
+    }
+    crate::ui::marks::animated_mark(placeholder.into_any_element(), move |_| {
+        gpui::component::skeleton::Skeleton::new()
+            .h(height)
+            .rounded_sm()
+            .into_any_element()
+    })
+}
+
 /// Lift a dialog into place once. Keep the same key as its contents update.
 pub(super) fn dialog(
     card: impl Styled + IntoElement + 'static,
