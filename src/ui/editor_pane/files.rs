@@ -113,8 +113,65 @@ pub fn count_lines(text: &str) -> usize {
     text.bytes().filter(|b| *b == b'\n').count() + 1
 }
 
-/// Reads a text file, refusing directories, oversized files, binaries and non-UTF-8.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Encoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+    Windows1252,
+}
+
+impl Encoding {
+    pub(super) fn encode(self, text: &str) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Utf8 => Ok(text.as_bytes().to_vec()),
+            Self::Utf16Le | Self::Utf16Be => Ok(std::iter::once(0xfeff)
+                .chain(text.encode_utf16())
+                .flat_map(|unit| {
+                    if self == Self::Utf16Le {
+                        unit.to_le_bytes()
+                    } else {
+                        unit.to_be_bytes()
+                    }
+                })
+                .collect()),
+            Self::Windows1252 => {
+                let mut bytes = Vec::with_capacity(text.len());
+                for ch in text.chars() {
+                    let byte = match ch as u32 {
+                        0..=127 | 160..=255 => ch as u8,
+                        _ => CP1252.iter().position(|&c| c == ch)
+                            .map(|i| i as u8 + 128)
+                            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData,
+                                format!("Cannot save {ch:?} in Windows-1252. Convert the file to UTF-8 first.")))?,
+                    };
+                    bytes.push(byte);
+                }
+                if !bytes.is_ascii()
+                    && (bytes.starts_with(&[255, 254])
+                        || bytes.starts_with(&[254, 255])
+                        || has_utf8_sequence(&bytes))
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Ambiguous Windows-1252 encoding. Convert the file to UTF-8 first.",
+                    ));
+                }
+                Ok(bytes)
+            }
+        }
+    }
+}
+
+fn has_utf8_sequence(bytes: &[u8]) -> bool {
+    bytes.utf8_chunks().any(|chunk| !chunk.valid().is_ascii())
+}
+
 pub fn read_text_file(path: &Path, limit: u64) -> Result<String, ReadError> {
+    read_encoded(path, limit).map(|(text, _)| text)
+}
+
+pub(super) fn read_encoded(path: &Path, limit: u64) -> Result<(String, Encoding), ReadError> {
     let lenient_encoding = super::csv_preview::is_csv_path(&path.to_string_lossy());
     if let Some(remote) = path.to_str().filter(|p| crate::remote::is_remote(p)) {
         let file = crate::remote::files::read(remote, limit + 1)
@@ -143,30 +200,30 @@ fn check_size(bytes: u64, limit: u64) -> Result<(), ReadError> {
     Ok(())
 }
 
-/// Decodes bytes as editable text, supporting UTF-8 and BOM-marked UTF-16.
-pub fn decode_text(bytes: Vec<u8>) -> Result<String, ReadError> {
-    decode_file_bytes(bytes, false)
+#[cfg(test)]
+fn decode_text(bytes: Vec<u8>) -> Result<String, ReadError> {
+    decode_for_path(bytes, false).map(|(text, _)| text)
 }
 
-fn decode_for_path(bytes: Vec<u8>, lenient_8bit: bool) -> Result<String, ReadError> {
-    if lenient_8bit {
-        decode_file_bytes(bytes, true)
-    } else {
-        decode_text(bytes)
-    }
-}
-
-fn decode_file_bytes(bytes: Vec<u8>, lenient_8bit: bool) -> Result<String, ReadError> {
+fn decode_for_path(bytes: Vec<u8>, lenient_8bit: bool) -> Result<(String, Encoding), ReadError> {
     if let Some(decoded) = decode_utf16_bom(&bytes) {
-        return decoded;
+        let encoding = if bytes[0] == 255 {
+            Encoding::Utf16Le
+        } else {
+            Encoding::Utf16Be
+        };
+        return decoded.map(|text| (text, encoding));
     }
     let sniff = &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)];
     if sniff.contains(&0) {
         return Err(ReadError::Binary);
     }
     match String::from_utf8(bytes) {
-        Ok(text) => Ok(text),
-        Err(err) if lenient_8bit => Ok(decode_lenient_8bit(err.as_bytes())),
+        Ok(text) => Ok((text, Encoding::Utf8)),
+        // A damaged UTF-8 export must not be silently reinterpreted as Windows-1252.
+        Err(err) if lenient_8bit && !has_utf8_sequence(err.as_bytes()) => {
+            Ok((decode_lenient_8bit(err.as_bytes()), Encoding::Windows1252))
+        }
         Err(_) => Err(ReadError::NotUtf8),
     }
 }
@@ -199,17 +256,14 @@ fn decode_utf16_bom(bytes: &[u8]) -> Option<Result<String, ReadError>> {
     Some(Ok(out))
 }
 
-/// Fallback for non-UTF-8 CSV/TSV exports (Windows-1252 / Latin-1 or UTF-8
-/// with stray invalid bytes).
+// Windows-1252 C1 range (0x80..=0x9F).
+const CP1252: [char; 32] = [
+    '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}', '\u{017D}', '\u{008F}',
+    '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}', '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+];
 fn decode_lenient_8bit(bytes: &[u8]) -> String {
-    // Windows-1252 C1 range (0x80..=0x9F).
-    const CP1252: [char; 32] = [
-        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
-        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
-        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
-        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
-        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
-    ];
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
         match b {
@@ -222,9 +276,10 @@ fn decode_lenient_8bit(bytes: &[u8]) -> String {
 }
 
 /// Writes through a sibling temp file and a rename, keeping the original's permissions.
-pub fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
+pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let contents = contents.as_ref();
     if let Some(remote) = path.to_str().filter(|p| crate::remote::is_remote(p)) {
-        return crate::remote::files::write(remote, contents.as_bytes());
+        return crate::remote::files::write(remote, contents);
     }
     let target = match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(path)?,
@@ -254,9 +309,13 @@ pub fn atomic_write(path: &Path, contents: &str) -> io::Result<()> {
     result
 }
 
-fn write_temp(temp: &Path, contents: &str, permissions: Option<fs::Permissions>) -> io::Result<()> {
+fn write_temp(
+    temp: &Path,
+    contents: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> io::Result<()> {
     let mut file = File::create_new(temp)?;
-    file.write_all(contents.as_bytes())?;
+    file.write_all(contents)?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions)?;
     }
@@ -414,5 +473,33 @@ mod tests {
         assert_eq!(detect_language("x.tsx"), "TypeScript");
         assert_eq!(detect_language("items.csv"), "CSV");
         assert_eq!(detect_language("items.tsv"), "TSV");
+    }
+    #[test]
+    fn editor_saves_original_encoding_and_refuses_lossy_changes() {
+        use super::super::{disk_sync::content_hash, save_unless_changed};
+        let dir = temp_dir("roundtrip");
+        let file = dir.join("prices.csv");
+        for encoding in [Encoding::Utf16Le, Encoding::Utf16Be, Encoding::Utf8] {
+            let before = "name\nTiếng Việt 🎵";
+            let after = "name\nTiếng Việt 🎵 mới";
+            fs::write(&file, encoding.encode(before).unwrap()).unwrap();
+            assert!(save_unless_changed(&file, after, content_hash(before)).is_ok());
+            assert_eq!(
+                read_encoded(&file, 1024).unwrap(),
+                (after.to_owned(), encoding)
+            );
+        }
+        fs::write(&file, b"caf\xe9,\x8010").unwrap();
+        assert!(save_unless_changed(&file, "café,€20", content_hash("café,€10")).is_ok());
+        assert_eq!(fs::read(&file).unwrap(), b"caf\xe9,\x8020");
+        assert!(save_unless_changed(&file, "café,🎵", content_hash("café,€20")).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"caf\xe9,\x8020");
+
+        let mixed = ["Tiếng Việt".as_bytes(), &[0xff]].concat();
+        fs::write(&file, &mixed).unwrap();
+        assert_eq!(read_text_file(&file, 1024), Err(ReadError::NotUtf8));
+        assert!(save_unless_changed(&file, "overwrite", content_hash("café,€20")).is_err());
+        assert_eq!(fs::read(&file).unwrap(), mixed);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

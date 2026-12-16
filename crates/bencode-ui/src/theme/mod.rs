@@ -111,6 +111,7 @@ impl Theme {
         let font = theme.font_family.clone();
         let mono = theme.mono_family.clone();
         let radius = theme.radius(Radius::Md).to_pixels(gpui::px(16.0));
+        let radius_lg = theme.radius(Radius::Lg).to_pixels(gpui::px(16.0));
         if KitTheme::global(cx).mode != mode {
             KitTheme::change(mode, None, cx);
         }
@@ -118,6 +119,7 @@ impl Theme {
             kit.font_family = font;
             kit.mono_font_family = mono;
             kit.radius = radius;
+            kit.radius_lg = radius_lg;
             let c = &mut kit.colors;
             // The shell paints the background, including the native glass.
             c.background = gpui::transparent_black();
@@ -134,13 +136,32 @@ impl Theme {
             c.secondary_hover = colors.hover;
             c.secondary_active = colors.active;
             c.ring = colors.focus;
+            c.caret = colors.accent;
+            c.selection = colors.selection;
             c.accent = colors.selection;
             c.accent_foreground = colors.fg;
             c.popover = colors.overlay;
             c.popover_foreground = colors.fg;
+            c.link = colors.link;
             c.danger = colors.danger;
+            c.danger_foreground = colors.on_accent;
+            c.info = colors.info;
+            c.info_foreground = colors.on_accent;
+            c.success = colors.success;
+            c.success_foreground = colors.on_accent;
+            c.warning = colors.warning;
+            c.warning_foreground = colors.on_accent;
+            c.progress_bar = colors.accent;
+            c.skeleton = colors.fg.fill(Fill::Strong);
             c.switch = colors.border_strong;
             c.switch_thumb = colors.on_accent;
+            c.list = gpui::transparent_black();
+            c.list_head = gpui::transparent_black();
+            c.list_even = gpui::transparent_black();
+            c.list_hover = colors.hover;
+            c.list_active = colors.selection;
+            c.list_active_border = colors.focus;
+            c.list_highlight_foreground = colors.accent;
             // Kit's defaults are an opaque white/near-black sheet; tables sit
             // on BenCode's glass like every other block.
             c.table = gpui::transparent_black();
@@ -234,5 +255,39 @@ impl Theme {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use gpui::component::{Theme as KitTheme, ThemeMode};
+
+    use super::*;
+
+    #[gpui::test]
+    fn sync_components_maps_semantic_tokens_for_both_modes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Theme::init(cx);
+            for (mode, expected) in [
+                (Mode::Light, ThemeMode::Light),
+                (Mode::Dark, ThemeMode::Dark),
+            ] {
+                Theme::set_mode_now(mode, cx);
+                let colors = cx.theme().colors.clone();
+                let kit = KitTheme::global(cx);
+                assert_eq!(kit.mode, expected);
+                assert_eq!(kit.colors.info, colors.info);
+                assert_eq!(kit.colors.success, colors.success);
+                assert_eq!(kit.colors.warning, colors.warning);
+                assert_eq!(kit.colors.danger, colors.danger);
+                assert_eq!(kit.colors.link, colors.link);
+                assert_eq!(kit.colors.caret, colors.accent);
+                assert_eq!(kit.colors.selection, colors.selection);
+                assert_eq!(kit.colors.progress_bar, colors.accent);
+                assert_eq!(kit.colors.skeleton, colors.fg.fill(Fill::Strong));
+                assert_eq!(kit.colors.list, gpui::transparent_black());
+            }
+        });
     }
 }

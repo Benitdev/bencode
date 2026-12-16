@@ -11,7 +11,6 @@ pub struct Switch {
     id: ElementId,
     on: bool,
     label: Option<SharedString>,
-    name: Option<SharedString>,
     disabled: bool,
     on_change: Option<OnFlag>,
 }
@@ -22,7 +21,6 @@ impl Switch {
             id: id.into(),
             on,
             label: None,
-            name: None,
             disabled: false,
             on_change: None,
         }
@@ -53,7 +51,6 @@ impl RenderOnce for Switch {
             .with_size(Size::Small)
             .color(theme.colors.accent)
             .text_size(theme.text_size(TextSize::Base))
-            .when_some(self.name, |row, name| row.accessibility_label(name))
             .when_some(self.label, |row, label| row.label(label))
             .when_some(self.on_change, |row, change| {
                 row.on_change(move |on, window, cx| change(*on, window, cx))

@@ -4,12 +4,12 @@ use gpui::component::{
 };
 use gpui::{
     App, ClickEvent, DefiniteLength, ElementId, Hsla, IntoElement, MouseButton, RenderOnce,
-    SharedString, Window, prelude::*,
+    SharedString, Window, div, prelude::*,
 };
 
-use super::button::{ButtonVariant, ClickHandler, LoadingIcon, label_size, tone};
+use super::button::{ButtonVariant, ClickHandler, LoadingIcon, claim, label_size, tone};
 use crate::{
-    primitives::{FocusRing, Icon},
+    primitives::{FocusRing, Icon, Tooltip},
     theme::{ActiveTheme, ControlSize, Fill, IconSize, Ink, Radius, Tone as _},
 };
 
@@ -156,10 +156,11 @@ impl RenderOnce for IconButton {
                 .into_any_element(),
         };
 
-        KitButton::new(self.id)
+        let tip_id = self.tooltip.is_some().then(|| (self.id.clone(), "tip"));
+        let button = KitButton::new(self.id)
             .custom(
                 ButtonCustomVariant::new(cx)
-                    .color(tone.bg)
+                    .color(bg)
                     .foreground(tone.fg)
                     .hover(if self.active && self.variant == ButtonVariant::Ghost {
                         bg
@@ -179,7 +180,6 @@ impl RenderOnce for IconButton {
             .border_1()
             .border_color(tone.border)
             .child(glyph)
-            .when_some(self.tooltip, |el, text| el.tooltip(text))
             .map(|el| {
                 if self.disabled {
                     return el
@@ -188,11 +188,17 @@ impl RenderOnce for IconButton {
                 }
                 el.cursor_pointer()
                     .focus_ring(cx)
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        crate::selection::claim_press(cx);
-                    })
+                    .on_mouse_down(MouseButton::Left, claim)
                     .when_some(self.on_click, |el, handler| el.on_click(handler))
-            })
+            });
+        match (tip_id, self.tooltip) {
+            (Some(id), Some(text)) => div()
+                .id(id)
+                .flex_none()
+                .tooltip(Tooltip::text(text))
+                .child(button)
+                .into_any_element(),
+            _ => button.into_any_element(),
+        }
     }
 }

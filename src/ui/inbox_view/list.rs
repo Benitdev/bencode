@@ -46,7 +46,6 @@ struct LoadingInbox;
 
 impl gpui::RenderOnce for LoadingInbox {
     fn render(self, _: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        use gpui::component::{shimmer::ShimmerText, skeleton::Skeleton};
         let wrap = gpui::component::v_flex()
             .p_3()
             .gap_2()
@@ -65,8 +64,8 @@ impl gpui::RenderOnce for LoadingInbox {
                 .size_0()
                 .overflow_hidden(),
         )
-        .child(ShimmerText::new("Loading…"))
-        .child(Skeleton::new().h(px(12.)).rounded_sm())
+        .child(crate::ui::motion::shimmer_text("Loading…", cx))
+        .child(crate::ui::motion::skeleton(px(12.), cx))
     }
 }
 

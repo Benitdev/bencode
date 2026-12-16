@@ -2,7 +2,6 @@ use std::rc::Rc;
 
 use super::{Choice, options::OnFlag};
 use crate::theme::{ActiveTheme, TextSize};
-use gpui::component::Disableable;
 use gpui::{
     App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
     prelude::*,
@@ -29,7 +28,6 @@ pub struct Checkbox {
     id: ElementId,
     state: CheckState,
     label: Option<SharedString>,
-    disabled: bool,
     on_change: Option<OnFlag>,
 }
 
@@ -39,7 +37,6 @@ impl Checkbox {
             id: id.into(),
             state: state.into(),
             label: None,
-            disabled: false,
             on_change: None,
         }
     }
@@ -61,7 +58,6 @@ impl RenderOnce for Checkbox {
         gpui::component::checkbox::Checkbox::new(self.id)
             .checked(self.state == CheckState::On)
             .indeterminate(self.state == CheckState::Mixed)
-            .disabled(self.disabled)
             .gap_2()
             .text_size(cx.theme().text_size(TextSize::Base))
             .when_some(self.label, |row, label| {

@@ -6,7 +6,10 @@ use gpui::{
     RenderOnce, Role, SharedString, Styled, Window, div, prelude::*,
 };
 
-use super::{button::label_size, segmented::segment_colors};
+use super::{
+    button::{claim, label_size},
+    segmented::segment_colors,
+};
 use crate::{
     primitives::{FocusRing, tab_stop},
     theme::{ActiveTheme, ControlSize, Elevation, Radius},
@@ -77,14 +80,22 @@ impl RenderOnce for Toggles {
         let dark = theme.is_dark();
         let (track_bg, thumb_bg, thumb_border) = segment_colors(theme);
         let (text, _) = label_size(self.size);
+        let base_id = self.id.clone();
         let options = self.options.into_iter().zip(focuses).enumerate().map(
             |(ix, ((value, label, on), focus))| {
-                let (click, keys) = (self.on_toggle.clone(), self.on_toggle.clone());
-                let key_value = value.clone();
-                gpui::component::button::Button::new(("toggle", ix))
+                let click = self.on_toggle.clone();
+                let chip_bg = if on {
+                    thumb_bg
+                } else {
+                    gpui::transparent_black()
+                };
+                gpui::component::button::Button::new((base_id.clone(), format!("toggle-{ix}")))
                     .p_0()
                     .custom(
                         ButtonCustomVariant::new(cx)
+                            .color(chip_bg)
+                            .hover(chip_bg)
+                            .active(chip_bg)
                             .foreground(if on { colors.fg } else { colors.fg_muted })
                             .hover_foreground(colors.fg),
                     )
@@ -117,22 +128,11 @@ impl RenderOnce for Toggles {
                                 .text_color(colors.fg_muted)
                         }
                     })
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        crate::selection::claim_press(cx);
-                    })
+                    .on_mouse_down(MouseButton::Left, claim)
                     .on_click(move |_, window, cx| {
                         log::info!("toggles: {value} {}", !on);
                         if let Some(click) = &click {
                             click(&value, !on, window, cx);
-                        }
-                    })
-                    .on_key_down(move |event, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                            cx.stop_propagation();
-                            if let Some(keys) = &keys {
-                                keys(&key_value, !on, window, cx);
-                            }
                         }
                     })
                     .child(label)

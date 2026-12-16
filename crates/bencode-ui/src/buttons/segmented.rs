@@ -7,11 +7,11 @@ use gpui::{
     ScrollHandle, SharedString, Styled, Window, div, prelude::*, rems,
 };
 
-use super::button::label_size;
+use super::button::{claim, label_size};
 use crate::{
     layout::{measure_width, on_axis, reveal_when_focused, text_width},
     motion::{self, Axis, Marker, glide, measure_item, measure_origin, slide},
-    primitives::{FocusRing, Icon, IconName, tab_stop},
+    primitives::{FocusRing, Icon, IconName, Tooltip, tab_stop},
     theme::{ActiveTheme, ControlSize, Elevation, Fill, Radius, Theme, Tone as _},
     typography::Ellipsis,
 };
@@ -167,7 +167,8 @@ impl RenderOnce for SegmentedControl {
                     label.clone()
                 };
                 let (change, measure) = (self.on_change.clone(), state.clone());
-                let segment = gpui::component::button::Button::new(("segment", ix))
+                let seg_id = (self.id.clone(), format!("segment-{ix}"));
+                let segment = gpui::component::button::Button::new(seg_id)
                     .p_0()
                     .custom(
                         ButtonCustomVariant::new(cx)
@@ -200,10 +201,7 @@ impl RenderOnce for SegmentedControl {
                     .cursor_pointer()
                     .track_focus(&focus)
                     .focus_ring(cx)
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        crate::selection::claim_press(cx);
-                    })
+                    .on_mouse_down(MouseButton::Left, claim)
                     .on_click(move |_, window, cx| {
                         if on {
                             return;
@@ -216,20 +214,21 @@ impl RenderOnce for SegmentedControl {
                     .when_some(icon, |segment, icon| {
                         segment.child(Icon::new(icon).size(icon_size).color(fg))
                     })
-                    .when(compact, |segment| segment.tooltip(label.clone()))
                     .when(!label.is_empty() && !compact, |segment| {
                         segment.child(
                             div()
                                 .min_w_0()
                                 .debug_selector(move || format!("segment-label {labeled}"))
-                                .child(Ellipsis::new(label)),
+                                .child(Ellipsis::new(label.clone())),
                         )
                     });
                 div()
+                    .id((self.id.clone(), format!("segment-wrap-{ix}")))
                     .relative()
                     .flex()
                     .flex_auto()
                     .min_w_0()
+                    .when(compact, |el| el.tooltip(Tooltip::text(label)))
                     .child(segment)
                     .child(measure_item(measure, ix, Axis::Horizontal))
                     .child(reveal)

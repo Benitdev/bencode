@@ -304,7 +304,7 @@ impl BenCodeApp {
         .into_any_element()
     }
 
-    pub(crate) fn render_file_pane(&self, cx: &Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_file_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let glass = self.glass(cx);
         let body = match self.file_pane.active() {
             Some(PaneTab::Browser { id }) => self.render_browser_tab(*id, cx),

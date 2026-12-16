@@ -6,12 +6,12 @@ use gpui::{
 };
 
 use super::{
-    Choice, TextInput,
+    Choice,
     listbox::chosen,
     options::{OnValues, Pick, Popup, Run, step},
     select::{
-        FIELD_GROUP, Filter, Picker, SEARCHABLE, field_chevron, field_frame, filter_row,
-        filtered_choices, measure_anchor, moved, typing_in,
+        FIELD_GROUP, Picker, SEARCHABLE, field_chevron, field_frame, filter_header, filter_input,
+        filtered_choices, handle_picker_key, measure_anchor, typing_in,
     },
 };
 use crate::{
@@ -121,18 +121,7 @@ impl RenderOnce for MultiSelect {
                 }
             })
         };
-        let searchable = all.len() > SEARCHABLE;
-        let filter = searchable.then(|| {
-            window
-                .use_keyed_state((self.id.clone(), "filter"), cx, |window, cx| Filter {
-                    input: cx.new(|cx| {
-                        TextInput::new(window, cx).placeholder(i18n::text(cx, "select.filter", &[]))
-                    }),
-                })
-                .read(cx)
-                .input
-                .clone()
-        });
+        let filter = filter_input(&self.id, all.len() > SEARCHABLE, window, cx);
         let active = focused || typing_in(filter.as_ref(), window, cx);
         if picker.read(cx).open && (self.disabled || !active) {
             let pending = picker.update(cx, |picker, _| {
@@ -170,12 +159,21 @@ impl RenderOnce for MultiSelect {
         if picker.read(cx).highlighted >= rows.len() {
             picker.update(cx, |picker, _| picker.highlighted = start);
         }
-        let (open, highlighted, anchor, scroll) = picker.update(cx, |picker, _| {
+        let row_height = cx
+            .theme()
+            .control_height(ControlSize::Md)
+            .to_pixels(window.rem_size());
+        let (open, highlighted, anchor, scroll, sizes) = picker.update(cx, |picker, _| {
             (
                 picker.open,
                 picker.highlighted,
                 picker.anchor,
                 picker.scroll(filter.is_some()),
+                if filter.is_some() {
+                    picker.sizes(rows.len(), row_height)
+                } else {
+                    Rc::default()
+                },
             )
         });
         // Maps a row in the filtered view back to its index in `all`, so
@@ -294,27 +292,15 @@ impl RenderOnce for MultiSelect {
                 tag
             })
             .collect();
-        let header = filter.as_ref().filter(|_| open).map(|input| {
-            let (walk_picker, walk_rows) = (picker.clone(), rows.clone());
-            let (enter_picker, enter_toggle) = (picker.clone(), toggle.clone());
-            let escape = close_list.clone();
-            filter_row(
-                input,
-                move |by, _, cx| {
-                    if walk_rows.is_empty() {
-                        return;
-                    }
-                    let at = walk_picker.read(cx).highlighted.min(walk_rows.len() - 1);
-                    Picker::show(&walk_picker, true, step(&walk_rows, at, by), cx);
-                },
-                move |window, cx| {
-                    let at = enter_picker.read(cx).highlighted;
-                    enter_toggle(at, window, cx);
-                },
-                move |window, cx| escape(window, cx),
-                cx,
-            )
-        });
+        let header = filter_header(
+            filter.as_ref(),
+            open,
+            &picker,
+            &rows,
+            &toggle,
+            &close_list,
+            cx,
+        );
         let (keys, keyed_rows, enter, filtering) =
             (picker.clone(), rows.clone(), toggle.clone(), filter.clone());
         let (toggle_open, toggle_close, key_open, key_close) = (
@@ -326,6 +312,7 @@ impl RenderOnce for MultiSelect {
         let (last, erase) = (selected.clone(), commit);
         div()
             .id(self.id.clone())
+            .aria_expanded(open)
             .track_focus(&focus)
             .relative()
             .flex()
@@ -355,9 +342,7 @@ impl RenderOnce for MultiSelect {
                         if typing_in(filtering.as_ref(), window, cx) {
                             return;
                         }
-                        let at = keys.read(cx).highlighted;
-                        let key = event.keystroke.key.as_str();
-                        if key == "backspace" && !last.is_empty() {
+                        if event.keystroke.key == "backspace" && !last.is_empty() {
                             cx.stop_propagation();
                             let trimmed = &last[..last.len() - 1];
                             if commit_on_close && open {
@@ -368,21 +353,19 @@ impl RenderOnce for MultiSelect {
                             } else {
                                 erase(trimmed, window, cx);
                             }
-                        } else if !open {
-                            if matches!(key, "down" | "up" | "enter" | "space") {
-                                cx.stop_propagation();
-                                key_open(window, cx);
-                            }
-                        } else if let Some(to) = moved(event, &keyed_rows, at) {
-                            cx.stop_propagation();
-                            Picker::show(&keys, true, to, cx);
-                        } else if matches!(key, "enter" | "space") {
-                            cx.stop_propagation();
-                            enter(at, window, cx);
-                        } else if key == "escape" {
-                            cx.stop_propagation();
-                            key_close(window, cx);
+                            return;
                         }
+                        handle_picker_key(
+                            event,
+                            open,
+                            &keys,
+                            &keyed_rows,
+                            &key_open,
+                            &enter,
+                            &key_close,
+                            window,
+                            cx,
+                        );
                     })
             })
             // The chips wrap in a box of their own, so a long one shortens
@@ -424,6 +407,7 @@ impl RenderOnce for MultiSelect {
                         pick: toggle,
                         dismiss: Some(Rc::new(move |window, cx| close_list(window, cx))),
                         scroll,
+                        sizes,
                         filter,
                         header,
                         empty: Some(i18n::text(cx, "select.no_matches", &[])),

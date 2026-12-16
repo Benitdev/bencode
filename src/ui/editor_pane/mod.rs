@@ -157,12 +157,15 @@ enum SaveError {
 /// Writes `text` unless the disk copy changed since it was last seen
 /// (`known` hash); returns the hash of what was written.
 fn save_unless_changed(path: &std::path::Path, text: &str, known: u64) -> Result<u64, SaveError> {
-    if let Ok(current) = read_text_file(path, MAX_EDITOR_FILE_BYTES)
-        && disk_sync::content_hash(&current) != known
-    {
+    let (current, encoding) = files::read_encoded(path, MAX_EDITOR_FILE_BYTES)
+        .map_err(|err| SaveError::Io(err.to_string()))?;
+    if disk_sync::content_hash(&current) != known {
         return Err(SaveError::ChangedOnDisk(current));
     }
-    atomic_write(path, text).map_err(|e| SaveError::Io(e.to_string()))?;
+    let bytes = encoding
+        .encode(text)
+        .map_err(|err| SaveError::Io(err.to_string()))?;
+    atomic_write(path, bytes).map_err(|e| SaveError::Io(e.to_string()))?;
     Ok(disk_sync::content_hash(text))
 }
 
@@ -450,6 +453,9 @@ impl BenCodeApp {
         let key = path.to_string();
         let changes = cx.subscribe(&entity, move |this, editor, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Changed) {
+                if let Some(handle) = this.editor.files.get_handle_mut(&key) {
+                    handle.csv_preview.get_mut().take();
+                }
                 if this.editor.reloading.remove(&key) {
                     return;
                 }

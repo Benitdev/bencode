@@ -1159,19 +1159,15 @@ impl BotFloat {
             // MonoCode `/monocode.png` at `size-18`.
             None => crate::ui::rail::app_icon(72.0).into_any_element(),
         };
-        let label = match live_id {
-            Some(id) => gpui::component::live_region::LiveRegion::new(id, line)
-                .text_center()
-                .text_size(Text::Md.px())
-                .text_color(fg.ink(Ink::Secondary))
-                .into_any_element(),
-            None => div()
-                .text_center()
-                .text_size(Text::Md.px())
-                .text_color(fg.ink(Ink::Secondary))
-                .child(line)
-                .into_any_element(),
+        let content: AnyElement = match live_id {
+            Some(id) => gpui::component::live_region::LiveRegion::new(id, line).into_any_element(),
+            None => line.into_any_element(),
         };
+        let label = div()
+            .text_center()
+            .text_size(Text::Md.px())
+            .text_color(fg.ink(Ink::Secondary))
+            .child(content);
         gpui::component::v_flex()
             .flex_1()
             .min_h_0()

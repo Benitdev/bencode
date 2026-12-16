@@ -849,7 +849,7 @@ pub fn link_file(url: &str) -> Option<(String, Option<u64>)> {
         }
         let (raw_path, hash_line) = split_url_parts(rest);
         let decoded = percent_decode(raw_path)?;
-        let (path, colon_line) = split_location(&decoded);
+        let (path, colon_line) = split_colon_location(&decoded);
         return (!path.is_empty()).then(|| (path.to_string(), hash_line.or(colon_line)));
     }
     if has_uri_scheme(url) {
@@ -863,7 +863,7 @@ pub fn link_file(url: &str) -> Option<(String, Option<u64>)> {
     if decoded.chars().any(char::is_control) {
         return None;
     }
-    let (path, colon_line) = split_location(&decoded);
+    let (path, colon_line) = split_colon_location(&decoded);
     let line = hash_line.or(colon_line);
     if path.is_empty() {
         return None;
@@ -877,7 +877,9 @@ pub fn link_file(url: &str) -> Option<(String, Option<u64>)> {
         return Some((path.to_string(), line));
     }
     // Relative path with folders (`exports/57 tem.pdf`) or a bare known file name (`report.csv`).
-    if let Some((inline_path, inline_line)) = inline_file(path) {
+    if !path.contains("#L")
+        && let Some((inline_path, inline_line)) = inline_file(path)
+    {
         return Some((inline_path, line.or(inline_line)));
     }
     let name = path.rsplit(['/', '\\']).find(|part| !part.is_empty())?;
@@ -927,8 +929,9 @@ const KNOWN_EXTENSIONS: &[&str] = &[
     "rs", "toml", "lock", "ts", "tsx", "mts", "js", "jsx", "mjs", "cjs", "json", "jsonc", "md",
     "mdx", "txt", "yml", "yaml", "py", "rb", "go", "java", "kt", "swift", "c", "h", "cc", "cpp",
     "hpp", "cs", "css", "scss", "html", "vue", "svelte", "sh", "bash", "zsh", "fish", "sql", "xml",
-    "svg", "png", "jpg", "jpeg", "gif", "webp", "pdf", "csv", "tsv", "env", "ini", "cfg", "conf",
-    "plist", "gradle", "proto", "graphql", "dart", "lua", "php", "ex", "exs", "zig", "nix",
+    "svg", "png", "jpg", "jpeg", "gif", "webp", "pdf", "csv", "tsv", "mp4", "mov", "m4v", "env",
+    "ini", "cfg", "conf", "plist", "gradle", "proto", "graphql", "dart", "lua", "php", "ex", "exs",
+    "zig", "nix",
 ];
 
 /// `src/a.rs:12:4` or `src/a.rs#L12-L20` as the path and its first line.
@@ -937,6 +940,10 @@ fn split_location(text: &str) -> (&str, Option<u64>) {
         let line = anchor.split('-').next().and_then(|n| n.parse().ok());
         return (path, line);
     }
+    split_colon_location(text)
+}
+
+fn split_colon_location(text: &str) -> (&str, Option<u64>) {
     let mut parts = text.splitn(3, ':');
     let path = parts.next().unwrap_or(text);
     match parts.next().map(str::parse::<u64>) {
@@ -948,6 +955,24 @@ fn split_location(text: &str) -> (&str, Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_hash_and_local_video_links() {
+        for (url, path) in [
+            ("./report%23London.pdf", "./report#London.pdf"),
+            ("file:///tmp/report%23L2.csv", "/tmp/report#L2.csv"),
+            ("dir/report%23London.pdf", "dir/report#London.pdf"),
+            ("demo.mp4", "demo.mp4"),
+            ("demo.MOV", "demo.MOV"),
+            ("demo.m4v", "demo.m4v"),
+        ] {
+            assert_eq!(link_file(url), Some((path.into(), None)));
+        }
+        assert_eq!(
+            link_file("./a%23L.csv#L42"),
+            Some(("./a#L.csv".into(), Some(42)))
+        );
+    }
 
     fn para(text: &str) -> Block {
         Block::Paragraph(Inline {
