@@ -108,18 +108,16 @@ pub(crate) const FIELD_GROUP: &str = "field";
 
 /// The bordered box of a field that opens something: a select, a picker.
 /// A quiet one shows its frame only while hovered or focused.
-pub(crate) fn field_button(
-    id: impl Into<ElementId>,
+pub(crate) fn field_button<E: Styled + InteractiveElement + FluentBuilder>(
+    field: E,
     focus: &FocusHandle,
     size: ControlSize,
     (disabled, quiet): (bool, bool),
     window: &Window,
     cx: &App,
-) -> Stateful<Div> {
+) -> E {
     let theme = cx.theme();
-    div()
-        .debug_selector(|| "field-root".into())
-        .id(id)
+    field
         .group(FIELD_GROUP)
         .track_focus(focus)
         .relative()
@@ -137,13 +135,13 @@ pub(crate) fn field_button(
 /// A field's border and fill; a quiet field's frame shows on focus only,
 /// so a column of them reads as values rather than boxes. Hovered, it takes
 /// the tonal fill rows and ghost controls take, not a frame.
-pub(crate) fn field_frame(
-    field: Stateful<Div>,
+pub(crate) fn field_frame<E: Styled + InteractiveElement + FluentBuilder>(
+    field: E,
     focused: bool,
     disabled: bool,
     quiet: bool,
     cx: &App,
-) -> Stateful<Div> {
+) -> E {
     let colors = &cx.theme().colors;
     let (strong, surface) = (colors.border_strong, colors.surface);
     let field = field.border_1();
@@ -410,7 +408,7 @@ pub(crate) fn listing(
     on_pick: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
-) -> Stateful<Div> {
+) -> gpui::base::Select {
     let Listing {
         id,
         rows,
@@ -519,8 +517,8 @@ pub(crate) fn listing(
         &close_list,
         cx,
     );
-    trigger
-        .aria_expanded(open)
+    let root = select_root(id, open, false, toggle_open.clone(), toggle_close.clone());
+    let trigger = trigger
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             if open {
                 toggle_close(window, cx);
@@ -563,6 +561,28 @@ pub(crate) fn listing(
                 }
                 .render(window, cx),
             )
+        });
+    root.child(trigger)
+}
+
+pub(crate) fn select_root(
+    id: &ElementId,
+    open: bool,
+    disabled: bool,
+    show: Run,
+    hide: Run,
+) -> gpui::base::Select {
+    // Keyboard navigation belongs to the focused trigger or its IME filter.
+    gpui::base::Select::new((id.clone(), "select-root"))
+        .open(open)
+        .disabled(disabled)
+        .key_context("BenCodePicker")
+        .on_open_change(move |next, window, cx| {
+            if next {
+                show(window, cx)
+            } else {
+                hide(window, cx)
+            }
         })
 }
 
@@ -659,14 +679,16 @@ impl RenderOnce for Select {
             (self.placeholder.clone()).unwrap_or_else(|| i18n::text(cx, "select.placeholder", &[]));
         let colors = &cx.theme().colors;
         let trigger = field_button(
-            self.id.clone(),
+            div()
+                .debug_selector(|| "field-root".into())
+                .id(self.id.clone()),
             &focus,
             self.size,
             (self.disabled, self.quiet),
             window,
             cx,
         )
-        .role(Role::ComboBox)
+        .when(self.disabled, |field| field.role(Role::ComboBox))
         .aria_placeholder(placeholder.clone())
         .when_some(self.label.clone(), |trigger, label| {
             trigger.aria_label(label)
@@ -698,7 +720,7 @@ impl RenderOnce for Select {
         ))
         .child(field_chevron(self.quiet, cx));
         if self.disabled {
-            return trigger;
+            return trigger.into_any_element();
         }
         let (id, on_change) = (self.id.clone(), self.on_change);
         let list = Listing {
@@ -719,6 +741,7 @@ impl RenderOnce for Select {
             window,
             cx,
         )
+        .into_any_element()
     }
 }
 

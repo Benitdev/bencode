@@ -160,12 +160,12 @@ impl RenderOnce for Tabs {
                 let pick = pick.clone();
                 let context = self.on_context.clone().filter(|_| !tab.disabled);
                 let value = tab.value.clone();
-                div()
-                    .id(("tab", ix))
+                gpui::base::Tab::new(("tab", ix))
+                    .disabled(tab.disabled)
+                    .set_position(ix + 1, tabs.len())
                     .debug_selector(move || format!("tab-{ix}"))
-                    .role(Role::Tab)
-                    .aria_selected(on)
-                    .aria_label(tab.label.clone())
+                    .selected(on)
+                    .accessibility_label(tab.label.clone())
                     .relative()
                     .flex()
                     .items_center()

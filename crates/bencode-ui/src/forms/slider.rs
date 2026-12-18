@@ -1,329 +1,22 @@
 mod spectrum;
 
-use std::cell::Cell;
-use std::rc::Rc;
-
-use gpui::{
-    AnyElement, App, Bounds, DragMoveEvent, ElementId, EmptyView, EntityId, InteractiveElement,
-    IntoElement, MouseButton, Orientation, ParentElement, Pixels, Point, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*, relative,
-};
-
 use super::options::OnNumber;
 use crate::{
-    i18n,
     primitives::tab_stop,
     theme::{ActiveTheme, Elevation},
 };
+use gpui::base::{SliderIndicator, SliderThumb, SliderTrack};
+use gpui::component::slider::{Slider as KitSlider, SliderEvent, SliderState};
+use gpui::{
+    App, ElementId, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    prelude::*, relative,
+};
+use std::rc::Rc;
 
-/// `value` as a fraction of `min..=max`.
-pub(crate) fn fraction(value: f64, min: f64, max: f64) -> f32 {
-    ((value - min) / (max - min)).clamp(0.0, 1.0) as f32
-}
-
-/// The value at `fraction` of `min..=max`, on the `step` grid.
-pub(crate) fn value_at(fraction: f32, min: f64, max: f64, step: f64) -> f64 {
-    let raw = min + f64::from(fraction.clamp(0.0, 1.0)) * (max - min);
-    (min + ((raw - min) / step).round() * step).clamp(min, max)
-}
-
-/// Where a key moves `value`: arrows step, Page keys jump ten, Home and End go to the ends.
-pub(crate) fn keyed(key: &str, value: f64, min: f64, max: f64, step: f64) -> Option<f64> {
-    let next = match key {
-        "left" | "down" => value - step,
-        "right" | "up" => value + step,
-        "pagedown" => value - step * 10.0,
-        "pageup" => value + step * 10.0,
-        "home" => min,
-        "end" => max,
-        _ => return None,
-    };
-    Some(next.clamp(min, max))
-}
-
-/// How far along a track `at` is, from its start: left, or bottom when vertical.
-fn along(bounds: Bounds<Pixels>, at: Point<Pixels>, vertical: bool, inset_ends: bool) -> f32 {
-    if vertical {
-        (bounds.bottom() - at.y) / bounds.size.height
-    } else if inset_ends {
-        (at.x - bounds.left() - bounds.size.height * 0.5)
-            / (bounds.size.width - bounds.size.height).max(gpui::px(1.0))
-    } else {
-        (at.x - bounds.left()) / bounds.size.width
-    }
-}
-
-/// A drag of thumb `index`, or of the thumb the last track press grabbed.
-struct Thumb {
-    owner: EntityId,
-    index: Option<usize>,
-}
-
-type Commit = Rc<dyn Fn(usize, f64, &mut Window, &mut App)>;
-
-/// A track with one or two thumbs. `commit` gets the thumb and its new value.
-struct Track {
-    id: ElementId,
-    values: Vec<f64>,
-    range: (f64, f64, f64),
-    vertical: bool,
-    disabled: bool,
-    spectrum: Option<(SharedString, SharedString)>,
-    commit: Commit,
-}
-
-impl Track {
-    fn render(self, window: &mut Window, cx: &mut App) -> AnyElement {
-        let (min, max, step) = self.range;
-        let vertical = self.vertical;
-        let owner = window
-            .use_keyed_state((self.id.clone(), "drag"), cx, |_, _| ())
-            .entity_id();
-        let grabbed = window.use_keyed_state((self.id.clone(), "grab"), cx, |_, _| 0usize);
-        let measured = window.use_keyed_state((self.id.clone(), "bounds"), cx, |_, _| {
-            Bounds::<Pixels>::default()
-        });
-        let handles: Vec<_> = (0..self.values.len())
-            .map(|k| {
-                tab_stop(
-                    (self.id.clone(), ["low", "high"][k]).into(),
-                    !self.disabled,
-                    window,
-                    cx,
-                )
-            })
-            .collect();
-        let unavailable = self
-            .disabled
-            .then(|| i18n::text(cx, "state.unavailable", &[]));
-        let orientation = match vertical {
-            true => Orientation::Vertical,
-            false => Orientation::Horizontal,
-        };
-        let styled = self.spectrum.is_some();
-        let motion = styled.then(|| {
-            spectrum::motion(
-                self.id.clone(),
-                fraction(self.values[0], min, max),
-                window,
-                cx,
-            )
-        });
-        let theme = cx.theme();
-        let colors = &theme.colors;
-        let (thumb, line) = (theme.slider_thumb(), theme.slider_track());
-        let height = thumb + line;
-        let fractions: Vec<f32> = self
-            .values
-            .iter()
-            .map(|value| fraction(*value, min, max))
-            .collect();
-        let (start, end) = if fractions.len() == 2 {
-            (fractions[0], fractions[1])
-        } else {
-            (0.0, fractions[0])
-        };
-        let rail = div()
-            .absolute()
-            .rounded_full()
-            .bg(colors.border)
-            .map(|rail| {
-                if vertical {
-                    rail.top_0()
-                        .bottom_0()
-                        .left(relative(0.5))
-                        .ml(line * -0.5)
-                        .w(line)
-                } else {
-                    rail.left_0()
-                        .right_0()
-                        .top(relative(0.5))
-                        .mt(line * -0.5)
-                        .h(line)
-                }
-            });
-        let fill = div()
-            .absolute()
-            .rounded_full()
-            .bg(colors.accent)
-            .map(|fill| {
-                if vertical {
-                    fill.bottom(relative(start))
-                        .h(relative(end - start))
-                        .left(relative(0.5))
-                        .ml(line * -0.5)
-                        .w(line)
-                } else {
-                    fill.left(relative(start))
-                        .w(relative(end - start))
-                        .top(relative(0.5))
-                        .mt(line * -0.5)
-                        .h(line)
-                }
-            });
-        let thumbs: Vec<_> = fractions
-            .iter()
-            .enumerate()
-            .map(|(k, at)| {
-                let focused = handles[k].is_focused(window);
-                let (commit, value) = (self.commit.clone(), self.values[k]);
-                let (floor, ceiling) = match (self.values.as_slice(), k) {
-                    ([_, high], 0) => (min, *high),
-                    ([low, _], _) => (*low, max),
-                    _ => (min, max),
-                };
-                div()
-                    .id(("thumb", k))
-                    .role(Role::Slider)
-                    .aria_numeric_value(value)
-                    .aria_min_numeric_value(floor)
-                    .aria_max_numeric_value(ceiling)
-                    .aria_numeric_value_step(step)
-                    .aria_orientation(orientation)
-                    .when_some(self.spectrum.clone(), |el, (label, value)| {
-                        el.aria_label(label).aria_value(value)
-                    })
-                    .when_some(unavailable.clone(), |thumb, text| {
-                        thumb.aria_description(text)
-                    })
-                    .track_focus(&handles[k])
-                    .absolute()
-                    .size(thumb)
-                    .rounded_full()
-                    .bg(colors.surface)
-                    .when(!styled || focused, |thumb_box| {
-                        thumb_box.border_1().border_color(if focused {
-                            colors.focus
-                        } else {
-                            colors.border_strong
-                        })
-                    })
-                    .shadow(theme.elevation(Elevation::Raised))
-                    .map(|thumb_box| {
-                        if let Some(motion) = motion {
-                            let stretch = thumb * (motion.velocity.abs() * 0.045).min(0.14);
-                            let width = thumb + stretch;
-                            let thumb_h = thumb - stretch * 0.18;
-                            thumb_box
-                                .w(width)
-                                .h(thumb_h)
-                                .bg(colors.on_media)
-                                .left(relative(motion.at))
-                                .ml(height * (0.5 - motion.at) - width * 0.5)
-                                .top((height - thumb_h) * 0.5)
-                        } else if vertical {
-                            thumb_box.left_0().bottom(relative(*at)).mb(thumb * -0.5)
-                        } else {
-                            thumb_box.top_0().left(relative(*at)).ml(thumb * -0.5)
-                        }
-                    })
-                    .when(!self.disabled, |thumb_box| {
-                        thumb_box
-                            .cursor_pointer()
-                            .on_drag(
-                                Thumb {
-                                    owner,
-                                    index: Some(k),
-                                },
-                                |_, _, _, cx| cx.new(|_| EmptyView),
-                            )
-                            .on_key_down(move |event, window, cx| {
-                                if let Some(next) =
-                                    keyed(&event.keystroke.key, value, min, max, step)
-                                {
-                                    cx.stop_propagation();
-                                    commit(k, next, window, cx);
-                                }
-                            })
-                    })
-            })
-            .collect();
-        let (drag, jump) = (self.commit.clone(), self.commit);
-        let (values, focus) = (self.values, handles);
-        let bounds_state = measured.clone();
-        let inner = div()
-            .id((self.id.clone(), "inner"))
-            .relative()
-            .size_full()
-            .map(|inner| match motion {
-                Some(motion) => inner.cursor_pointer().child(spectrum::rail(
-                    motion,
-                    ((max - min) / step).round() as usize,
-                    colors.accent,
-                    colors.on_media,
-                    colors.ink,
-                )),
-                None => inner.child(rail).child(fill),
-            })
-            .children(thumbs)
-            .child(
-                canvas(
-                    move |bounds, _, cx| {
-                        if *bounds_state.read(cx) != bounds {
-                            bounds_state.update(cx, |state, _| *state = bounds);
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .when(!self.disabled, |inner| {
-                let grab = grabbed.clone();
-                inner
-                    .on_drag(Thumb { owner, index: None }, |_, _, _, cx| {
-                        cx.new(|_| EmptyView)
-                    })
-                    .on_drag_move(move |event: &DragMoveEvent<Thumb>, window, cx| {
-                        let thumb = event.drag(cx);
-                        if thumb.owner != owner {
-                            return;
-                        }
-                        let index = thumb.index.unwrap_or(*grabbed.read(cx));
-                        let next = value_at(
-                            along(event.bounds, event.event.position, vertical, styled),
-                            min,
-                            max,
-                            step,
-                        );
-                        drag(index, next, window, cx);
-                    })
-                    .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                        let bounds = *measured.read(cx);
-                        let next = value_at(
-                            along(bounds, event.position, vertical, styled),
-                            min,
-                            max,
-                            step,
-                        );
-                        let index = match values.as_slice() {
-                            [low, high] if (next - high).abs() < (next - low).abs() => 1,
-                            _ => 0,
-                        };
-                        grab.update(cx, |grab, _| *grab = index);
-                        window.focus(&focus[index], cx);
-                        jump(index, next, window, cx);
-                    })
-            });
-        div()
-            .debug_selector(|| "slider-root".into())
-            .id(self.id)
-            .flex_none()
-            .map(|outer| {
-                if styled {
-                    outer.h(height)
-                } else if vertical {
-                    outer.h_full().w(thumb).py(thumb * 0.5)
-                } else {
-                    outer.h(thumb).px(thumb * 0.5)
-                }
-            })
-            .when(self.disabled, |outer| outer.opacity(0.5))
-            .child(inner)
-            .into_any_element()
-    }
+struct Binding {
+    state: gpui::Entity<SliderState>,
+    handler: Option<OnNumber>,
+    _subscription: gpui::Subscription,
 }
 
 /// A value along a track. Drag the thumb, click the track, or use the arrow keys.
@@ -332,7 +25,6 @@ pub struct Slider {
     id: ElementId,
     value: f64,
     range: (f64, f64, f64),
-    vertical: bool,
     disabled: bool,
     spectrum: Option<(SharedString, SharedString)>,
     on_change: Option<OnNumber>,
@@ -344,7 +36,6 @@ impl Slider {
             id: id.into(),
             value,
             range: (0.0, 100.0, 1.0),
-            vertical: false,
             disabled: false,
             spectrum: None,
             on_change: None,
@@ -388,47 +79,115 @@ impl Slider {
 impl RenderOnce for Slider {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (id, value, on_change) = (self.id.clone(), self.value, self.on_change);
-        let last = Cell::new(value);
-        let commit: Commit = Rc::new(move |_, next, window, cx| {
-            if next == last.get() {
-                return;
-            }
-            last.set(next);
-            log::debug!("slider {id:?}: {next}");
-            if let Some(on_change) = &on_change {
-                on_change(next, window, cx);
+        let (min, max, step) = self.range;
+        let create = || {
+            SliderState::new()
+                .min(min as f32)
+                .max(max as f32)
+                .step(step as f32)
+                .default_value(value as f32)
+        };
+        let binding = window.use_keyed_state((id, "slider"), cx, |window, cx| {
+            let state = cx.new(|_| create());
+            let subscription = cx.subscribe_in(
+                &state,
+                window,
+                |binding: &mut Binding, _, event: &SliderEvent, window, cx| {
+                    if let SliderEvent::Change(next) = event
+                        && let Some(handler) = &binding.handler
+                    {
+                        handler(f64::from(next.start()), window, cx);
+                    }
+                },
+            );
+            Binding {
+                state,
+                handler: None,
+                _subscription: subscription,
             }
         });
-        Track {
-            id: self.id,
-            values: vec![value],
-            range: self.range,
-            vertical: self.vertical,
-            disabled: self.disabled,
-            spectrum: self.spectrum,
-            commit,
+        let state = binding.update(cx, |binding, _| {
+            binding.handler = on_change;
+            binding.state.clone()
+        });
+        let current = state.read(cx);
+        if (
+            current.min_value(),
+            current.max_value(),
+            current.step_value(),
+        ) != (min as f32, max as f32, step as f32)
+        {
+            state.update(cx, |slider, _| {
+                *slider = create();
+            });
+        } else if current.value().start() != value as f32 {
+            state.update(cx, |slider, cx| slider.set_value(value as f32, window, cx));
         }
-        .render(window, cx)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{fraction, keyed, value_at};
-
-    #[test]
-    fn values_snap_to_the_step_and_stay_in_range() {
-        assert_eq!(fraction(25.0, 0.0, 100.0), 0.25);
-        assert_eq!(value_at(0.26, 0.0, 100.0, 5.0), 25.0);
-        assert_eq!(value_at(1.4, 0.0, 100.0, 5.0), 100.0);
-        assert_eq!(value_at(0.5, -1.0, 1.0, 0.5), 0.0);
-    }
-
-    #[test]
-    fn keys_step_jump_and_reach_the_ends() {
-        assert_eq!(keyed("right", 10.0, 0.0, 100.0, 1.0), Some(11.0));
-        assert_eq!(keyed("pagedown", 5.0, 0.0, 100.0, 1.0), Some(0.0));
-        assert_eq!(keyed("end", 5.0, 0.0, 100.0, 1.0), Some(100.0));
-        assert_eq!(keyed("a", 5.0, 0.0, 100.0, 1.0), None);
+        let Some((label, spoken)) = self.spectrum else {
+            return KitSlider::new(&state)
+                .disabled(self.disabled)
+                .into_any_element();
+        };
+        // The animated thumb follows the spring. Kit measures the inset
+        // indicator so dragging maps to exactly the same span as the rail.
+        let focus = tab_stop((self.id.clone(), "low").into(), !self.disabled, window, cx);
+        let motion = spectrum::motion(
+            self.id,
+            ((value - min) / (max - min)).clamp(0., 1.) as f32,
+            window,
+            cx,
+        );
+        let theme = cx.theme();
+        let colors = &theme.colors;
+        let thumb = theme.slider_thumb();
+        let height = thumb + theme.slider_track();
+        let stretch = thumb * (motion.velocity.abs() * 0.045).min(0.14);
+        let width = thumb + stretch;
+        let thumb_h = thumb - stretch * 0.18;
+        let knob = SliderThumb::new(&state)
+            .disabled(self.disabled)
+            .absolute()
+            .w(width)
+            .h(thumb_h)
+            .rounded_full()
+            .bg(colors.on_media)
+            .shadow(theme.elevation(Elevation::Raised))
+            .when(focus.is_focused(window), |knob| {
+                knob.border_1().border_color(colors.focus)
+            })
+            .left(relative(motion.at))
+            .ml(width * -0.5)
+            .top((height - thumb_h) * 0.5);
+        let track = SliderTrack::new(&state)
+            .disabled(self.disabled)
+            .relative()
+            .size_full()
+            .when(!self.disabled, |track| track.cursor_pointer())
+            .child(spectrum::rail(
+                motion,
+                ((max - min) / step).round() as usize,
+                colors.accent,
+                colors.on_media,
+                colors.ink,
+            ))
+            .child(
+                SliderIndicator::new(&state)
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(height * 0.5)
+                    .right(height * 0.5)
+                    .child(knob),
+            );
+        gpui::base::Slider::new(&state)
+            .disabled(self.disabled)
+            .track_focus(&focus)
+            .accessibility_label(format!("{label}, {spoken}"))
+            .flex_none()
+            .h(height)
+            .w_full()
+            .when(self.disabled, |outer| outer.opacity(0.5))
+            .child(track)
+            .into_any_element()
     }
 }

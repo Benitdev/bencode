@@ -121,8 +121,8 @@ impl RenderOnce for Dialog {
             .flex_col()
             .gap_1()
             .child(
-                gpui::component::label::Label::new(self.title.clone())
-                    .id(self.title)
+                gpui::base::DialogTitle::new()
+                    .child(self.title)
                     .line_height(window.text_style().line_height)
                     .text_size(theme.text_size(TextSize::Lg))
                     .font_weight(FontWeight::SEMIBOLD)
@@ -130,8 +130,8 @@ impl RenderOnce for Dialog {
             )
             .when_some(self.detail, |heading, detail| {
                 heading.child(
-                    gpui::component::label::Label::new(detail.clone())
-                        .id(detail)
+                    gpui::base::DialogDescription::new()
+                        .child(detail)
                         .line_height(window.text_style().line_height)
                         .text_size(theme.text_size(TextSize::Sm))
                         .text_color(colors.fg_muted),
@@ -241,7 +241,7 @@ impl RenderOnce for Dialog {
             .into_any_element()
         } else {
             // Padding grows the box the scrim centers.
-            div()
+            gpui::base::DialogPopup::new()
                 .child(card)
                 .with_animation((self.id.clone(), "in"), arrive, |card, t| {
                     card.opacity(t).pt(motion::NUDGE * (1.0 - t))

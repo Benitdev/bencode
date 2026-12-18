@@ -14,12 +14,19 @@ fn release(key: &'static str, cx: &mut VisualTestContext) {
 
 struct Level {
     value: f64,
+    spectrum: bool,
 }
 
 impl Render for Level {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        Slider::new("level", self.value).on_change(move |value, _, cx| {
+        let slider = Slider::new("level", self.value);
+        let slider = if self.spectrum {
+            slider.range(-1., 1.).step(0.5).spectrum("Effort", "Medium")
+        } else {
+            slider
+        };
+        slider.on_change(move |value, _, cx| {
             view.update(cx, |view, cx| {
                 view.value = value;
                 cx.notify();
@@ -31,12 +38,45 @@ impl Render for Level {
 #[gpui::test]
 fn slider_keys_step_jump_and_reach_the_end(cx: &mut TestAppContext) {
     setup(cx);
-    let (view, cx) = cx.add_window_view(|_, _| Level { value: 10.0 });
+    let (view, cx) = cx.add_window_view(|_, _| Level {
+        value: 10.0,
+        spectrum: false,
+    });
     cx.update(|window, cx| window.focus_next(cx));
     cx.simulate_keystrokes("right pageup");
     assert_eq!(view.read_with(cx, |view, _| view.value), 21.0);
     cx.simulate_keystrokes("end");
     assert_eq!(view.read_with(cx, |view, _| view.value), 100.0);
+}
+
+#[gpui::test]
+fn spectrum_keys_follow_the_fractional_grid(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Level {
+        value: 0.,
+        spectrum: true,
+    });
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("left");
+    assert_eq!(view.read_with(cx, |view, _| view.value), -0.5);
+    cx.simulate_keystrokes("pagedown");
+    assert_eq!(view.read_with(cx, |view, _| view.value), -1.);
+    cx.simulate_keystrokes("end");
+    assert_eq!(view.read_with(cx, |view, _| view.value), 1.);
+}
+
+#[gpui::test]
+fn slider_home_and_page_down_stop_at_minimum(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Level {
+        value: 5.,
+        spectrum: false,
+    });
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("pagedown");
+    assert_eq!(view.read_with(cx, |view, _| view.value), 0.);
+    cx.simulate_keystrokes("end home");
+    assert_eq!(view.read_with(cx, |view, _| view.value), 0.);
 }
 
 struct Agree {

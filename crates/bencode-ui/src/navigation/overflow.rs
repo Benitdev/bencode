@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
-    Stateful, Styled, Window, div,
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div,
 };
 
 use crate::{
@@ -20,7 +20,7 @@ pub(crate) fn list_button(
     on_pick: impl Fn(&SharedString, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
-) -> Stateful<Div> {
+) -> gpui::base::Select {
     let focus = tab_stop((id.clone(), "focus").into(), true, window, cx);
     let focused = focus.is_focused(window);
     let theme = cx.theme();

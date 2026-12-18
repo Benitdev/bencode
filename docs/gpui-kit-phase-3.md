@@ -24,7 +24,7 @@ seconds.
 
 | Kit component | Decision | What to verify before replacing the current view |
 | --- | --- | --- |
-| Command | Prototype the command palette first. Feed CommandEntry from `src/app/command_catalog.rs`. | Preserve action dispatch, key hints, ranking and focus restoration. Keep path ranking and line suffixes in `src/ui/quick_open.rs` separate. |
+| Command | [Phase 4](gpui-kit-phase-4.md) uses Command for results from `src/app/command_catalog.rs`. | Preserve action dispatch, key hints, ranking and focus restoration. Keep path ranking and line suffixes in `src/ui/quick_open.rs` separate. |
 | Tree | Keep the Explorer for now. TreeState owns expansion and selection. | Test lazy folder loads during inline rename, Git tints, multi-selection and Finder drops against `src/ui/file_tree`. Measure a large expanded tree. |
 | Diff | Try DiffState with a saved read-only patch first. | Compare sticky file headers, folded context, selection and switching between paired and unified rows against `src/ui/diff_viewer.rs` on a large multi-file review. |
 | Dock | Defer replacing the workspace layout. DockArea brings its own persisted layout and drag handling. | Round-trip existing LayoutNode trees, pane IDs and split ratios. Test edge drops, keyboard focus and reopening a workspace before changing persistence. |

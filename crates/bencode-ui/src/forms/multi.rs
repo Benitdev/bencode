@@ -310,9 +310,15 @@ impl RenderOnce for MultiSelect {
             close_list.clone(),
         );
         let (last, erase) = (selected.clone(), commit);
-        div()
+        let root = super::select::select_root(
+            &self.id,
+            open,
+            disabled,
+            toggle_open.clone(),
+            toggle_close.clone(),
+        );
+        let trigger = div()
             .id(self.id.clone())
-            .aria_expanded(open)
             .track_focus(&focus)
             .relative()
             .flex()
@@ -414,6 +420,7 @@ impl RenderOnce for MultiSelect {
                     }
                     .render(window, cx),
                 )
-            })
+            });
+        root.child(trigger)
     }
 }

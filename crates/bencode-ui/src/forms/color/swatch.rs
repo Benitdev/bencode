@@ -100,8 +100,9 @@ impl RenderOnce for ColorSwatch {
             .size_full()
             .when(see_through, |patch| patch.child(checker(radius, cx)))
             .child(div().absolute().size_full().rounded(radius).bg(self.color));
-        div()
-            .id(self.id)
+        gpui::base::ColorSwatch::new(self.id, self.color)
+            .selected(self.selected)
+            .tab_stop(self.on_click.is_some())
             .flex_none()
             .size(theme.control_height(self.size))
             .rounded(theme.radius(Radius::Md))
@@ -118,7 +119,7 @@ impl RenderOnce for ColorSwatch {
                     .focus_ring(cx)
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |_, window, cx| click(window, cx))
+                    .on_click(move |_, _, window, cx| click(window, cx))
             })
             .when_some(self.tooltip, |swatch, text| {
                 swatch.tooltip(Tooltip::text(text))

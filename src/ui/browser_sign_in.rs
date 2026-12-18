@@ -3,13 +3,13 @@
 //! `app/browser_sign_in.rs`.
 
 use bencode_ui::buttons::{Button, ButtonVariant};
-use bencode_ui::forms::{Input, PasswordInput};
 use bencode_ui::overlays::Dialog;
 use bencode_ui::theme::ActiveTheme;
+use gpui::component::input::{Input, InputContentType};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
 use crate::app::BenCodeApp;
-use crate::ui::app_callback::app_callback;
+
 use crate::ui::tokens::{Ink, Status, Text, Tone as _};
 
 impl BenCodeApp {
@@ -29,8 +29,14 @@ impl BenCodeApp {
                 .child(text)
         };
         let body = div()
-            .child(Input::new(&open.user))
-            .child(div().mt_2().child(PasswordInput::new(&open.password)))
+            .child(Input::new(&open.user).content_type(InputContentType::Username))
+            .child(
+                div().mt_2().child(
+                    Input::new(&open.password)
+                        .content_type(InputContentType::Password)
+                        .mask_toggle(),
+                ),
+            )
             .children(asked.retry.then(|| {
                 note(
                     "That user name and password were not accepted.",
@@ -47,10 +53,12 @@ impl BenCodeApp {
                 "Kept until BenCode quits, never saved.",
                 fg.ink(Ink::Muted),
             ));
-        let cancel = app_callback(cx, |this, cx| this.answer_browser_sign_in(false, cx));
-        let submit = app_callback(cx, |this, cx| this.answer_browser_sign_in(true, cx));
+        let cancel =
+            cx.listener(|this, _: &(), window, cx| this.answer_browser_sign_in(false, window, cx));
+        let submit =
+            cx.listener(|this, _: &(), window, cx| this.answer_browser_sign_in(true, window, cx));
         let dialog = Dialog::new("browser-sign-in", "Sign in", move |window, cx| {
-            cancel(window, cx)
+            cancel(&(), window, cx)
         })
         .detail(format!("{} asks for a user name and password.", asked.host))
         .child(body)
@@ -62,7 +70,7 @@ impl BenCodeApp {
         .action(move |_| {
             Button::new("browser-sign-in-submit", "Sign in")
                 .primary()
-                .on_click(move |_, window, cx| submit(window, cx))
+                .on_click(move |_, window, cx| submit(&(), window, cx))
         });
         Some(dialog.into_any_element())
     }

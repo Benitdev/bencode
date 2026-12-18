@@ -91,7 +91,7 @@ impl BenCodeApp {
     /// The connection form: Connect follows what is typed, Enter submits.
     pub(crate) fn on_backlog_form_input(
         &mut self,
-        _: gpui::Entity<bencode_ui::forms::TextInput>,
+        _: gpui::Entity<bencode_ui::forms::ConnectionField>,
         event: &bencode_ui::forms::InputEvent,
         cx: &mut Context<Self>,
     ) {
@@ -121,8 +121,13 @@ impl BenCodeApp {
         if self.backlog.busy {
             return;
         }
-        let space = self.backlog_space_input.read(cx).text().trim().to_string();
-        let key = self.backlog_key_input.read(cx).text().trim().to_string();
+        let space = self
+            .backlog_space_input
+            .read(cx)
+            .value(cx)
+            .trim()
+            .to_string();
+        let key = self.backlog_key_input.read(cx).value(cx).trim().to_string();
         self.backlog.busy = true;
         self.backlog.error = None;
         self.backlog.generation += 1;
@@ -144,7 +149,7 @@ impl BenCodeApp {
                         app.backlog.seed_seen = true;
                         // The key is saved; it need not stay in the field.
                         app.backlog_key_input
-                            .update(cx, |input, cx| input.set_text("", cx));
+                            .update(cx, |input, cx| input.clear(cx));
                         app.load_backlog_projects(cx);
                         app.refresh_inbox(cx);
                         app.backfill_backlog_links(cx);
