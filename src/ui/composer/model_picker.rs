@@ -920,6 +920,7 @@ impl BenCodeApp {
                 .flex()
                 .flex_col()
                 .child(self.model_picker_body(current_key, models, list_h, cx))
+                .children(fork)
                 .child(self.model_picker_footer(current_key, cx)),
             cx,
         );

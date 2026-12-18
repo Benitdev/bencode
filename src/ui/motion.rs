@@ -9,10 +9,18 @@ use crate::ui::scale::px;
 
 /// Kit animates the label on the mark layer so cached panes stay asleep.
 pub(super) fn shimmer_text(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
+    shimmer_label(text.into(), 1800, cx)
+}
+
+/// Keep the slower sidebar cycle while Kit animates the visible label.
+pub(super) fn sidebar_shimmer(text: impl Into<gpui::SharedString>, cx: &App) -> AnyElement {
+    shimmer_label(text.into(), 3500, cx)
+}
+
+fn shimmer_label(text: gpui::SharedString, cycle_ms: u64, cx: &App) -> AnyElement {
     use bencode_ui::theme::ActiveTheme;
     use gpui::component::shimmer::ShimmerText;
 
-    let text = text.into();
     let label = gpui::div()
         .whitespace_nowrap()
         .text_color(cx.theme().colors.fg_subtle);
@@ -24,7 +32,7 @@ pub(super) fn shimmer_text(text: impl Into<gpui::SharedString>, cx: &App) -> Any
             .whitespace_nowrap()
             .text_color(cx.theme().colors.fg_subtle)
             .highlight_color(cx.theme().colors.fg)
-            .duration(std::time::Duration::from_millis(1800))
+            .duration(std::time::Duration::from_millis(cycle_ms))
             .into_any_element()
     })
 }

@@ -221,8 +221,20 @@ impl BenCodeApp {
 
     /// Opening the picker also emits Changed when it clears the search.
     pub fn on_branch_query_changed(&mut self, cx: &mut Context<Self>) {
-        self.branch_picker.active = 0;
-        self.composer_menus.branch_list.reveal(0);
+        let Some(kind) = self.open_picker_kind() else {
+            return;
+        };
+        self.branch_picker.active = if self.branch_search_input.read(cx).text().is_empty() {
+            self.picker_rows(kind, cx)
+                .iter()
+                .position(|row| row.selected)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.composer_menus
+            .branch_list
+            .reveal(self.branch_picker.active);
         self.branch_picker.error = None;
         self.redraw_composer(cx);
     }
@@ -397,7 +409,7 @@ impl BenCodeApp {
             px(ROW_HEIGHT),
             cx,
             move |_, ix, row, cx| {
-                let highlighted = ix == active || row.selected;
+                let highlighted = ix == active;
                 let picked = row.clone();
                 let badge = row
                     .remote
@@ -414,10 +426,16 @@ impl BenCodeApp {
                     .rounded(px(8.0))
                     .text_size(Text::Md.px())
                     .text_color(fg)
-                    .ghost_surface(highlighted, fg)
+                    .when(highlighted, |el| el.bg(fg.fill(Fill::Selected)))
                     .when(busy, |el| el.opacity(0.6))
                     .when(!busy, |el| {
                         el.cursor_pointer()
+                            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                if this.branch_picker.active != ix {
+                                    this.branch_picker.active = ix;
+                                    this.redraw_composer(cx);
+                                }
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pick_branch_row(kind, picked.clone(), cx)
                             }))

@@ -4,8 +4,9 @@ The empty Inbox shows Skeleton and ShimmerText on MarkLayer throughout loading
 so `Region::Surface` stays cached. With reduced motion, it shows only the static
 loading label. Existing rows stay visible on refresh.
 
-Agent status, subagent names, sidebar cards, rail labels and floating chat
-use Kit ShimmerText with a synchronized 1.8-second sweep. Cached regions
+Agent status, subagent names and floating chat use Kit ShimmerText with a
+synchronized 1.8-second sweep. Sidebar cards and rail labels use a 3.5-second
+cycle. Kit animates the full cycle continuously. Cached regions
 measure the static label and paint the animation on MarkLayer. Floating chat
 paints it inline. Reduced motion keeps the same text without the sweep.
 
