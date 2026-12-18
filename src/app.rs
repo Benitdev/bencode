@@ -280,12 +280,12 @@ pub struct BenCodeApp {
     pub jira: jira::JiraState,
     /// Settings › Integrations: the `gh` accounts and each project's.
     pub github: github_accounts::GithubAccountsState,
-    pub backlog_space_input: Entity<TextInput>,
-    pub backlog_key_input: Entity<TextInput>,
+    pub backlog_space_input: Entity<bencode_ui::forms::ConnectionField>,
+    pub backlog_key_input: Entity<bencode_ui::forms::ConnectionField>,
     pub backlog_disconnect_open: bool,
-    pub jira_site_input: Entity<TextInput>,
-    pub jira_email_input: Entity<TextInput>,
-    pub jira_token_input: Entity<TextInput>,
+    pub jira_site_input: Entity<bencode_ui::forms::ConnectionField>,
+    pub jira_email_input: Entity<bencode_ui::forms::ConnectionField>,
+    pub jira_token_input: Entity<bencode_ui::forms::ConnectionField>,
     pub jira_disconnect_open: bool,
     /// The Inbox list's focus, for its ↑/↓ keys.
     pub inbox_focus: gpui::FocusHandle,
@@ -729,13 +729,16 @@ impl BenCodeApp {
         };
         let backlog_estimate_input = hours_input(window, cx);
         let backlog_actual_input = hours_input(window, cx);
-        let backlog_space_input = text_input(window, cx, "yourspace.backlog.com");
+        let backlog_space_input =
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("yourspace.backlog.com", false));
         let backlog_key_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("API key").masked());
-        let jira_site_input = text_input(window, cx, "yourteam.atlassian.net");
-        let jira_email_input = text_input(window, cx, "you@example.com");
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("API key", true));
+        let jira_site_input =
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("yourteam.atlassian.net", false));
+        let jira_email_input =
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("you@example.com", false));
         let jira_token_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("API token").masked());
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("API token", true));
         let skill_name_input = text_input(window, cx, "skill-name");
         let skill_keys_input = skill_name_input.clone();
         let find_input = text_input(window, cx, "Find in conversation");

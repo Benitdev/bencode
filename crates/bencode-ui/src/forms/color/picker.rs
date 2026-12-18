@@ -1,3 +1,4 @@
+use gpui::{Focusable, base::ColorPickerState, component::input::InputEvent};
 use std::rc::Rc;
 
 use gpui::{
@@ -8,7 +9,6 @@ use gpui::{
 };
 
 use super::{
-    super::{InputEvent, TextInput},
     ColorSwatch, EyeDropper, Hsva,
     fields::{Commit, Format, SetFormat, format_select, typed_fields},
     hex, parse_hex,
@@ -52,8 +52,7 @@ struct Grip {
 /// The picker's own color, which keeps a hue through grays, its hex field, and where its areas sit.
 struct Picking {
     color: Hsva,
-    committed: Hsla,
-    field: Entity<TextInput>,
+    kit: Entity<ColorPickerState>,
     format: Format,
     opaque: bool,
     on_change: Option<OnColor>,
@@ -70,7 +69,8 @@ impl Picking {
         };
         let value: Hsla = color.to_rgba().into();
         self.color = color;
-        self.committed = value;
+        self.kit
+            .update(cx, |kit, cx| kit.set_value(value, window, cx));
         log::debug!("color picker: {}", hex(color.to_rgba()));
         if let Some(on_change) = self.on_change.clone() {
             on_change(value, window, cx);
@@ -84,12 +84,22 @@ fn picking(id: &ElementId, value: Hsla, window: &mut Window, cx: &mut App) -> En
         (id.clone(), "picking"),
         cx,
         |window, cx: &mut Context<Picking>| {
-            let field = cx.new(|cx| TextInput::new(window, cx).max_len(9));
+            let kit = cx.new(|cx| ColorPickerState::new(window, cx).default_value(value));
+            let field = kit.read(cx).hex_input().clone();
+            // BenCode accepts pasted hex values with or without a leading hash.
+            field.update(cx, |field, cx| {
+                field.set_pattern(
+                    regex::Regex::new(r"^#?[a-fA-F0-9]{0,8}$").expect("hex pattern"),
+                    window,
+                    cx,
+                )
+            });
+            kit.update(cx, |kit, cx| kit.sync_pending_value(window, cx));
             let events = cx.subscribe_in(&field, window, |picking, field, event, window, cx| {
-                if !matches!(event, InputEvent::Submit | InputEvent::Blur) {
+                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     return;
                 }
-                let text = field.read(cx).text().to_string();
+                let text = field.read(cx).value();
                 match parse_hex(&text) {
                     Ok(rgba) => {
                         let color = Hsva::from_rgba(rgba, picking.color.h);
@@ -98,14 +108,13 @@ fn picking(id: &ElementId, value: Hsla, window: &mut Window, cx: &mut App) -> En
                     Err(problem) => {
                         log::info!("color picker: {problem}; kept the last color");
                         let shown = hex(picking.color.to_rgba());
-                        field.update(cx, |field, cx| field.set_text(shown, cx));
+                        field.update(cx, |field, cx| field.set_value(shown, window, cx));
                     }
                 }
             });
             Picking {
                 color: Hsva::from_rgba(value.to_rgb(), 0.0),
-                committed: value,
-                field,
+                kit,
                 format: Format::default(),
                 opaque: false,
                 on_change: None,
@@ -205,21 +214,29 @@ impl RenderOnce for ColorPicker {
         } else {
             self.value.alpha(1.0)
         };
-        state.update(cx, |picking, _| {
+        state.update(cx, |picking, cx| {
             picking.on_change = self.on_change.clone();
             picking.opaque = !self.alpha;
-            if picking.committed != value {
+            if picking.kit.read(cx).value() != Some(value) {
                 picking.color = Hsva::from_rgba(value.to_rgb(), picking.color.h);
-                picking.committed = value;
+                picking
+                    .kit
+                    .update(cx, |kit, cx| kit.set_value(value, window, cx));
             }
         });
         let (color, field, format) = {
             let picking = state.read(cx);
-            (picking.color, picking.field.clone(), picking.format)
+            (
+                picking.color,
+                picking.kit.read(cx).hex_input().clone(),
+                picking.format,
+            )
         };
         let shown = hex(color.to_rgba());
-        if !field.read(cx).focus().is_focused(window) && field.read(cx).text() != shown {
-            field.update(cx, |field, cx| field.set_text(shown, cx));
+        if !field.read(cx).focus_handle(cx).is_focused(window)
+            && !field.read(cx).value().eq_ignore_ascii_case(&shown)
+        {
+            field.update(cx, |field, cx| field.set_value(shown, window, cx));
         }
         let owner = window
             .use_keyed_state((self.id.clone(), "grip"), cx, |_, _| ())

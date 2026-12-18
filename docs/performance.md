@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 binary = Path("target/debug/bencode").resolve()
-for case in ("markdown", "transcript", "explorer", "explorer-edit"):
+for case in ("commands", "shimmer", "markdown", "transcript", "explorer", "explorer-edit"):
     with tempfile.TemporaryDirectory(prefix="bencode-bench-") as home:
         env = dict(os.environ, HOME=home, CFFIXED_USER_HOME=home,
                    BENCODE_FRAME_BENCH="120", BENCODE_FRAME_BENCH_CASE=case,
@@ -22,12 +22,14 @@ for case in ("markdown", "transcript", "explorer", "explorer-edit"):
 PY
 ```
 
-Check the output for both Markdown rows, all three transcript flings, both Explorer cases and Project search. The app logs benchmark errors before quitting. The general benchmark without a case filter also opens a file and commit from the build checkout and starts a terminal.
+Check the output for command navigation, the running thread, both Markdown rows, all three transcript flings, both Explorer cases and Project search. The app logs benchmark errors before quitting. The general benchmark without a case filter also opens a file and commit from the build checkout and starts a terminal.
 
 ## What the timings cover
 
 The hidden GPUI window is 1600 × 1000. Scroll timings include dispatch of a pointer scroll event and a CPU draw. Resize timings include updating the split ratio and drawing the window. GPU presentation, physical input latency, and pointer drag handling are outside these measurements. Compare the same build profile and machine under similar load. The 8.3 ms count is a reference for 120 Hz displays.
 
+- **Commands** opens the catalog in an empty workspace and moves the highlighted command down once per draw. The case checks that selection moves. It never dispatches a command.
+- **Shimmer** stages a running thread and verifies that a label reached the animation layer before timing draws.
 - **Markdown** uses 1,765 source lines, 11 columns, Japanese text, inline code, and HTML wrappers. The case checks the row count, scroll movement, and viewport width change. The first parse occurs before the timed frames.
 - **Transcript** uses 2,000 alternating user and assistant blocks. Find must return 1,000 hits. Redraws use a settled query. Three flings exercise newly visible and previously drawn rows with Find closed.
 - **Explorer** scrolls a flat directory of 20,000 files and then 500 matches grouped under 167 paths. Each case checks for a laid-out viewport and actual scroll movement. Timings cover steady scrolling after the initial layout. Directory enumeration, text search and index construction happen outside the timed frames.

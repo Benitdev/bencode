@@ -7,7 +7,7 @@
 //! thread to its start and back.
 //!
 //! With a fresh scratch HOME, set BENCODE_FRAME_BENCH_CASE to `markdown`,
-//! `transcript`, `shimmer`, `explorer` or `explorer-edit` for isolated synthetic cases.
+//! `transcript`, `commands`, `shimmer`, `explorer` or `explorer-edit` for isolated synthetic cases.
 //!
 //! Run it on a copy of the data folder (a scratch `HOME`, see AGENTS.md):
 //! it changes the layout as it goes and saves it. The launch jobs that
@@ -731,6 +731,29 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+/// Move through the real catalog without running a command or indexing files.
+async fn commands(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+    this.update(cx, |app, cx| {
+        app.quick_open.open = true;
+        app.quick_open_input
+            .update(cx, |input, cx| input.set_text(">", cx));
+        cx.notify();
+    })?;
+    settle(cx).await?;
+    let mut samples = Vec::with_capacity(frames());
+    for _ in 0..frames() {
+        let moved = this.update(cx, |app, cx| {
+            let before = app.quick_open.active;
+            app.quick_open_key("down", cx);
+            app.quick_open.active != before
+        })?;
+        anyhow::ensure!(moved, "command selection did not move");
+        samples.push(draw(cx)?);
+    }
+    print_frames("Command palette arrow navigation", samples);
+    Ok(())
+}
+
 /// Exercise the real status line without starting a harness.
 async fn shimmer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
     this.update(cx, |app, cx| {
@@ -967,6 +990,7 @@ async fn run(this: WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Resul
         Ok("explorer") => return explorer(&this, false, cx).await,
         Ok("explorer-edit") => return explorer(&this, true, cx).await,
         Ok("markdown") => return markdown(&this, cx).await,
+        Ok("commands") => return commands(&this, cx).await,
         Ok("shimmer") => return shimmer(&this, cx).await,
         Ok("transcript") => return transcript(&this, cx).await,
         _ => {}

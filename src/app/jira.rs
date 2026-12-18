@@ -76,7 +76,7 @@ impl BenCodeApp {
     /// The connection form: Connect follows what is typed, Enter submits.
     pub(crate) fn on_jira_form_input(
         &mut self,
-        _: gpui::Entity<bencode_ui::forms::TextInput>,
+        _: gpui::Entity<bencode_ui::forms::ConnectionField>,
         event: &bencode_ui::forms::InputEvent,
         cx: &mut Context<Self>,
     ) {
@@ -93,9 +93,9 @@ impl BenCodeApp {
         if self.jira.busy {
             return;
         }
-        let site = self.jira_site_input.read(cx).text().trim().to_string();
-        let email = self.jira_email_input.read(cx).text().trim().to_string();
-        let token = self.jira_token_input.read(cx).text().trim().to_string();
+        let site = self.jira_site_input.read(cx).value(cx).trim().to_string();
+        let email = self.jira_email_input.read(cx).value(cx).trim().to_string();
+        let token = self.jira_token_input.read(cx).value(cx).trim().to_string();
         self.jira.busy = true;
         self.jira.error = None;
         self.jira.generation += 1;
@@ -118,8 +118,7 @@ impl BenCodeApp {
                         app.jira.seed_seen = true;
                         app.inbox_mut(cx, |inbox| inbox.attention.set_jira_me(Some(me)));
                         // The token is saved; it need not stay in the field.
-                        app.jira_token_input
-                            .update(cx, |input, cx| input.set_text("", cx));
+                        app.jira_token_input.update(cx, |input, cx| input.clear(cx));
                         app.load_jira_projects(false, cx);
                         app.refresh_inbox(cx);
                         app.backfill_jira_links(cx);

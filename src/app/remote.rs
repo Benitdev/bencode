@@ -82,7 +82,7 @@ pub struct RemoteUi {
     pub name_input: Entity<TextInput>,
     pub port_input: Entity<TextInput>,
     /// SSH's password or passphrase, while it asks.
-    pub answer_input: Entity<TextInput>,
+    pub answer_input: Entity<bencode_ui::forms::ConnectionField>,
     /// The folder dialog's path field.
     pub path_input: Entity<TextInput>,
     pub job: Option<(Arc<Job>, JobKind)>,
@@ -105,7 +105,7 @@ impl RemoteUi {
         let target_input = input("user@my-mac-mini or an SSH alias", window, cx);
         let name_input = input("Optional, e.g. Home Mac mini", window, cx);
         let port_input = input("From SSH config", window, cx);
-        let answer_input = cx.new(|cx| TextInput::new(window, cx).masked());
+        let answer_input = cx.new(|_| bencode_ui::forms::ConnectionField::new("", true));
         let path_input = input("/home/me/code/my-app", window, cx);
         let subscriptions = vec![
             cx.subscribe(&target_input, Self::on_form_input),
@@ -360,7 +360,7 @@ impl BenCodeApp {
         self.remote.job = None;
         self.remote
             .answer_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         if let Some(error) = view.error {
             self.remote.error = Some(error);
             return;
@@ -426,14 +426,14 @@ impl BenCodeApp {
         let answer = match answer {
             Some(answer) => answer.to_string(),
             None if prompt.confirm => return,
-            None => self.remote.answer_input.read(cx).text().to_string(),
+            None => self.remote.answer_input.read(cx).value(cx).to_string(),
         };
         if let Err(err) = job.answer(&prompt.id, answer) {
             self.remote.error = Some(err);
         }
         self.remote
             .answer_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         cx.notify();
     }
 

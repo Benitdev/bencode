@@ -7,7 +7,7 @@
 //! existing host by URL" and its device tokens (Revoke access) are not here.
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
-use bencode_ui::forms::{Input, PasswordInput};
+use bencode_ui::forms::Input;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
@@ -280,7 +280,7 @@ impl BenCodeApp {
                         .child(
                             div()
                                 .w(px(FIELD_WIDTH))
-                                .child(PasswordInput::new(&self.remote.answer_input)),
+                                .child(self.remote.answer_input.clone()),
                         )
                         .child(
                             Button::new("connections-answer", "Continue")

@@ -32,6 +32,84 @@ use crate::ui::scale::px;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 use crate::ui::{motion, picker, scrollbar};
 
+use gpui::component::{
+    IndexPath,
+    command::{Command, CommandItem, CommandState},
+};
+
+/// Keep the shared file/command input focused. Kit owns the ranked rows,
+/// pointer selection and scrolling. Only BenCode dispatches the action.
+#[derive(IntoElement)]
+struct CommandRows {
+    owner: gpui::WeakEntity<BenCodeApp>,
+    items: Vec<CommandItem>,
+    order: Vec<usize>,
+    active: usize,
+    query: String,
+}
+
+impl gpui::RenderOnce for CommandRows {
+    fn render(self, window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
+        let state = window.use_keyed_state("quick-open-commands", cx, CommandState::new);
+        // Kit remeasures every custom child when installing a model. Arrow
+        // navigation changes only selection, so retain the current model until
+        // the query, scope or recency order changes.
+        let model =
+            window.use_keyed_state("quick-open-model", cx, |_, _| None::<(String, Vec<usize>)>);
+        let key = (self.query.clone(), self.order);
+        let list = if model.read(cx).as_ref() == Some(&key) {
+            state.clone().into_any_element()
+        } else {
+            model.update(cx, |model, _| *model = Some(key));
+            let selected = state.downgrade();
+            let owner = self.owner;
+            let hover = owner.clone();
+            let query = self.query;
+            let current = query.clone();
+            let command = Command::new(&state)
+                .items(self.items)
+                .searchable(false)
+                .filterable(false)
+                .bordered(false)
+                .bg(gpui::transparent_black())
+                .aria_label("Commands")
+                .max_h(px(ROW_HEIGHT * VISIBLE_ROWS as f32))
+                .on_select(move |path, _, cx| {
+                    // A later key press can supersede a deferred hover callback.
+                    if selected
+                        .upgrade()
+                        .and_then(|state| state.read(cx).selected_index())
+                        != Some(path)
+                    {
+                        return;
+                    }
+                    let _ = hover.update(cx, |this, cx| {
+                        if this.quick_open.open
+                            && this.quick_open.active != path.row
+                            && this.quick_open_query(cx) == current
+                        {
+                            this.quick_open.active = path.row;
+                            cx.notify();
+                        }
+                    });
+                })
+                .on_confirm(move |path, window, cx| {
+                    let _ = owner.update(cx, |this, cx| {
+                        if this.quick_open.open && this.quick_open_query(cx) == query {
+                            this.quick_open_pick(path.row, cx);
+                            this.open_pending_quick_open(window, cx);
+                        }
+                    });
+                });
+            command.render(window, cx).into_any_element()
+        };
+        state.update(cx, |state, cx| {
+            state.set_selected_index(Some(IndexPath::new(self.active)), window, cx)
+        });
+        list
+    }
+}
+
 /// MonoCode `MAX_RECENTS`, `MAX_RESULTS`.
 const MAX_RECENTS: usize = 30;
 const MAX_RESULTS: usize = 80;
@@ -649,75 +727,53 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> AnyElement {
         let colors = &cx.theme().colors;
-        match results {
-            Results::Files(files) => {
-                let (path, hit) = &files[ix];
-                let (dir, name) = path
-                    .rsplit_once('/')
-                    .map_or(("", path.as_str()), |(d, n)| (d, n));
-                let name_offset = if dir.is_empty() {
-                    0
-                } else {
-                    dir.chars().count() + 1
-                };
-                let name_hits: Vec<usize> = hit
-                    .positions
-                    .iter()
-                    .filter(|p| **p >= name_offset)
-                    .map(|p| p - name_offset)
-                    .collect();
-                let dir_hits: Vec<usize> = hit
-                    .positions
-                    .iter()
-                    .copied()
-                    .filter(|p| *p < name_offset)
-                    .collect();
-                let icon = resolve_entry_icon(name, false, false);
-                self.quick_open_row(ix, cx)
-                    .child(icon.size(IconSize::Sm))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(match_text(name, &name_hits, cx)),
-                    )
-                    .when(!dir.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .min_w_0()
-                                .max_w(px(PICKER_WIDTH * 0.45))
-                                .truncate()
-                                .font_family(cx.theme().mono_family.clone())
-                                .text_size(Text::Sm.px())
-                                .text_color(colors.fg.ink(Ink::Muted))
-                                .child(match_text(dir, &dir_hits, cx)),
-                        )
-                    })
-                    .into_any_element()
-            }
-            Results::Commands(commands) => {
-                let (command, hit) = &commands[ix];
-                let command = &self.palette_commands()[*command];
-                self.quick_open_row(ix, cx)
-                    .child(Icon::new(command.icon).size(IconSize::Sm).color(
-                        if ix == self.quick_open.active {
-                            colors.accent
-                        } else {
-                            colors.fg.ink(Ink::Secondary)
-                        },
-                    ))
-                    .child(div().flex_1().min_w_0().truncate().child(match_text(
-                        &command.label,
-                        &hit.positions,
-                        cx,
-                    )))
-                    .when_some(command.keys.as_deref(), |el, keys| {
-                        el.child(div().flex_none().child(KbdCombo::new(keys)))
-                    })
-                    .into_any_element()
-            }
-        }
+        let Results::Files(files) = results else {
+            return div().into_any_element();
+        };
+        let (path, hit) = &files[ix];
+        let (dir, name) = path
+            .rsplit_once('/')
+            .map_or(("", path.as_str()), |(d, n)| (d, n));
+        let name_offset = if dir.is_empty() {
+            0
+        } else {
+            dir.chars().count() + 1
+        };
+        let name_hits: Vec<usize> = hit
+            .positions
+            .iter()
+            .filter(|p| **p >= name_offset)
+            .map(|p| p - name_offset)
+            .collect();
+        let dir_hits: Vec<usize> = hit
+            .positions
+            .iter()
+            .copied()
+            .filter(|p| *p < name_offset)
+            .collect();
+        let icon = resolve_entry_icon(name, false, false);
+        self.quick_open_row(ix, cx)
+            .child(icon.size(IconSize::Sm))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(match_text(name, &name_hits, cx)),
+            )
+            .when(!dir.is_empty(), |el| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(PICKER_WIDTH * 0.45))
+                        .truncate()
+                        .font_family(cx.theme().mono_family.clone())
+                        .text_size(Text::Sm.px())
+                        .text_color(colors.fg.ink(Ink::Muted))
+                        .child(match_text(dir, &dir_hits, cx)),
+                )
+            })
+            .into_any_element()
     }
 
     pub fn render_quick_open(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -791,6 +847,43 @@ impl BenCodeApp {
                     .color(colors.fg.ink(Ink::Muted)),
                 )
                 .child(label)
+        } else if let Results::Commands(commands) = results.as_ref() {
+            let items = commands
+                .iter()
+                .map(|(index, hit)| {
+                    let command = &self.palette_commands()[*index];
+                    let label = command.label.clone();
+                    let keys = command.keys.clone();
+                    let icon = command.icon;
+                    let positions = hit.positions.clone();
+                    CommandItem::new().label(label.clone()).child(move |_, cx| {
+                        gpui::component::h_flex()
+                            .w_full()
+                            .gap_2()
+                            .text_size(Text::Md.px())
+                            .child(
+                                Icon::new(icon)
+                                    .size(IconSize::Sm)
+                                    .color(cx.theme().colors.fg.ink(Ink::Secondary)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(match_text(&label, &positions, cx)),
+                            )
+                            .when_some(keys.as_deref(), |row, keys| row.child(KbdCombo::new(keys)))
+                    })
+                })
+                .collect();
+            div().min_h_0().mb_2().child(CommandRows {
+                owner: cx.entity().downgrade(),
+                items,
+                order: commands.iter().map(|(index, _)| *index).collect(),
+                active: self.quick_open.active,
+                query: query.clone(),
+            })
         } else {
             // Build only visible rows, including while the card is moving.
             let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {

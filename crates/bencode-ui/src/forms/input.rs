@@ -170,59 +170,96 @@ impl RenderOnce for Input {
     }
 }
 
-/// A masked field with a lock before it and an eye that shows the text.
-#[derive(IntoElement)]
-pub struct PasswordInput {
-    state: Entity<TextInput>,
-    size: ControlSize,
+/// Single-line connection fields. Dropping the editor on reset also discards
+/// undo history and password visibility, even from a windowless job callback.
+pub struct ConnectionField {
+    placeholder: SharedString,
+    secret: bool,
+    editor: Option<(
+        Entity<gpui::component::input::InputState>,
+        gpui::Subscription,
+    )>,
 }
 
-impl PasswordInput {
-    /// Build the state with `TextInput::masked`.
-    pub fn new(state: &Entity<TextInput>) -> Self {
+impl gpui::EventEmitter<super::InputEvent> for ConnectionField {}
+
+impl ConnectionField {
+    pub fn new(placeholder: &'static str, secret: bool) -> Self {
         Self {
-            state: state.clone(),
-            size: ControlSize::default(),
+            placeholder: placeholder.into(),
+            secret,
+            editor: None,
         }
+    }
+
+    pub fn value(&self, cx: &App) -> SharedString {
+        self.editor
+            .as_ref()
+            .map(|(editor, _)| editor.read(cx).value())
+            .unwrap_or_default()
+    }
+
+    pub fn clear(&mut self, cx: &mut gpui::Context<Self>) {
+        self.editor = None;
+        cx.notify();
     }
 }
 
-impl RenderOnce for PasswordInput {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let masked = self.state.read(cx).is_masked();
-        let (toggle, subtle) = (self.state.clone(), cx.theme().colors.fg_subtle);
-        Input::new(&self.state)
-            .size(self.size)
-            .prefix(Icon::new(IconName::Lock).size(IconSize::Sm).color(subtle))
-            .suffix(
-                IconButton::new(
-                    ("password-eye", self.state.entity_id()),
-                    if masked {
-                        IconName::Eye
-                    } else {
-                        IconName::EyeOff
-                    },
+impl gpui::Render for ConnectionField {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        use gpui::component::input::{Input, InputContentType, InputEvent, InputState};
+        let (editor, _) = self.editor.get_or_insert_with(|| {
+            let state = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(self.placeholder.clone())
+                    .masked(self.secret)
+            });
+            let subscription = cx.subscribe(&state, |_, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => cx.emit(super::InputEvent::Submit),
+                InputEvent::Change => cx.emit(super::InputEvent::Changed),
+                _ => {}
+            });
+            (state, subscription)
+        });
+        Input::new(editor).when(self.secret, |input| {
+            input
+                .content_type(InputContentType::Password)
+                .prefix(
+                    Icon::new(IconName::Lock)
+                        .size(IconSize::Sm)
+                        .color(cx.theme().colors.fg_subtle),
                 )
-                .size(ControlSize::Sm)
-                .tooltip(i18n::text(
-                    cx,
-                    if masked {
-                        "input.show_password"
-                    } else {
-                        "input.hide_password"
-                    },
-                    &[],
-                ))
-                .on_click(move |_, _, cx| {
-                    toggle.update(cx, |input, cx| {
-                        let masked = input.is_masked();
-                        log::info!(
-                            "password input: {}",
-                            if masked { "shown" } else { "hidden" }
-                        );
-                        input.set_masked(!masked, cx);
-                    })
-                }),
-            )
+                .mask_toggle()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ConnectionField;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn a_reset_connection_field_discards_the_editor_and_rehides_secrets(cx: &mut TestAppContext) {
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| ConnectionField::new("Token", true));
+        cx.run_until_parked();
+        let original = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            original.update(cx, |editor, cx| {
+                editor.set_masked(false, window, cx);
+                editor.set_value("sample", window, cx);
+            });
+            assert_eq!(field.read(cx).value(cx).as_str(), "sample");
+            field.update(cx, |field, cx| field.clear(cx));
+            assert!(field.read(cx).value(cx).is_empty());
+        });
+        cx.run_until_parked();
+        field.read_with(cx, |field, cx| {
+            let fresh = &field.editor.as_ref().unwrap().0;
+            assert_ne!(fresh.entity_id(), original.entity_id());
+            assert!(fresh.read(cx).context_menu_capabilities().is_masked());
+            assert!(fresh.read(cx).value().is_empty());
+        });
     }
 }
