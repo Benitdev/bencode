@@ -79,7 +79,9 @@ pub fn is_markdown_path(path: &str) -> bool {
 
 /// Whether `path` supports a Preview / Source view mode toggle.
 pub fn is_previewable_path(path: &str) -> bool {
-    is_markdown_path(path) || super::csv_preview::is_csv_path(path)
+    is_markdown_path(path)
+        || super::csv_preview::is_csv_path(path)
+        || super::html_preview::is_html_path(path)
 }
 
 /// MonoCode `splitMarkdownFrontmatter`: a leading `---` block, uninterpreted,

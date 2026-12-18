@@ -16,6 +16,8 @@ pub mod html;
 pub mod mcp;
 pub mod page;
 pub mod pdf;
+#[cfg(target_os = "macos")]
+mod reports;
 pub mod scripts;
 pub mod scripts_ext;
 #[cfg(target_os = "macos")]
