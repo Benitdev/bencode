@@ -101,6 +101,7 @@ impl RenderOnce for Alert {
                 .into_any_element();
         }
         let close = (self.id.clone(), "dismiss");
+        let title_id = (self.id.clone(), "title");
         div()
             .id(self.id)
             .flex()
@@ -125,8 +126,8 @@ impl RenderOnce for Alert {
                     .flex_col()
                     .gap_1()
                     .child(
-                        gpui::component::label::Label::new(self.title.clone())
-                            .id(self.title)
+                        gpui::component::label::Label::new(self.title)
+                            .id(title_id)
                             .line_height(window.text_style().line_height)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.fg),

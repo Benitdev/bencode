@@ -510,6 +510,11 @@ mod tests {
         assert_eq!(read_text_file(&file, 1024), Err(ReadError::NotUtf8));
         assert!(save_unless_changed(&file, "overwrite", content_hash("café,€20")).is_err());
         assert_eq!(fs::read(&file).unwrap(), mixed);
+
+        // Saving a buffer whose backing file was removed recreates it as UTF-8.
+        fs::remove_file(&file).unwrap();
+        assert!(save_unless_changed(&file, "recreated", content_hash("old")).is_ok());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "recreated");
         fs::remove_dir_all(dir).unwrap();
     }
 }
