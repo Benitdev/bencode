@@ -363,3 +363,24 @@ fn pins_lead_the_tabs_and_keep_their_own_group() {
     tabs.close_pane("s4");
     assert!(tabs.tabs().iter().find(|t| t.id == pinned).unwrap().pinned);
 }
+
+#[test]
+fn dock_preserves_resized_siblings_and_nested_workspace_ids() {
+    let root = split_pane(&leaf("a"), "a", SplitDir::Right, "b".into());
+    let id = split_id(&root);
+    let root = set_split_sizes(&root, &id, &[0.25, 0.75]);
+    let moved = move_pane(&root, "b", "a", PaneEdge::Left);
+    assert_eq!(sizes(&moved), [0.75, 0.25]);
+    let incoming = split_pane(&leaf("c"), "c", SplitDir::Down, "d".into());
+    let placed = place_layout(&moved, &incoming, "b", PaneEdge::Right);
+    assert_eq!(split_id(&placed), id);
+    assert_eq!(sizes(&placed), [0.375, 0.375, 0.25]);
+    let LayoutNode::Split { children, .. } = &placed else {
+        panic!()
+    };
+    assert_eq!(children[1], incoming);
+    let moved = move_pane(&placed, "c", "a", PaneEdge::Top);
+    assert_eq!(leaf_ids(&moved), ["b", "d", "c", "a"]);
+    assert_eq!(split_id(&moved), id);
+    assert_eq!(sizes(&moved), sizes(&placed));
+}

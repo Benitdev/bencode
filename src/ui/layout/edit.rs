@@ -1,64 +1,6 @@
-//! Structural edits: split a leaf, remove or close one, and store resized shares.
+//! Structural edits: remove or close one, and store resized shares.
 
-use super::{
-    LayoutNode, SplitDir, collapse, equal_sizes, first_leaf_id, leaf, map_children, normalize, pair,
-};
-
-/// Splits `focused_id`, putting `new_id` after it. A split in the same
-/// direction as the parent joins the parent instead of nesting.
-pub fn split_pane(
-    node: &LayoutNode,
-    focused_id: &str,
-    dir: SplitDir,
-    new_id: String,
-) -> LayoutNode {
-    match node {
-        LayoutNode::Leaf { id } if id == focused_id => pair(dir, node.clone(), leaf(new_id)),
-        LayoutNode::Leaf { .. } => node.clone(),
-        LayoutNode::Split {
-            id,
-            dir: node_dir,
-            children,
-            sizes,
-        } => {
-            let direct = children
-                .iter()
-                .position(|c| matches!(c, LayoutNode::Leaf { id } if id == focused_id));
-            match direct {
-                Some(pos) if *node_dir == dir => {
-                    let mut next_children = children.clone();
-                    next_children.insert(pos + 1, leaf(new_id));
-                    LayoutNode::Split {
-                        id: id.clone(),
-                        dir: *node_dir,
-                        sizes: equal_sizes(next_children.len()),
-                        children: next_children,
-                    }
-                }
-                Some(pos) => {
-                    let next_children = children
-                        .iter()
-                        .enumerate()
-                        .map(|(i, c)| {
-                            if i == pos {
-                                pair(dir, c.clone(), leaf(new_id.clone()))
-                            } else {
-                                c.clone()
-                            }
-                        })
-                        .collect();
-                    LayoutNode::Split {
-                        id: id.clone(),
-                        dir: *node_dir,
-                        children: next_children,
-                        sizes: sizes.clone(),
-                    }
-                }
-                None => map_children(node, |c| split_pane(c, focused_id, dir, new_id.clone())),
-            }
-        }
-    }
-}
+use super::{LayoutNode, collapse, first_leaf_id, leaf, map_children, normalize};
 
 /// Removes leaf `leaf_id`; `None` when nothing is left.
 pub fn remove_pane(node: &LayoutNode, leaf_id: &str) -> Option<LayoutNode> {
