@@ -170,3 +170,45 @@ fn toggles_activate_once_on_space_and_enter(cx: &mut TestAppContext) {
         assert!(!days.mon);
     });
 }
+
+#[gpui::test]
+fn small_segments_match_the_inbox_label_metrics(cx: &mut TestAppContext) {
+    use crate::{
+        theme::{ActiveTheme, ControlSize, TextSize},
+        typography::Ellipsis,
+    };
+    use gpui::{FontWeight, InteractiveElement};
+
+    struct Inbox;
+    impl Render for Inbox {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(px(254.))
+                .child(
+                    SegmentedControl::new("inbox-kind", "all")
+                        .size(ControlSize::Sm)
+                        .segment("all", "All 0", None)
+                        .segment("issues", "Issues 0", None)
+                        .segment("prs", "PRs 0", None),
+                )
+                .child(
+                    div().flex().child(
+                        div()
+                            .debug_selector(|| "reference-label".into())
+                            .text_size(cx.theme().text_size(TextSize::Sm))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(Ellipsis::new("Issues 0")),
+                    ),
+                )
+        }
+    }
+    cx.update(Theme::init);
+    let (_, cx) = cx.add_window_view(|_, _| Inbox);
+    cx.run_until_parked();
+    let label = cx.debug_bounds("segment-label issues").unwrap();
+    let reference = cx.debug_bounds("reference-label").unwrap();
+    assert_eq!(label.size, reference.size);
+    let segment = cx.debug_bounds("segment issues").unwrap();
+    assert!((label.center().x - segment.center().x).abs() <= px(1.));
+    assert!((label.center().y - segment.center().y).abs() <= px(1.));
+}
