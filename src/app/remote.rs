@@ -10,8 +10,8 @@ use std::sync::Arc;
 use bencode_core::harness::HarnessKind;
 use bencode_core::harness::catalog::ModelOption;
 use bencode_core::remote::protocol::{EntryKind, EntryWire, HarnessWire, Request};
-use bencode_ui::forms::{InputEvent, TextInput};
-use gpui::{AppContext as _, Context, Entity, Window};
+use bencode_ui::forms::{ConnectionField, InputEvent};
+use gpui::{AppContext as _, Context, Entity};
 
 use crate::app::BenCodeApp;
 use crate::remote::setup::{self, Job, Purpose};
@@ -78,13 +78,13 @@ pub struct MachineCatalog {
 pub struct RemoteUi {
     /// Settings' Add machine form is open.
     pub adding: bool,
-    pub target_input: Entity<TextInput>,
-    pub name_input: Entity<TextInput>,
-    pub port_input: Entity<TextInput>,
+    pub target_input: Entity<ConnectionField>,
+    pub name_input: Entity<ConnectionField>,
+    pub port_input: Entity<ConnectionField>,
     /// SSH's password or passphrase, while it asks.
-    pub answer_input: Entity<bencode_ui::forms::ConnectionField>,
+    pub answer_input: Entity<ConnectionField>,
     /// The folder dialog's path field.
-    pub path_input: Entity<TextInput>,
+    pub path_input: Entity<ConnectionField>,
     pub job: Option<(Arc<Job>, JobKind)>,
     /// The machine whose Remove awaits confirmation.
     pub removing: Option<String>,
@@ -98,15 +98,13 @@ pub struct RemoteUi {
 }
 
 impl RemoteUi {
-    pub fn new(window: &mut Window, cx: &mut Context<BenCodeApp>) -> Self {
-        let input = |placeholder: &str, window: &mut Window, cx: &mut Context<BenCodeApp>| {
-            crate::app::text_input(window, cx, placeholder)
-        };
-        let target_input = input("user@my-mac-mini or an SSH alias", window, cx);
-        let name_input = input("Optional, e.g. Home Mac mini", window, cx);
-        let port_input = input("From SSH config", window, cx);
-        let answer_input = cx.new(|_| bencode_ui::forms::ConnectionField::new("", true));
-        let path_input = input("/home/me/code/my-app", window, cx);
+    pub fn new(cx: &mut Context<BenCodeApp>) -> Self {
+        let target_input =
+            cx.new(|_| ConnectionField::new("user@my-mac-mini or an SSH alias", false));
+        let name_input = cx.new(|_| ConnectionField::new("Optional, e.g. Home Mac mini", false));
+        let port_input = cx.new(|_| ConnectionField::new("From SSH config", false));
+        let answer_input = cx.new(|_| ConnectionField::new("", true));
+        let path_input = cx.new(|_| ConnectionField::new("/home/me/code/my-app", false));
         let subscriptions = vec![
             cx.subscribe(&target_input, Self::on_form_input),
             cx.subscribe(&name_input, Self::on_form_input),
@@ -148,7 +146,7 @@ impl RemoteUi {
 
     fn on_form_input(
         this: &mut BenCodeApp,
-        _: Entity<TextInput>,
+        _: Entity<ConnectionField>,
         event: &InputEvent,
         cx: &mut Context<BenCodeApp>,
     ) {
@@ -298,9 +296,15 @@ impl BenCodeApp {
         if self.remote.job.is_some() {
             return;
         }
-        let target = self.remote.target_input.read(cx).text().trim().to_string();
-        let name = self.remote.name_input.read(cx).text().trim().to_string();
-        let port_text = self.remote.port_input.read(cx).text().trim().to_string();
+        let target = self
+            .remote
+            .target_input
+            .read(cx)
+            .value(cx)
+            .trim()
+            .to_string();
+        let name = self.remote.name_input.read(cx).value(cx).trim().to_string();
+        let port_text = self.remote.port_input.read(cx).value(cx).trim().to_string();
         if target.is_empty() {
             return;
         }
@@ -398,7 +402,7 @@ impl BenCodeApp {
                     &self.remote.name_input,
                     &self.remote.port_input,
                 ] {
-                    input.update(cx, |input, cx| input.set_text("", cx));
+                    input.update(cx, |input, cx| input.clear(cx));
                 }
                 format!(
                     "{} is connected. To work on it, click + next to Projects in the project rail and choose Open folder on a machine.",
@@ -541,7 +545,7 @@ impl BenCodeApp {
         });
         self.remote
             .path_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         if let Some(id) = self.remote.folder.as_ref().and_then(|f| f.machine.clone()) {
             self.browse_remote_folder(&id, None, cx);
         }
@@ -561,7 +565,7 @@ impl BenCodeApp {
         dialog.listing = None;
         self.remote
             .path_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         self.browse_remote_folder(id, None, cx);
     }
 
@@ -611,7 +615,7 @@ impl BenCodeApp {
                         dialog.listing = Some(listing);
                         this.remote
                             .path_input
-                            .update(cx, |input, cx| input.set_text(path, cx));
+                            .update(cx, |input, cx| input.set_value(path, cx));
                     }
                     Err(err) => dialog.error = Some(err),
                 }
@@ -634,7 +638,7 @@ impl BenCodeApp {
         let Some(machine) = dialog.machine.clone() else {
             return;
         };
-        let path = self.remote.path_input.read(cx).text().trim().to_string();
+        let path = self.remote.path_input.read(cx).value(cx).trim().to_string();
         if path.is_empty() || dialog.opening {
             return;
         }

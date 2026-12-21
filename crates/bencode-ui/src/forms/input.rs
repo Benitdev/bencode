@@ -175,6 +175,7 @@ impl RenderOnce for Input {
 pub struct ConnectionField {
     placeholder: SharedString,
     secret: bool,
+    pending: Option<SharedString>,
     editor: Option<(
         Entity<gpui::component::input::InputState>,
         gpui::Subscription,
@@ -188,18 +189,30 @@ impl ConnectionField {
         Self {
             placeholder: placeholder.into(),
             secret,
+            pending: None,
             editor: None,
         }
     }
 
     pub fn value(&self, cx: &App) -> SharedString {
+        if let Some(value) = &self.pending {
+            return value.clone();
+        }
         self.editor
             .as_ref()
             .map(|(editor, _)| editor.read(cx).value())
             .unwrap_or_default()
     }
 
+    /// Directory listings can land without a Window. Expose the latest
+    /// value immediately, then update the focused editor at the next render.
+    pub fn set_value(&mut self, value: impl Into<SharedString>, cx: &mut gpui::Context<Self>) {
+        self.pending = Some(value.into());
+        cx.notify();
+    }
+
     pub fn clear(&mut self, cx: &mut gpui::Context<Self>) {
+        self.pending = None;
         self.editor = None;
         cx.notify();
     }
@@ -221,6 +234,9 @@ impl gpui::Render for ConnectionField {
             });
             (state, subscription)
         });
+        if let Some(value) = self.pending.take() {
+            editor.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
         Input::new(editor).when(self.secret, |input| {
             input
                 .content_type(InputContentType::Password)
@@ -238,6 +254,41 @@ impl gpui::Render for ConnectionField {
 mod tests {
     use super::ConnectionField;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn folder_listing_updates_the_existing_editor(cx: &mut TestAppContext) {
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| ConnectionField::new("Path", false));
+        cx.run_until_parked();
+        let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        field.update(cx, |field, cx| {
+            field.set_value("/old", cx);
+            field.set_value("/src/Việt", cx);
+            assert_eq!(field.value(cx).as_str(), "/src/Việt");
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |input, _| {
+            assert_eq!(input.value().as_str(), "/src/Việt")
+        });
+    }
+
+    #[gpui::test]
+    fn kit_field_commits_vietnamese_composition_after_an_emoji(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| ConnectionField::new("Name", false));
+        cx.run_until_parked();
+        let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            editor.update(cx, |input, cx| {
+                input.set_value("🌱 ", window, cx);
+                input.replace_and_mark_text_in_range(Some(3..3), "Vie", None, window, cx);
+                input.replace_and_mark_text_in_range(None, "Việ", None, window, cx);
+                input.replace_text_in_range(None, "Việt", window, cx);
+            });
+            assert_eq!(field.read(cx).value(cx).as_str(), "🌱 Việt");
+        });
+    }
 
     #[gpui::test]
     fn a_reset_connection_field_discards_the_editor_and_rehides_secrets(cx: &mut TestAppContext) {

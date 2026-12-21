@@ -661,6 +661,16 @@ const SCENES: &[(&str, SetUp)] = &[
         }
         cx.notify();
     }),
+    ("ssh-form", |app, _, cx| {
+        app.close_surface(cx);
+        app.open_settings_tab(crate::ui::settings_modal::SettingsTab::Connections, cx);
+        app.remote.adding = true;
+        cx.notify();
+    }),
+    ("room-form", |app, window, cx| {
+        app.open_settings_tab(crate::ui::settings_modal::SettingsTab::Bots, cx);
+        app.open_new_room_editor(window, cx);
+    }),
 ];
 
 /// The focused thread's tail as a model change leaves it, in memory only:

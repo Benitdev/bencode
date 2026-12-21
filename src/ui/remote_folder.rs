@@ -4,7 +4,7 @@
 //! `app/remote.rs`.
 
 use bencode_ui::buttons::{Button, ButtonVariant};
-use bencode_ui::forms::{Choice, Input, Select};
+use bencode_ui::forms::{Choice, Select};
 use bencode_ui::overlays::Dialog;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, IconSize};
@@ -198,7 +198,7 @@ impl BenCodeApp {
         let body = gpui::component::v_flex()
             .gap_3()
             .child(picker)
-            .child(Input::new(&self.remote.path_input))
+            .child(self.remote.path_input.clone())
             .children(crumbs)
             .child(list)
             .children(dialog.error.clone().map(|error| {
@@ -208,7 +208,7 @@ impl BenCodeApp {
                     .line_height(relative(1.375))
                     .text_color(red_400.opacity(0.9))
             }));
-        let typed = !self.remote.path_input.read(cx).text().trim().is_empty();
+        let typed = !self.remote.path_input.read(cx).value(cx).trim().is_empty();
         let opening = dialog.opening;
         let open = app_callback(cx, |this, cx| this.open_remote_folder(cx));
         Some(

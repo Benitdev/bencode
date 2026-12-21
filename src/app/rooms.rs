@@ -7,13 +7,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
-use bencode_ui::forms::TextInput;
+use gpui::{AppContext, component::input::InputState};
 use gpui::{Context, Entity, Window};
 use serde_json::{Map, Value, json};
 
 use super::agent::{RoomTurnOverride, TurnInput, start_turn};
 use super::app_calls::Caller;
-use super::{BenCodeApp, PermissionMode, now_ms, text_input, unique_id};
+use super::{BenCodeApp, PermissionMode, now_ms, unique_id};
 use crate::app_cli::server::AppCall;
 use crate::bots::rooms::{
     BotRoom, DEFAULT_TURN_BUDGET, GATE_KEY, MAX_MEMBERS, MAX_TURN_BUDGET, MIN_TURN_BUDGET,
@@ -26,14 +26,27 @@ use crate::db::{Block, LinkedWorkItem, RunStatus};
 use crate::harness::{DoneStatus, catalog};
 use crate::ui::region::Region;
 
+fn room_input(
+    window: &mut Window,
+    cx: &mut Context<BenCodeApp>,
+    placeholder: &'static str,
+    value: &str,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder)
+            .default_value(value.to_owned())
+    })
+}
+
 /// Draft state for the New / Edit Bot Room dialog.
 pub struct RoomEditorState {
     /// `None` while creating a new room; `Some(id)` while editing.
     pub id: Option<String>,
-    pub name_input: Entity<TextInput>,
-    pub description_input: Entity<TextInput>,
+    pub name_input: Entity<InputState>,
+    pub description_input: Entity<InputState>,
     pub members: Vec<RoomMember>,
-    pub role_inputs: HashMap<String, Entity<TextInput>>,
+    pub role_inputs: HashMap<String, Entity<InputState>>,
     pub entry_bot_id: String,
     pub turn_budget: u32,
     pub require_gate_before_external: bool,
@@ -242,8 +255,8 @@ impl BenCodeApp {
     // -------------------------------------------------------------------------
 
     pub fn open_new_room_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name_input = text_input(window, cx, "Backend Squad");
-        let description_input = text_input(window, cx, "e.g. Codex implements, Claude reviews");
+        let name_input = room_input(window, cx, "Backend Squad", "");
+        let description_input = room_input(window, cx, "e.g. Codex implements, Claude reviews", "");
         // Pre-select the first two bots if available for quick setup.
         let mut members = Vec::new();
         let mut role_inputs = HashMap::new();
@@ -252,8 +265,7 @@ impl BenCodeApp {
                 0 => "Implement & test",
                 _ => "Review diff & edge cases",
             };
-            let input = text_input(window, cx, "Role in this room (optional)");
-            input.update(cx, |field, cx| field.set_text(role, cx));
+            let input = room_input(window, cx, "Role in this room (optional)", role);
             role_inputs.insert(bot.id.clone(), input);
             members.push(RoomMember {
                 bot_id: bot.id.clone(),
@@ -287,14 +299,16 @@ impl BenCodeApp {
         let Some(room) = self.room_by_id(room_id).cloned() else {
             return;
         };
-        let name_input = text_input(window, cx, "Backend Squad");
-        name_input.update(cx, |field, cx| field.set_text(&room.name, cx));
-        let description_input = text_input(window, cx, "e.g. Codex implements, Claude reviews");
-        description_input.update(cx, |field, cx| field.set_text(&room.description, cx));
+        let name_input = room_input(window, cx, "Backend Squad", &room.name);
+        let description_input = room_input(
+            window,
+            cx,
+            "e.g. Codex implements, Claude reviews",
+            &room.description,
+        );
         let mut role_inputs = HashMap::new();
         for member in &room.members {
-            let input = text_input(window, cx, "Role in this room (optional)");
-            input.update(cx, |field, cx| field.set_text(&member.role, cx));
+            let input = room_input(window, cx, "Role in this room (optional)", &member.role);
             role_inputs.insert(member.bot_id.clone(), input);
         }
         let turn_budget = room.clamped_budget();
@@ -329,7 +343,8 @@ impl BenCodeApp {
                 && ed.members.len() < MAX_MEMBERS
                 && !ed.role_inputs.contains_key(bot_id)
         });
-        let new_input = needs_input.then(|| text_input(window, cx, "Role in this room (optional)"));
+        let new_input =
+            needs_input.then(|| room_input(window, cx, "Role in this room (optional)", ""));
         let Some(editor) = self.rooms.editor.as_mut() else {
             return;
         };
@@ -386,8 +401,8 @@ impl BenCodeApp {
         let Some(editor) = self.rooms.editor.as_ref() else {
             return;
         };
-        let name = editor.name_input.read(cx).text().trim().to_string();
-        let description = editor.description_input.read(cx).text().trim().to_string();
+        let name = editor.name_input.read(cx).value().trim().to_string();
+        let description = editor.description_input.read(cx).value().trim().to_string();
         let members: Vec<RoomMember> = editor
             .members
             .iter()
@@ -395,7 +410,7 @@ impl BenCodeApp {
                 let role = editor
                     .role_inputs
                     .get(&m.bot_id)
-                    .map(|input| input.read(cx).text().trim().to_string())
+                    .map(|input| input.read(cx).value().trim().to_string())
                     .unwrap_or_else(|| m.role.clone());
                 RoomMember {
                     bot_id: m.bot_id.clone(),
