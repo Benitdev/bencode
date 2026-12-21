@@ -32,7 +32,7 @@ pub struct FileDiff {
 }
 
 /// Patches bigger than this are not shown (MonoCode `tooLarge`).
-const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Context wide enough to take in any whole file.
 const FULL_CONTEXT: &str = "-U2147483647";
 
@@ -44,7 +44,7 @@ pub(super) fn validate_sha(sha: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn patch(text: &str) -> FileDiff {
+pub(crate) fn patch(text: &str) -> FileDiff {
     if text.len() > MAX_PATCH_BYTES {
         return FileDiff {
             too_large: true,
