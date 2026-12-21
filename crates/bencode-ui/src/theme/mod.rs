@@ -175,6 +175,13 @@ impl Theme {
             c.table_active_border = colors.focus;
             c.table_row_border = colors.border;
         });
+        let base = gpui::base::Theme::global_mut(cx);
+        let motion = base
+            .scrollbar
+            .motion()
+            .with_idle(std::time::Duration::from_secs(1))
+            .with_exit(std::time::Duration::from_millis(300));
+        base.scrollbar = base.scrollbar.clone().with_motion(motion);
     }
 
     pub fn mode(&self) -> Mode {
