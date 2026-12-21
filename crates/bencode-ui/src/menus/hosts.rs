@@ -104,18 +104,6 @@ impl DropdownMenu {
 
 impl RenderOnce for DropdownMenu {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        if self.trigger.is_none() && self.menu.supports_popup() {
-            use gpui::component::menu::DropdownMenu as _;
-            let menu = self.menu;
-            return Button::new((self.id, "button"), self.label)
-                .variant(self.variant)
-                .size(self.size)
-                .trailing_icon(IconName::ChevronDown)
-                .when_some(self.icon, |button, icon| button.icon(icon))
-                .into_kit(cx)
-                .dropdown_menu(move |popup, _, _| menu.popup(popup))
-                .into_any_element();
-        }
         let state = state(&self.id, window, cx);
         let click = toggle(&state, &self.menu, cx);
         let trigger = match self.trigger {
@@ -134,7 +122,7 @@ impl RenderOnce for DropdownMenu {
                 .on_click(move |event, window, cx| click(event, window, cx))
                 .into_any_element(),
         };
-        host(self.id, trigger, &self.menu, &state, None, window, cx).into_any_element()
+        host(self.id, trigger, &self.menu, &state, None, window, cx)
     }
 }
 
