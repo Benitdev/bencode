@@ -70,6 +70,36 @@ impl RenderOnce for Alert {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = &theme.colors;
+        // Kit exposes a close handler but no slot for arbitrary actions.
+        if self.actions.is_empty() {
+            use gpui::component::alert::{Alert as KitAlert, AlertVariant};
+            let variant = match self.severity {
+                Severity::Info => AlertVariant::Info,
+                Severity::Success => AlertVariant::Success,
+                Severity::Warning => AlertVariant::Warning,
+                Severity::Danger => AlertVariant::Error,
+            };
+            let alert = match self.body {
+                Some(body) => KitAlert::new(self.id, body).title(self.title),
+                None => KitAlert::new(self.id, self.title),
+            };
+            return alert
+                .with_variant(variant)
+                .icon(
+                    gpui::component::Icon::empty()
+                        .path(self.severity.icon().path())
+                        .text_color(self.severity.color(colors)),
+                )
+                .bg(self.severity.subtle(colors))
+                .border_0()
+                .p_3()
+                .rounded(theme.radius(Radius::Lg))
+                .text_size(theme.text_size(TextSize::Base))
+                .when_some(self.on_dismiss, |alert, run| {
+                    alert.on_close(move |_, window, cx| run(window, cx))
+                })
+                .into_any_element();
+        }
         let close = (self.id.clone(), "dismiss");
         div()
             .id(self.id)
@@ -111,5 +141,6 @@ impl RenderOnce for Alert {
             .when_some(self.on_dismiss, |alert, run| {
                 alert.child(dismiss(close.into(), run))
             })
+            .into_any_element()
     }
 }

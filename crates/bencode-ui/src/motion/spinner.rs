@@ -132,26 +132,41 @@ fn ring_face(color: Hsla, t: f32) -> impl IntoElement {
 }
 
 impl RenderOnce for Spinner {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let color = self.color.unwrap_or(theme.colors.fg_muted);
-        let period = if self.icon.is_some() {
-            Self::ICON_PERIOD
-        } else {
-            Self::RING_PERIOD
-        };
+        let still = cx.reduce_motion() || theme.reduced_motion;
+        if let Some(icon) = self.icon
+            && !still
+        {
+            use gpui::component::{Sizable, spinner::Spinner as KitSpinner};
+            return div()
+                .id(self.id)
+                .flex_none()
+                .size(theme.icon_size(self.size))
+                .child(
+                    KitSpinner::new()
+                        .icon(gpui::component::Icon::empty().path(icon.path()))
+                        .with_size(theme.icon_size(self.size).to_pixels(window.rem_size()))
+                        .color(color)
+                        .ease(|t| t),
+                )
+                .into_any_element();
+        }
         let draw = move |progress| match self.icon {
             Some(icon) => Self::icon_at(icon, self.size, color, progress),
             None => ring_face(color, progress.unwrap_or(STILL)).into_any_element(),
         };
         let frame = div().flex_none().size(theme.icon_size(self.size));
-        if cx.reduce_motion() || theme.reduced_motion {
+        if still {
             return frame.child(draw(None)).into_any_element();
         }
         frame
-            .with_animation(self.id, Animation::new(period).repeat(), move |frame, t| {
-                frame.child(draw(Some(t)))
-            })
+            .with_animation(
+                self.id,
+                Animation::new(Self::RING_PERIOD).repeat(),
+                move |frame, t| frame.child(draw(Some(t))),
+            )
             .into_any_element()
     }
 }

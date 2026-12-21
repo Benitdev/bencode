@@ -88,7 +88,7 @@ impl RenderOnce for Avatar {
         let theme = cx.theme();
         let colors = &theme.colors;
         let side = theme.avatar_size(self.size);
-        let rounded = |element: gpui::Div| {
+        let rounded = |element: gpui::base::Avatar| {
             if self.square {
                 element.rounded(theme.radius(Radius::Md))
             } else {
@@ -136,7 +136,7 @@ impl RenderOnce for Avatar {
             .flex_none()
             .size(side)
             .child(
-                rounded(div())
+                rounded(gpui::base::Avatar::new())
                     .size_full()
                     .flex()
                     .items_center()
@@ -149,7 +149,14 @@ impl RenderOnce for Avatar {
                         face.border_2()
                             .border_color(self.ring_color.unwrap_or(colors.bg))
                     })
-                    .child(face),
+                    .fallback(
+                        gpui::base::AvatarFallback::new()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(face),
+                    ),
             )
             .children(dot)
     }

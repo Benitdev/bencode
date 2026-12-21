@@ -58,8 +58,9 @@ fn time_columns(
     let theme = cx.theme();
     let colors = &theme.colors;
     let cell = |key: &'static str, ix: usize, label: String, on: bool, pick: Run| {
-        div()
-            .id((key, ix))
+        gpui::base::Radio::new((key, ix))
+            .checked(on)
+            .accessibility_label(label.clone())
             .flex()
             .flex_none()
             .items_center()
@@ -77,7 +78,7 @@ fn time_columns(
                         .hover(move |style| style.bg(hover))
                 }
             })
-            .on_click(move |_, window, cx| pick(window, cx))
+            .on_change(move |_, _, window, cx| pick(window, cx))
             .child(label)
     };
     let column = |key: &'static str, handle: &ScrollHandle| {
@@ -130,12 +131,20 @@ fn time_columns(
         .flex()
         .text_size(theme.text_size(TextSize::Sm))
         .when(show_hours, |el| {
-            el.child(column("hours", &hours).children(hour_cells))
+            el.child(
+                gpui::base::RadioGroup::new((id.clone(), "hour-options"))
+                    .axis(gpui::Axis::Vertical)
+                    .child(column("hours", &hours).children(hour_cells)),
+            )
         })
         .child(
-            column("minutes", &minutes)
-                .when(show_hours, |el| el.border_l_1().border_color(colors.border))
-                .children(minute_cells),
+            gpui::base::RadioGroup::new((id.clone(), "minute-options"))
+                .axis(gpui::Axis::Vertical)
+                .child(
+                    column("minutes", &minutes)
+                        .when(show_hours, |el| el.border_l_1().border_color(colors.border))
+                        .children(minute_cells),
+                ),
         )
 }
 
