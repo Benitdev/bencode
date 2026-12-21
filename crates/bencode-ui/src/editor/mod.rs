@@ -1,3 +1,5 @@
+mod file;
+pub use file::FileEditor;
 mod anchors;
 mod buffer;
 mod cursor;

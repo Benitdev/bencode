@@ -80,7 +80,6 @@ impl BenCodeApp {
             return;
         };
         let entity = file.handle.entity.clone();
-        self.editor.reloading.insert(path.to_string());
         let lines = count_lines(&text);
         let hash = content_hash(&text);
         entity.update(cx, |editor, cx| editor.set_text(text, cx));

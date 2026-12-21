@@ -61,6 +61,13 @@ pub(crate) fn bind_keys(cx: &mut App) {
     } else {
         "ctrl"
     };
+    let file = Some("BenCodeFile");
+    cx.bind_keys([
+        key_binding("secondary-d", SelectNext, file, cx),
+        key_binding("secondary-/", ToggleComment, file, cx),
+        key_binding("secondary-alt-[", Fold, file, cx),
+        key_binding("secondary-alt-]", Unfold, file, cx),
+    ]);
     let context = Some(CONTEXT);
     let mut bindings = vec![
         KeyBinding::new("left", Left, context),
