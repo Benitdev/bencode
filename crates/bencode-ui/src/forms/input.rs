@@ -174,6 +174,7 @@ impl RenderOnce for Input {
 /// undo history and password visibility, even from a windowless job callback.
 pub struct KitField {
     placeholder: SharedString,
+    placeholder_dirty: bool,
     secret: bool,
     limit: Option<usize>,
     focus_pending: bool,
@@ -191,6 +192,7 @@ impl KitField {
     pub fn new(placeholder: &'static str, secret: bool) -> Self {
         Self {
             placeholder: placeholder.into(),
+            placeholder_dirty: false,
             secret,
             limit: None,
             focus_pending: false,
@@ -223,10 +225,8 @@ impl KitField {
     ) {
         let next = value.into();
         if next != self.placeholder {
-            let current = self.value(cx);
             self.placeholder = next;
-            self.editor = None;
-            self.pending = Some(current);
+            self.placeholder_dirty = true;
             cx.notify();
         }
     }
@@ -250,6 +250,7 @@ impl KitField {
 
     pub fn clear(&mut self, cx: &mut gpui::Context<Self>) {
         self.pending = None;
+        self.placeholder_dirty = false;
         self.editor = None;
         self.focus_pending = false;
         cx.notify();
@@ -259,6 +260,7 @@ impl KitField {
 impl gpui::Render for KitField {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         use gpui::component::input::{Input, InputContentType, InputEvent, InputState};
+        let created = self.editor.is_none();
         let (editor, _) = self.editor.get_or_insert_with(|| {
             let state = cx.new(|cx| {
                 let input = InputState::new(window, cx)
@@ -277,6 +279,12 @@ impl gpui::Render for KitField {
             });
             (state, subscription)
         });
+        if created {
+            self.placeholder_dirty = false;
+        } else if std::mem::take(&mut self.placeholder_dirty) {
+            let next = self.placeholder.clone();
+            editor.update(cx, |input, cx| input.set_placeholder(next, window, cx));
+        }
         if let Some(value) = self.pending.take() {
             editor.update(cx, |input, cx| input.set_value(value, window, cx));
         }
@@ -381,6 +389,29 @@ mod tests {
             assert_ne!(fresh.entity_id(), original.entity_id());
             assert!(fresh.read(cx).context_menu_capabilities().is_masked());
             assert!(fresh.read(cx).value().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn set_placeholder_keeps_the_live_editor_and_focus(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("First", false));
+        cx.run_until_parked();
+        let original = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            original.update(cx, |editor, cx| {
+                editor.set_value("hello", window, cx);
+                editor.focus(window, cx);
+            });
+            field.update(cx, |field, cx| field.set_placeholder("Second", cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let current = &field.read(cx).editor.as_ref().unwrap().0;
+            assert_eq!(current.entity_id(), original.entity_id());
+            assert!(current.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(current.read(cx).value().as_str(), "hello");
         });
     }
 }

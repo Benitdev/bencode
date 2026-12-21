@@ -393,7 +393,7 @@ A few core principles:
 | :--- | :--- |
 | Language | Rust (2024 edition) |
 | UI | Zed's [GPUI](https://www.gpui.rs/) 0.3.0 via [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.1.0, its Metal renderer vendored |
-| Components | GPUI Component 1.0.0 with BenCode’s theme and controls in `crates/bencode-ui`, adapted from [Ely GPUI Components](https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components) |
+| Components | GPUI Component 1.1.0 with BenCode’s theme and controls in `crates/bencode-ui`, adapted from [Ely GPUI Components](https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components) |
 | Database | SQLite via `rusqlite` (bundled) |
 | Agent processes | Tokio |
 | Time, hashing, JSON | `jiff`, `sha2`, `serde_json` |

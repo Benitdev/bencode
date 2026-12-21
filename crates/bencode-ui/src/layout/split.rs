@@ -163,10 +163,19 @@ impl SplitPane {
     }
 }
 
+struct PairSeed {
+    axis: Axis,
+    sizes: Option<Vec<f32>>,
+    /// The shares last reported by this split, so echoing them back on the
+    /// next render does not clear and re-layout `ResizableState`.
+    reported: Option<[f32; 2]>,
+}
+
 impl SplitPane {
     fn render_pair(self, shares: Vec<f32>, window: &mut Window, cx: &mut App) -> AnyElement {
         use gpui::base::{ResizablePanelGroup, ResizableState, resizable_panel};
         let axis = self.axis;
+        let has_gap = self.gap.is_some();
         let gap = self
             .gap
             .unwrap_or_else(|| cx.theme().handle_hit().to_pixels(window.rem_size()));
@@ -174,17 +183,27 @@ impl SplitPane {
         let state = window.use_keyed_state((self.id.clone(), "pair-state"), cx, |_, _| {
             ResizableState::default()
         });
-        let seed = (axis, self.sizes);
-        let last = window.use_keyed_state((self.id.clone(), "pair-seed"), cx, |_, _| seed.clone());
-        if *last.read(cx) != seed {
+        let last = window.use_keyed_state((self.id.clone(), "pair-seed"), cx, |_, _| PairSeed {
+            axis,
+            sizes: self.sizes.clone(),
+            reported: None,
+        });
+        let needs_clear = last.update(cx, |pair, _| {
+            if pair.axis == axis && pair.sizes == self.sizes {
+                return false;
+            }
+            let echoed = pair.axis == axis
+                && pair
+                    .reported
+                    .is_some_and(|reported| self.sizes.as_deref() == Some(&reported[..]));
+            pair.axis = axis;
+            pair.sizes = self.sizes;
+            pair.reported = None;
+            !echoed
+        });
+        if needs_clear {
             state.update(cx, |state, _| state.clear());
-            last.update(cx, |last, _| *last = seed);
         }
-        let look = if self.gap.is_some() {
-            SashLook::Grip
-        } else {
-            SashLook::Line { snapped: false }
-        };
         // A narrow host must still fit both panes. Kit applies the minimum
         // during layout as well as dragging, so cap it to the available room.
         let min = self
@@ -193,15 +212,42 @@ impl SplitPane {
         let report = self.on_resize.clone();
         // The Kit handle occludes its parent. Listen inside its paint slot
         // so a double-click through a modal can never reset the divider.
-        let appearance = super::sash::appearance(axis, look, false);
         let reset = state.clone();
+        let reset_seed = last.clone();
+        let resize_seed = last;
         let mut group = ResizablePanelGroup::new((self.id.clone(), "panels"))
             .axis(axis)
             .with_state(&state)
             .with_handle_appearance(Rc::new(move |handle, window, cx| {
                 let state = reset.clone();
+                let seed = reset_seed.clone();
                 let report = self.on_resize.clone();
-                let face = appearance(handle, window, cx)?;
+                let look = if has_gap {
+                    SashLook::Grip
+                } else {
+                    let snapped = handle.is_active()
+                        && match state.read(cx).sizes().as_slice() {
+                            [left, right] => {
+                                let extent = *left + *right - gap;
+                                if extent > Pixels::ZERO {
+                                    let first = ((*left - half) / extent).clamp(0., 1.);
+                                    let mut probe = [first, 1. - first];
+                                    snap(
+                                        &[0.5, 0.5],
+                                        &mut probe,
+                                        0,
+                                        min / extent,
+                                        gpui::px(SNAP_PX) / extent,
+                                    )
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => false,
+                        };
+                    SashLook::Line { snapped }
+                };
+                let face = super::sash::paint_handle(axis, look, false, handle, window, cx);
                 let reset = gpui::canvas(
                     move |mut bounds, window, _| {
                         match axis {
@@ -226,6 +272,7 @@ impl SplitPane {
                                 {
                                     let middle = state.read(cx).container_size() / 2.;
                                     state.update(cx, |s, cx| s.resize_panel(0, middle, window, cx));
+                                    seed.update(cx, |pair, _| pair.reported = Some([0.5, 0.5]));
                                     if let Some(report) = &report {
                                         report(&[0.5, 0.5], window, cx);
                                     }
@@ -269,6 +316,7 @@ impl SplitPane {
                         s.resize_panel(0, extent / 2. + half, window, cx)
                     });
                 }
+                resize_seed.update(cx, |pair, _| pair.reported = Some(next));
                 if let Some(report) = &report {
                     report(&next, window, cx);
                 }

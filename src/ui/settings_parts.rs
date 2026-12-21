@@ -19,6 +19,7 @@ const RELAXED: f32 = 1.625;
 /// `Label` otherwise, applying the exact `StyleRefinement` directly on it.
 fn live_or_label(
     live_id: Option<gpui::ElementId>,
+    role: &'static str,
     text: SharedString,
     style: impl FnOnce(Div) -> Div,
 ) -> AnyElement {
@@ -32,7 +33,7 @@ fn live_or_label(
             el.into_any_element()
         }
         None => {
-            let mut el = gpui::component::label::Label::new(text.clone()).id(text);
+            let mut el = gpui::component::label::Label::new(text).id(role);
             el.style().refine(&refined);
             el.into_any_element()
         }
@@ -78,15 +79,15 @@ impl RenderOnce for SettingsPage {
                 div()
                     .pb_4()
                     .child(
-                        gpui::component::label::Label::new(self.title.clone())
-                            .id(self.title)
+                        gpui::component::label::Label::new(self.title)
+                            .id("settings-page-title")
                             .text_size(Text::Title.px())
                             .line_height(relative(1.25))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(self.description.map(|text| {
-                        gpui::component::label::Label::new(text.clone())
-                            .id(text)
+                        gpui::component::label::Label::new(text)
+                            .id("settings-page-description")
                             .mt(px(6.0))
                             .max_w(px(576.0))
                             .text_size(Text::Md.px())
@@ -172,15 +173,15 @@ impl RenderOnce for SettingsGroup {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        gpui::component::label::Label::new(self.title.clone())
-                            .id(self.title)
+                        gpui::component::label::Label::new(self.title)
+                            .id("settings-group-title")
                             .line_height(window.text_style().line_height)
                             .text_size(Text::Md.px())
                             .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(self.description.map(|text| {
-                        gpui::component::label::Label::new(text.clone())
-                            .id(text)
+                        gpui::component::label::Label::new(text)
+                            .id("settings-group-description")
                             .mt_1()
                             .text_size(Text::Base.px())
                             .line_height(relative(RELAXED))
@@ -339,14 +340,19 @@ impl RenderOnce for SettingsRow {
                                     .items_baseline()
                                     .gap_2()
                                     .min_w_0()
-                                    .child(live_or_label(self.live_id, self.label, |el| {
-                                        el.line_height(window.text_style().line_height)
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(Text::Md.px())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(fg)
-                                    }))
+                                    .child(live_or_label(
+                                        self.live_id,
+                                        "settings-row-label",
+                                        self.label,
+                                        |el| {
+                                            el.line_height(window.text_style().line_height)
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(Text::Md.px())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(fg)
+                                        },
+                                    ))
                                     .children(self.aside.map(|aside| {
                                         div()
                                             .flex_none()
@@ -357,12 +363,17 @@ impl RenderOnce for SettingsRow {
                                     })),
                             )
                             .children(self.description.map(|text| {
-                                live_or_label(self.live_description_id, text, |el| {
-                                    el.mt_1()
-                                        .text_size(Text::Base.px())
-                                        .line_height(relative(RELAXED))
-                                        .text_color(description_color)
-                                })
+                                live_or_label(
+                                    self.live_description_id,
+                                    "settings-row-description",
+                                    text,
+                                    |el| {
+                                        el.mt_1()
+                                            .text_size(Text::Base.px())
+                                            .line_height(relative(RELAXED))
+                                            .text_color(description_color)
+                                    },
+                                )
                             })),
                     ),
             )

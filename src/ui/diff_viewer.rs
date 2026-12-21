@@ -226,6 +226,7 @@ fn rows_widest_line(rows: &[DocRow]) -> usize {
 /// One review tab's files, which of them are open, and the list showing them.
 pub struct DiffDoc {
     review: Option<gpui::Entity<DiffState>>,
+    review_observer: Option<gpui::Subscription>,
     pub files: Vec<DocFile>,
     pub status: DocStatus,
     open: HashSet<String>,
@@ -261,11 +262,27 @@ impl DiffDoc {
             DiffMode::Unified
         }
     }
-    fn install_review(&mut self, files: Vec<DiffFile>, cx: &mut gpui::App) {
+    fn install_review(
+        &mut self,
+        files: Vec<DiffFile>,
+        cx: &mut gpui::App,
+    ) -> gpui::Entity<DiffState> {
+        release_pictures(doc_pictures(&self.files), &[], cx);
+        self.files.clear();
+        self.open.clear();
+        self.reveals.clear();
+        self.rows.clear();
+        self.starts.clear();
+        self.starts.push(0);
+        self.widest_lines.clear();
+        self.side_scroll.clear();
         let mode = self.mode();
-        self.review = Some(cx.new(|cx| DiffState::new(files, cx).with_mode(mode)));
+        let review = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
+        self.review = Some(review.clone());
+        self.review_observer = None;
         self.status = DocStatus::Ready;
         self.scroll_to_focus(cx);
+        review
     }
 
     /// Row heights changed without the rows changing (interface scale).
@@ -335,6 +352,7 @@ impl DiffDoc {
     fn new(focus: Option<DocFocus>, split: bool) -> Self {
         Self {
             review: None,
+            review_observer: None,
             files: Vec::new(),
             status: DocStatus::Loading,
             open: HashSet::new(),
@@ -1038,11 +1056,16 @@ impl BenCodeApp {
                 // A reload that changed nothing keeps the selection.
                 let rows_changed = match result {
                     Ok(Loaded::Review(files)) => {
-                        doc.install_review(files, cx);
+                        let review = doc.install_review(files, cx);
+                        let observe_key = key.clone();
+                        doc.review_observer = Some(cx.observe(&review, move |this, _, cx| {
+                            this.redraw_diff_doc(&observe_key, cx);
+                        }));
                         true
                     }
                     Ok(Loaded::Custom(files)) => {
                         doc.review = None;
+                        doc.review_observer = None;
                         let kept: Vec<&Picture> = doc_pictures(&files).collect();
                         release_pictures(doc_pictures(&doc.files), &kept, cx);
                         let rows_changed = match changed_files(&doc.files, &files) {
@@ -1177,6 +1200,7 @@ impl BenCodeApp {
     fn set_all_diff_files(&mut self, key: &str, open: bool, cx: &mut Context<Self>) {
         if let Some(review) = self.diff_docs.get(key).and_then(|d| d.review.as_ref()) {
             review.update(cx, |state, cx| state.set_all_files_collapsed(!open, cx));
+            self.redraw_diff_doc(key, cx);
             return;
         }
         self.with_doc(key, cx, |doc| {

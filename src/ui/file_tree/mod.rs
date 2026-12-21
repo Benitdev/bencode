@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, IconSize};
-use gpui::base::{Tree, TreeItem, TreeState};
+use gpui::base::{Tree, TreeEvent, TreeItem, TreeState};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, HighlightStyle, IntoElement, MouseButton,
@@ -369,8 +369,13 @@ fn measured_row(row: AnyElement, height: &Rc<Cell<f32>>) -> AnyElement {
         .into_any_element()
 }
 
+struct KitTree {
+    state: gpui::Entity<TreeState>,
+    _subscriptions: Vec<gpui::Subscription>,
+}
+
 struct TreeLayout {
-    kit: std::cell::OnceCell<Option<gpui::Entity<TreeState>>>,
+    kit: std::cell::OnceCell<Option<KitTree>>,
     siblings: std::cell::OnceCell<HashSet<String>>,
     editor: Option<usize>,
     editor_height: Rc<Cell<f32>>,
@@ -414,6 +419,26 @@ impl FileTreeState {
             collapsed: self.root_collapsed,
             edit: self.edit.clone(),
         });
+    }
+
+    /// Resolves a Kit tree row in O(1) when its index matches the cached
+    /// preorder, falling back to `dir_cache` by path on transitional frames.
+    fn entry_for_kit(&self, ix: usize, rel_path: &str) -> Option<&FsEntry> {
+        if let Some(Row::Entry { dir, index, .. }) =
+            self.layout.as_ref().and_then(|layout| layout.rows.get(ix))
+            && let Some(entry) = self
+                .dir_cache
+                .get(dir.as_ref())
+                .and_then(|entries| entries.get(*index))
+            && entry.rel_path == rel_path
+        {
+            return Some(entry);
+        }
+        let dir = rel_path.rsplit_once('/').map_or("", |(parent, _)| parent);
+        self.dir_cache
+            .get(dir)?
+            .iter()
+            .find(|entry| entry.rel_path == rel_path)
     }
 
     // Consume the cached preorder so filtering, sort order and lazy expansion
@@ -617,9 +642,38 @@ impl BenCodeApp {
                     let state = cx.new(|cx| TreeState::new(cx).items(items));
                     // Keep the scrollbar and inline editor on the same offset.
                     state.read(cx).scroll_handle().0.borrow_mut().base_handle = tree.scroll.clone();
-                    Some(state)
+                    // Keep keyboard/accessibility selection and folder toggles
+                    // owned by Kit synchronized with `FileTreeState`.
+                    let subscriptions = vec![
+                        cx.subscribe(&state, |this, _, event: &TreeEvent, cx| match event {
+                            TreeEvent::Expanded(path)
+                                if !this.file_tree.expanded_paths.contains(path.as_str()) =>
+                            {
+                                this.toggle_folder_expanded(path.as_str(), cx);
+                            }
+                            TreeEvent::Collapsed(path)
+                                if this.file_tree.expanded_paths.contains(path.as_str()) =>
+                            {
+                                this.toggle_folder_expanded(path.as_str(), cx);
+                            }
+                            _ => {}
+                        }),
+                        cx.observe(&state, |this, state, cx| {
+                            if let Some(path) =
+                                state.read(cx).selected_item().map(|item| item.id.as_str())
+                                && this.file_tree.selected_path.as_deref() != Some(path)
+                            {
+                                this.file_tree.selected_path = Some(path.to_owned());
+                            }
+                        }),
+                    ];
+                    Some(KitTree {
+                        state,
+                        _subscriptions: subscriptions,
+                    })
                 })
-                .clone()
+                .as_ref()
+                .map(|kit| kit.state.clone())
         {
             let current = state.read(cx);
             if current.selected_item().map(|item| item.id.as_str()) != selected {
@@ -638,27 +692,30 @@ impl BenCodeApp {
                 self.file_tree.selected_path = self.file_tree.pending_reveal.take();
             }
             let render = cx.processor(
-                move |this, (ix, depth, selected): (usize, usize, bool), _, cx| {
-                    let tree = &this.file_tree;
-                    let Some(Row::Entry { dir, index, .. }) =
-                        tree.layout.as_ref().and_then(|layout| layout.rows.get(ix))
-                    else {
+                move |this,
+                      (ix, id, depth, selected): (usize, SharedString, usize, bool),
+                      _,
+                      cx| {
+                    let Some(entry) = this.file_tree.entry_for_kit(ix, id.as_str()) else {
                         return div().into_any_element();
                     };
-                    this.render_tree_entry(
-                        &tree.dir_cache[dir.as_ref()][*index],
-                        depth,
-                        selected,
-                        &tints,
-                        cx,
-                    )
+                    this.render_tree_entry(entry, depth, selected, &tints, cx)
                 },
             );
             return Tree::new(&state)
                 .size_full()
                 .list_style(gpui::StyleRefinement::default().size_full())
                 .item(move |ix, entry, status, window, cx| {
-                    render((ix, entry.depth(), status.is_selected()), window, cx)
+                    render(
+                        (
+                            ix,
+                            entry.item().id.clone(),
+                            entry.depth(),
+                            status.is_selected(),
+                        ),
+                        window,
+                        cx,
+                    )
                 })
                 .into_any_element();
         }
@@ -1313,6 +1370,16 @@ mod tests {
         assert!(items[0].is_expanded());
         assert_eq!(items[0].children[0].id.as_str(), "src/lib.rs");
         assert_eq!(tree.layout.as_ref().unwrap().rows.len(), 4);
+        // Fast path matches preorder index; fallback still resolves by path
+        // if Kit's row indices shifted before the next layout rebuild.
+        assert_eq!(
+            tree.entry_for_kit(1, "src/lib.rs").map(|e| e.name.as_str()),
+            Some("lib.rs")
+        );
+        assert_eq!(
+            tree.entry_for_kit(1, "file").map(|e| e.name.as_str()),
+            Some("file")
+        );
         tree.edit = Some(TreeEdit::Create {
             parent: String::new(),
             is_dir: false,
