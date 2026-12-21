@@ -1,4 +1,3 @@
-use gpui::component::button::{ButtonCustomVariant, ButtonVariants};
 use std::rc::Rc;
 
 use gpui::{
@@ -137,7 +136,7 @@ impl RenderOnce for SegmentedControl {
                     .top_0()
                     .bottom_0()
                     .debug_selector(|| "segment-thumb".into())
-                    .map(|el| Styled::rounded(el, theme.radius(Radius::Md)))
+                    .rounded(theme.radius(Radius::Md))
                     .bg(thumb_bg)
                     .border_1()
                     .border_color(thumb_border)
@@ -167,16 +166,12 @@ impl RenderOnce for SegmentedControl {
                     label.clone()
                 };
                 let (change, measure) = (self.on_change.clone(), state.clone());
-                let seg_id = (self.id.clone(), format!("segment-{ix}"));
-                let segment = gpui::component::button::Button::new(seg_id)
-                    .p_0()
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .foreground(if on { colors.fg } else { colors.fg_muted })
-                            .hover_foreground(colors.fg),
-                    )
+                // The styled Kit button applies a second text size and gap inside
+                // its label. Keep the same metrics here and in natural().
+                let segment = gpui::base::Button::new(("segment", ix))
                     .role(Role::RadioButton)
-                    .toggled(on)
+                    .aria_toggled(on.into())
+                    .line_height(window.text_style().line_height)
                     .accessibility_label(spoken)
                     .relative()
                     .flex()
@@ -187,7 +182,7 @@ impl RenderOnce for SegmentedControl {
                     .gap_1p5()
                     .h(theme.control_height(self.size))
                     .px(theme.control_padding(self.size))
-                    .map(|el| Styled::rounded(el, theme.radius(Radius::Md)))
+                    .rounded(theme.radius(Radius::Md))
                     .border_1()
                     .border_color(gpui::transparent_black())
                     .text_size(theme.text_size(text))
@@ -197,6 +192,7 @@ impl RenderOnce for SegmentedControl {
                         FontWeight::MEDIUM
                     })
                     .text_color(fg)
+                    .when(!on, |el| el.hover(|style| style.text_color(colors.fg)))
                     .debug_selector(move || format!("segment {named}"))
                     .cursor_pointer()
                     .track_focus(&focus)
