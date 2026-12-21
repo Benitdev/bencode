@@ -42,13 +42,20 @@ pub fn sash<T: 'static, E: 'static + Render>(
     look: SashLook,
     held: bool,
 ) -> ResizeHandle<T, E> {
-    gpui::component::resizable::resize_handle(id, axis).with_appearance(Rc::new(
-        move |handle: &ResizeHandleContext, window, cx| {
-            let held = held || handle.is_active();
-            let hovered = held || matches!(handle.state(), gpui::base::ResizeHandleState::Hovered);
-            Some(paint(axis, look, hovered, held, window.rem_size(), cx))
-        },
-    ))
+    gpui::component::resizable::resize_handle(id, axis)
+        .with_appearance(appearance(axis, look, held))
+}
+
+pub(super) fn appearance(
+    axis: Axis,
+    look: SashLook,
+    held: bool,
+) -> gpui::base::ResizeHandleRenderer {
+    Rc::new(move |handle: &ResizeHandleContext, window, cx| {
+        let held = held || handle.is_active();
+        let hovered = held || matches!(handle.state(), gpui::base::ResizeHandleState::Hovered);
+        Some(paint(axis, look, hovered, held, window.rem_size(), cx))
+    })
 }
 
 /// Kit gives the appearance a one-pixel content box on the boundary.
