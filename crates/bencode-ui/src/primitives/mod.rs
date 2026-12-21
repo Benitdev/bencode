@@ -29,3 +29,11 @@ pub use image::Image;
 pub use layer::{Raised, raise};
 pub use severity::Severity;
 pub use tooltip::{TipRow, Tooltip};
+
+/// Reuse named controls without formatting arbitrary paths or transient entity IDs.
+pub(crate) fn control_name(id: &gpui::ElementId) -> Option<gpui::SharedString> {
+    match id {
+        gpui::ElementId::Name(name) => Some(name.clone()),
+        _ => None,
+    }
+}

@@ -359,7 +359,7 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let running = self.usage.adding;
-        let named = !self.account_name_input.read(cx).text().trim().is_empty();
+        let named = !self.account_name_input.read(cx).value(cx).trim().is_empty();
         let back = div().id("usage-add-back").when(!running, |el| {
             el.cursor_pointer().on_click(
                 cx.listener(|this, _, _, cx| this.set_usage_view(UsageView::Accounts, cx)),

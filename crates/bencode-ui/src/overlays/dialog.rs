@@ -290,13 +290,14 @@ impl RenderOnce for Dialog {
             .size_full()
             .bg(cx.theme().colors.backdrop)
             .with_animation(
-                (self.id, "scrim"),
+                (self.id.clone(), "scrim"),
                 Animation::new(motion::duration(motion::BASE, cx))
                     .with_easing(motion::ease_out_cubic),
                 |scrim, t| scrim.opacity(t),
             );
         gpui::base::Dialog::new(cx)
             .open(true)
+            .accessibility_id(self.id.to_string())
             .accessibility_label(title)
             .when_some(description, |dialog, text| {
                 dialog.accessibility_description(text)

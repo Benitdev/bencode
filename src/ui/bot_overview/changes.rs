@@ -167,7 +167,7 @@ impl BenCodeApp {
         let busy = changes.busy.is_some();
         let staged = &project.status.staged;
         let unstaged = &project.status.unstaged;
-        let has_message = !changes.message.read(cx).text().trim().is_empty();
+        let has_message = !changes.message.read(cx).value().trim().is_empty();
         let can_commit = !staged.is_empty() && has_message && !busy;
         let sync = &project.sync;
         let branch = sync
@@ -178,7 +178,7 @@ impl BenCodeApp {
             Button::new("bot-commit", "Commit")
                 .size(ControlSize::Sm)
                 .disabled(!can_commit)
-                .on_click(cx.listener(|this, _, _, cx| this.bot_commit(false, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.bot_commit(false, window, cx))),
         );
         if can_push(sync) {
             actions = actions.child(
@@ -186,7 +186,7 @@ impl BenCodeApp {
                     .size(ControlSize::Sm)
                     .variant(ButtonVariant::Outline)
                     .disabled(!can_commit)
-                    .on_click(cx.listener(|this, _, _, cx| this.bot_commit(true, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.bot_commit(true, window, cx))),
             );
         }
         let push_label = if can_sync(sync) {
@@ -241,7 +241,12 @@ impl BenCodeApp {
                     .text_size(Text::Md.px())
                     .line_height(px(20.0))
                     .text_color(fg)
-                    .child(changes.message.clone()),
+                    .child(
+                        gpui::component::input::Textarea::new(&changes.message)
+                            .appearance(false)
+                            .accessibility_id("bot-commit-message")
+                            .aria_label("Commit message"),
+                    ),
             )
             .child(actions);
         let list = if staged.is_empty() && unstaged.is_empty() {

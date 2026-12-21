@@ -8,6 +8,7 @@ use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::forms::{Choice, Select};
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use gpui::component::{Sizable as _, input::Input};
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::*,
@@ -636,6 +637,7 @@ impl BenCodeApp {
             return div().into_any_element();
         };
         let ready = self.new_habit_ready(cx);
+        let app = cx.entity().downgrade();
         let create = div()
             .id("new-habit-create")
             .flex()
@@ -688,10 +690,10 @@ impl BenCodeApp {
                     .label("Repeats")
                     .size(ControlSize::Sm)
                     .selected(selected)
-                    .on_change(on_value(cx, |this, value, cx| {
-                        let value = value.to_string();
-                        this.set_new_habit_when(&value, cx);
-                    })),
+                    .on_change(move |value, window, cx| {
+                        let _ =
+                            app.update(cx, |this, cx| this.set_new_habit_when(value, window, cx));
+                    }),
             ));
         if trigger.is_none() && kind == ScheduleKind::Weekly {
             let days = WEEKDAYS
@@ -769,7 +771,14 @@ impl BenCodeApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(div().px_2().pt_3().child(form.name.clone()))
+            .child(
+                div().px_2().pt_3().child(
+                    Input::new(&form.name)
+                        .small()
+                        .accessibility_id("habit-name")
+                        .aria_label("Habit name"),
+                ),
+            )
             .child(
                 div()
                     .px_4()
@@ -782,12 +791,18 @@ impl BenCodeApp {
                             } else {
                                 "Project"
                             },
-                            form.target.clone(),
+                            Input::new(&form.target)
+                                .small()
+                                .accessibility_id("habit-target")
+                                .aria_label("Repository or project"),
                             fg,
                         ))
                         .child(property(
                             "Asked by",
-                            form.allow.clone(),
+                            Input::new(&form.allow)
+                                .small()
+                                .accessibility_id("habit-allow")
+                                .aria_label("Allowed logins"),
                             fg,
                         ))
                     })

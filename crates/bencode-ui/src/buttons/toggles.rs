@@ -1,9 +1,9 @@
-use gpui::component::button::{ButtonCustomVariant, ButtonVariants};
+use gpui::base::{Toggle, ToggleGroup};
 use std::rc::Rc;
 
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, Role, SharedString, Styled, Window, div, prelude::*,
+    RenderOnce, SharedString, Styled, Window, prelude::*,
 };
 
 use super::{
@@ -89,18 +89,10 @@ impl RenderOnce for Toggles {
                 } else {
                     gpui::transparent_black()
                 };
-                gpui::component::button::Button::new((base_id.clone(), format!("toggle-{ix}")))
-                    .p_0()
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(chip_bg)
-                            .hover(chip_bg)
-                            .active(chip_bg)
-                            .foreground(if on { colors.fg } else { colors.fg_muted })
-                            .hover_foreground(colors.fg),
-                    )
-                    .role(Role::CheckBox)
-                    .toggled(on)
+                Toggle::new((base_id.clone(), format!("toggle-{ix}")))
+                    .pressed(on)
+                    .bg(chip_bg)
+                    .hover(|style| style.text_color(colors.fg))
                     .accessibility_label(label.clone())
                     .flex()
                     .flex_none()
@@ -129,17 +121,16 @@ impl RenderOnce for Toggles {
                         }
                     })
                     .on_mouse_down(MouseButton::Left, claim)
-                    .on_click(move |_, window, cx| {
-                        log::info!("toggles: {value} {}", !on);
+                    .on_change(move |next, _, window, cx| {
+                        log::info!("toggles: {value} {next}");
                         if let Some(click) = &click {
-                            click(&value, !on, window, cx);
+                            click(&value, next, window, cx);
                         }
                     })
                     .child(label)
             },
         );
-        div()
-            .id(self.id)
+        ToggleGroup::new(self.id)
             .flex()
             .flex_none()
             .gap_0p5()

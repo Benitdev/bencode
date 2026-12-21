@@ -232,7 +232,9 @@ impl RenderOnce for Button {
             })
             .when_some(self.trailing_icon, |el, name| el.child(icon(name)));
 
+        let control_name = crate::primitives::control_name(&self.id);
         KitButton::new(self.id)
+            .when_some(control_name, |control, id| control.accessibility_id(id))
             .custom(
                 ButtonCustomVariant::new(cx)
                     .color(tone.bg)

@@ -257,7 +257,14 @@ impl BenCodeApp {
                                 )
                             }),
                     )
-                    .when_some(role_input, |el, input| el.child(Input::new(&input).small()))
+                    .when_some(role_input, |el, input| {
+                        el.child(
+                            Input::new(&input)
+                                .accessibility_id(format!("room-role-{bot_id}"))
+                                .aria_label("Bot role")
+                                .small(),
+                        )
+                    })
                     .into_any_element()
             })
             .collect();
@@ -289,7 +296,12 @@ impl BenCodeApp {
                             .text_color(fg.ink(Ink::Secondary))
                             .child("Room name"),
                     )
-                    .child(Input::new(&editor.name_input).small()),
+                    .child(
+                        Input::new(&editor.name_input)
+                            .accessibility_id("room-name")
+                            .aria_label("Room name")
+                            .small(),
+                    ),
             )
             .child(
                 gpui::component::v_flex()
@@ -300,7 +312,12 @@ impl BenCodeApp {
                             .text_color(fg.ink(Ink::Secondary))
                             .child("Description"),
                     )
-                    .child(Input::new(&editor.description_input).small()),
+                    .child(
+                        Input::new(&editor.description_input)
+                            .accessibility_id("room-description")
+                            .aria_label("Room description")
+                            .small(),
+                    ),
             )
             .child(
                 gpui::component::v_flex()

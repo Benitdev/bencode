@@ -498,7 +498,7 @@ impl BenCodeApp {
     /// The popover's Add account form: names a new profile, runs the
     /// provider's sign-in into it, and on success lists and selects it.
     pub fn add_provider_account(&mut self, provider: RateLimitProvider, cx: &mut Context<Self>) {
-        let label = self.account_name_input.read(cx).text().to_string();
+        let label = self.account_name_input.read(cx).value(cx).to_string();
         self.sign_in_new_account(provider, &label, AccountForm::Popover, cx);
     }
 
@@ -573,7 +573,7 @@ impl BenCodeApp {
                             AccountForm::Popover => {
                                 app.select_provider_account(&account.provider, &account.id, cx);
                                 app.account_name_input
-                                    .update(cx, |input, cx| input.set_text("", cx));
+                                    .update(cx, |input, cx| input.clear(cx));
                                 app.close_usage_popover(cx);
                             }
                             AccountForm::Settings => app.accounts.editor = None,
@@ -644,12 +644,10 @@ impl BenCodeApp {
         let label = account
             .map_or("", |account| account.label.as_str())
             .to_string();
-        self.account_editor_input
-            .update(cx, |input, cx| input.set_text(label, cx));
-        crate::ui::composer::menus::focus_later(
-            gpui::Focusable::focus_handle(self.account_editor_input.read(cx), cx),
-            cx,
-        );
+        self.account_editor_input.update(cx, |input, cx| {
+            input.set_value(label, cx);
+            input.request_focus(cx);
+        });
         cx.notify();
     }
 
@@ -671,7 +669,7 @@ impl BenCodeApp {
         let Some(editor) = self.accounts.editor.clone() else {
             return;
         };
-        let label = self.account_editor_input.read(cx).text().to_string();
+        let label = self.account_editor_input.read(cx).value(cx).to_string();
         if label.trim().is_empty() || self.accounts.working.is_some() {
             return;
         }
@@ -863,7 +861,7 @@ impl BenCodeApp {
             code_error: None,
         });
         self.login_code_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         let (prompt_tx, prompt_rx) = tokio::sync::oneshot::channel();
         cx.spawn(async move |this, cx| {
             // The sign-in ended without printing a link: nothing to show.
@@ -897,7 +895,7 @@ impl BenCodeApp {
 
     /// Sends the code pasted from the sign-in page to the CLI.
     pub fn submit_login_code(&mut self, cx: &mut Context<Self>) {
-        let code = self.login_code_input.read(cx).text().trim().to_string();
+        let code = self.login_code_input.read(cx).value(cx).trim().to_string();
         let Some(login) = self.accounts.login.as_mut() else {
             return;
         };
