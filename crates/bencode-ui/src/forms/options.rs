@@ -142,7 +142,9 @@ pub(crate) fn marked_row(
         })
         .when_some(checked, |row, on| {
             row.child(
-                div()
+                gpui::base::CheckboxIndicator::new()
+                    .checked(on)
+                    .disabled(choice.disabled)
                     .flex_none()
                     .size(theme.icon_size(IconSize::Sm))
                     .when(on, |mark| {

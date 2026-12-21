@@ -86,6 +86,42 @@ pub struct Menu {
 }
 
 impl Menu {
+    // Keep the original host for search highlights, explicit shortcut
+    // strings and cascades with pointer-aim tracking.
+    pub(super) fn supports_popup(&self) -> bool {
+        self.entries.iter().all(|entry| match entry {
+            Entry::Separator => true,
+            Entry::Item(item) => {
+                !matches!(item.kind, Kind::Sub(_)) && item.keys.is_none() && item.hits.is_empty()
+            }
+        })
+    }
+
+    pub(super) fn popup(
+        &self,
+        mut popup: gpui::component::menu::PopupMenu,
+    ) -> gpui::component::menu::PopupMenu {
+        use gpui::component::menu::PopupMenuItem;
+        for entry in &self.entries {
+            let Entry::Item(item) = entry else {
+                popup = popup.separator();
+                continue;
+            };
+            let mut row = PopupMenuItem::new(item.label.clone()).disabled(item.disabled);
+            if let Some(icon) = item.icon {
+                row = row.icon(gpui::component::Icon::empty().path(icon.path()));
+            }
+            if let Kind::Check(checked) = item.kind {
+                row = row.checked(checked);
+            }
+            if let Some(run) = item.on_click.clone() {
+                row = row.on_click(move |_, window, cx| run(window, cx));
+            }
+            popup = popup.item(row);
+        }
+        popup.scrollable(true)
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

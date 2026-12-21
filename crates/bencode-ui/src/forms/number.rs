@@ -309,14 +309,25 @@ impl RenderOnce for NumberInput {
             input.update(cx, |input, cx| input.set_text(shown, cx));
         }
         let now = state.read(cx).current(cx);
-        let nudge = |by: f64| {
+        let nudge = |action| {
             let state = state.clone();
             move |window: &mut Window, cx: &mut App| {
                 let from = state.read(cx).current(cx);
-                commit(&state, from + by, window, cx);
+                if let Some(next) =
+                    gpui::base::step_value(&from.to_string(), action, step, Some(min), Some(max))
+                        .and_then(|value| value.parse().ok())
+                {
+                    commit(&state, next, window, cx);
+                }
             }
         };
-        let (up, down, key_up, key_down) = (nudge(step), nudge(-step), nudge(step), nudge(-step));
+        use gpui::base::StepAction::{Decrement, Increment};
+        let (up, down, key_up, key_down) = (
+            nudge(Increment),
+            nudge(Decrement),
+            nudge(Increment),
+            nudge(Decrement),
+        );
         let label = self.scrub_label.take().map(|label| {
             let theme = cx.theme();
             let face = div()
@@ -349,8 +360,10 @@ impl RenderOnce for NumberInput {
         let theme = cx.theme();
         let colors = &theme.colors;
         let half = |id: &'static str, icon: IconName, enabled: bool, act: Nudge| {
-            div()
-                .id((self.id.clone(), id))
+            gpui::base::Button::new((self.id.clone(), id))
+                .disabled(!enabled)
+                .focusable(false)
+                .accessibility_label(id)
                 .flex()
                 .flex_1()
                 .items_center()

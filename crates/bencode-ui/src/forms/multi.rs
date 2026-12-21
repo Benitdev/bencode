@@ -310,13 +310,30 @@ impl RenderOnce for MultiSelect {
             close_list.clone(),
         );
         let (last, erase) = (selected.clone(), commit);
+        let value = all
+            .iter()
+            .filter(|choice| selected.contains(&choice.value))
+            .map(|choice| choice.label.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let confirm_picker = picker.clone();
+        let confirm = toggle.clone();
         let root = super::select::select_root(
             &self.id,
             open,
             disabled,
             toggle_open.clone(),
             toggle_close.clone(),
-        );
+        )
+        .accessibility_label(self.placeholder.clone())
+        .accessibility_value(value)
+        .when_some(filter.as_ref(), |root, field| {
+            root.content_focus_handle(&field.read(cx).focus_handle(cx))
+        })
+        .on_confirm(move |window, cx| {
+            let ix = confirm_picker.read(cx).highlighted;
+            confirm(ix, window, cx);
+        });
         let trigger = div()
             .id(self.id.clone())
             .track_focus(&focus)
