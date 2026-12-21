@@ -674,12 +674,12 @@ fn entries_for(tab: &PaneTab, store: &CheckpointStore) -> Result<(String, Vec<En
     }
 }
 
-fn load_file(cwd: &str, entry: Entry, store: &CheckpointStore) -> DocFile {
+fn load_file(cwd: &str, entry: Entry, store: &CheckpointStore, patch: Option<&str>) -> DocFile {
     let (mut additions, mut deletions) = entry.counts;
     let body = if entry.mixed {
         FileBody::Mixed
     } else {
-        read_file_body(cwd, &entry, store, &mut additions, &mut deletions)
+        read_file_body(cwd, &entry, store, patch, &mut additions, &mut deletions)
     };
     DocFile {
         id: entry.id,
@@ -696,14 +696,19 @@ fn read_file_body(
     cwd: &str,
     entry: &Entry,
     store: &CheckpointStore,
+    patch: Option<&str>,
     additions: &mut usize,
     deletions: &mut usize,
 ) -> FileBody {
-    let read = match &entry.source {
-        EntrySource::Git(source) => {
-            git::file_diff(cwd, &entry.path, source).map_err(|err| format!("{err:#}"))
+    let read = if let Some(text) = patch {
+        Ok(git::patch(text))
+    } else {
+        match &entry.source {
+            EntrySource::Git(source) => {
+                git::file_diff(cwd, &entry.path, source).map_err(|err| format!("{err:#}"))
+            }
+            EntrySource::Session(session_id) => store.file_diff(session_id, cwd, &entry.path),
         }
-        EntrySource::Session(session_id) => store.file_diff(session_id, cwd, &entry.path),
     };
     match read {
         Err(err) => {
@@ -788,7 +793,7 @@ enum Loaded {
 // The custom renderer can explain oversized and binary files, including
 // native image pairs. Never silently omit an unsupported file from a review.
 fn review_files(text: &str) -> Option<Vec<DiffFile>> {
-    if text.len() > 4 * 1024 * 1024 {
+    if text.len() > git::MAX_PATCH_BYTES {
         return None;
     }
     let files = DiffFile::parse(text).ok()?;
@@ -810,16 +815,31 @@ fn load_doc(tab: &PaneTab, store: &CheckpointStore) -> Result<Loaded, String> {
     for (ix, entry) in entries.into_iter().enumerate() {
         buckets[ix % LOAD_THREADS].push((ix, entry));
     }
+    enum LoadedFile {
+        Review {
+            entry: Entry,
+            file: Box<DiffFile>,
+            patch: String,
+        },
+        Custom(DocFile),
+    }
     let read = |entry: Entry| {
         if let EntrySource::Git(DiffSource::Commit(sha)) = &entry.source
             && let Ok(patch) = git::commit_patch(&cwd, &entry.path, sha)
-            && let Some(mut files) = review_files(&patch)
-            && files.len() == 1
-            && files[0].path().as_str() == entry.path
         {
-            return Ok((entry, files.remove(0)));
+            if let Some(mut files) = review_files(&patch)
+                && files.len() == 1
+                && files[0].path().as_str() == entry.path
+            {
+                return LoadedFile::Review {
+                    entry,
+                    file: Box::new(files.remove(0)),
+                    patch,
+                };
+            }
+            return LoadedFile::Custom(load_file(&cwd, entry, store, Some(&patch)));
         }
-        Err(load_file(&cwd, entry, store))
+        LoadedFile::Custom(load_file(&cwd, entry, store, None))
     };
     let mut loaded = std::thread::scope(|scope| {
         let workers: Vec<_> = buckets
@@ -844,11 +864,18 @@ fn load_doc(tab: &PaneTab, store: &CheckpointStore) -> Result<Loaded, String> {
         Ok::<_, String>(loaded)
     })?;
     loaded.sort_by_key(|(ix, _)| *ix);
-    if !loaded.is_empty() && loaded.iter().all(|(_, file)| file.is_ok()) {
+    if !loaded.is_empty()
+        && loaded
+            .iter()
+            .all(|(_, file)| matches!(file, LoadedFile::Review { .. }))
+    {
         return Ok(Loaded::Review(
             loaded
                 .into_iter()
-                .filter_map(|(_, file)| file.ok().map(|(_, diff)| diff))
+                .filter_map(|(_, file)| match file {
+                    LoadedFile::Review { file, .. } => Some(*file),
+                    LoadedFile::Custom(_) => None,
+                })
                 .collect(),
         ));
     }
@@ -857,8 +884,10 @@ fn load_doc(tab: &PaneTab, store: &CheckpointStore) -> Result<Loaded, String> {
         loaded
             .into_iter()
             .map(|(_, file)| match file {
-                Err(custom) => custom,
-                Ok((entry, _)) => load_file(&cwd, entry, store),
+                LoadedFile::Custom(custom) => custom,
+                LoadedFile::Review { entry, patch, .. } => {
+                    load_file(&cwd, entry, store, Some(&patch))
+                }
             })
             .collect(),
     ))
