@@ -45,7 +45,9 @@ impl Switch {
 impl RenderOnce for Switch {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
+        let control_name = crate::primitives::control_name(&self.id);
         gpui::component::switch::Switch::new(self.id)
+            .when_some(control_name, |control, id| control.accessibility_id(id))
             .checked(self.on)
             .disabled(self.disabled)
             .with_size(Size::Small)

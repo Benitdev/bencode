@@ -344,12 +344,10 @@ impl BenCodeApp {
         self.agy_accounts.error = None;
         self.agy_accounts.renaming = Some(account.id.clone());
         let label = account.label.clone();
-        self.account_editor_input
-            .update(cx, |input, cx| input.set_text(label, cx));
-        crate::ui::composer::menus::focus_later(
-            gpui::Focusable::focus_handle(self.account_editor_input.read(cx), cx),
-            cx,
-        );
+        self.account_editor_input.update(cx, |input, cx| {
+            input.set_value(label, cx);
+            input.request_focus(cx);
+        });
         cx.notify();
     }
 
@@ -359,7 +357,7 @@ impl BenCodeApp {
         let Some(id) = self.agy_accounts.renaming.clone() else {
             return false;
         };
-        let label = self.account_editor_input.read(cx).text().to_string();
+        let label = self.account_editor_input.read(cx).value(cx).to_string();
         if label.trim().is_empty() {
             return true;
         }

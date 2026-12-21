@@ -40,7 +40,7 @@ impl BenCodeApp {
             "Browser didn't open? Open the link in a browser on this Mac."
         };
         let (open_url, copy_url) = (prompt.url.clone(), prompt.url.clone());
-        let named = !self.login_code_input.read(cx).text().trim().is_empty();
+        let named = !self.login_code_input.read(cx).value(cx).trim().is_empty();
         Some(
             div()
                 .mt_3()

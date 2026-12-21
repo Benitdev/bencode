@@ -1089,7 +1089,7 @@ impl BenCodeApp {
                 .variant(ButtonVariant::Ghost)
                 .tooltip("Add memory")
                 .disabled(adding)
-                .on_click(cx.listener(|this, _, window, cx| this.start_adding_memory(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.start_adding_memory(cx)))
                 .into_any_element()
         });
         let editing = match &state.memory_edit {
@@ -1204,8 +1204,8 @@ impl BenCodeApp {
                     .py_2()
                     .when(!struck, |el| {
                         el.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_editing_memory(click_fact.clone(), window, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_editing_memory(click_fact.clone(), cx)
                             }))
                     })
                     .child(fact_icon(struck, fg))
@@ -1247,8 +1247,8 @@ impl BenCodeApp {
                     .when(!struck, |el| {
                         el.child(
                             action(("bot-fact-edit", ix), IconName::Pencil, "Edit".into())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.start_editing_memory(edit_fact.clone(), window, cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.start_editing_memory(edit_fact.clone(), cx)
                                 })),
                         )
                     })

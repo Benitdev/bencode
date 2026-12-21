@@ -123,8 +123,10 @@ impl RenderOnce for Slider {
         } else if current.value().start() != value as f32 {
             state.update(cx, |slider, cx| slider.set_value(value as f32, window, cx));
         }
+        let identifier = self.id.to_string();
         let Some((label, spoken)) = self.spectrum else {
             return KitSlider::new(&state)
+                .accessibility_id(identifier)
                 .disabled(self.disabled)
                 .into_any_element();
         };
@@ -180,6 +182,7 @@ impl RenderOnce for Slider {
                     .child(knob),
             );
         gpui::base::Slider::new(&state)
+            .accessibility_id(identifier)
             .disabled(self.disabled)
             .track_focus(&focus)
             .accessibility_label(format!("{label}, {spoken}"))

@@ -243,11 +243,16 @@ impl RenderOnce for Tag {
                         .bg(color),
                 )
             })
-            .child(div().flex_1().min_w_0().child(Ellipsis::new(self.label)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Ellipsis::new(self.label.clone())),
+            )
             .when_some(self.on_remove, |tag, remove_it| {
                 tag.child(
-                    div()
-                        .id(remove)
+                    gpui::base::Button::new(remove)
+                        .accessibility_label(format!("Remove {}", self.label))
                         .flex_none()
                         .rounded(theme.radius(Radius::Sm))
                         .cursor_pointer()

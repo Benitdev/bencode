@@ -157,7 +157,9 @@ impl RenderOnce for IconButton {
         };
 
         let tip_id = self.tooltip.is_some().then(|| (self.id.clone(), "tip"));
+        let control_name = crate::primitives::control_name(&self.id);
         let button = KitButton::new(self.id)
+            .when_some(control_name, |control, id| control.accessibility_id(id))
             .custom(
                 ButtonCustomVariant::new(cx)
                     .color(bg)

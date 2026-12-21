@@ -99,7 +99,7 @@ pub(crate) fn option_row(
     highlighted: bool,
     checked: Option<bool>,
     cx: &App,
-) -> Stateful<Div> {
+) -> gpui::base::Button {
     let dot = choice.color.map(|color| {
         div()
             .flex_none()
@@ -119,7 +119,7 @@ pub(crate) fn marked_row(
     highlighted: bool,
     checked: Option<bool>,
     cx: &App,
-) -> Stateful<Div> {
+) -> gpui::base::Button {
     let id = id.into();
     let theme = cx.theme();
     let colors = &theme.colors;
@@ -128,8 +128,13 @@ pub(crate) fn marked_row(
     } else {
         colors.fg
     };
-    div()
-        .id(id.clone())
+    gpui::base::Button::new(id.clone())
+        .focusable(false)
+        .role(gpui::Role::ListBoxOption)
+        .accessibility_label(choice.label.clone())
+        .disabled(choice.disabled)
+        .aria_selected(checked.unwrap_or(false))
+        .justify_start()
         .flex()
         .items_center()
         .gap_2()

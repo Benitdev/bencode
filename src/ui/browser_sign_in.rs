@@ -29,10 +29,17 @@ impl BenCodeApp {
                 .child(text)
         };
         let body = div()
-            .child(Input::new(&open.user).content_type(InputContentType::Username))
+            .child(
+                Input::new(&open.user)
+                    .accessibility_id("browser-username")
+                    .aria_label("Username")
+                    .content_type(InputContentType::Username),
+            )
             .child(
                 div().mt_2().child(
                     Input::new(&open.password)
+                        .accessibility_id("browser-password")
+                        .aria_label("Password")
                         .content_type(InputContentType::Password)
                         .mask_toggle(),
                 ),

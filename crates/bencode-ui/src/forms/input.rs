@@ -170,11 +170,14 @@ impl RenderOnce for Input {
     }
 }
 
-/// Single-line connection fields. Dropping the editor on reset also discards
+/// Single-line Kit fields with windowless updates. Dropping the editor on reset also discards
 /// undo history and password visibility, even from a windowless job callback.
-pub struct ConnectionField {
+pub struct KitField {
     placeholder: SharedString,
     secret: bool,
+    limit: Option<usize>,
+    focus_pending: bool,
+    framed: bool,
     pending: Option<SharedString>,
     editor: Option<(
         Entity<gpui::component::input::InputState>,
@@ -182,15 +185,49 @@ pub struct ConnectionField {
     )>,
 }
 
-impl gpui::EventEmitter<super::InputEvent> for ConnectionField {}
+impl gpui::EventEmitter<super::InputEvent> for KitField {}
 
-impl ConnectionField {
+impl KitField {
     pub fn new(placeholder: &'static str, secret: bool) -> Self {
         Self {
             placeholder: placeholder.into(),
             secret,
+            limit: None,
+            focus_pending: false,
+            framed: true,
             pending: None,
             editor: None,
+        }
+    }
+
+    /// The containing row already draws the background, border and padding.
+    pub fn inline(mut self) -> Self {
+        self.framed = false;
+        self
+    }
+
+    pub fn max_len(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn request_focus(&mut self, cx: &mut gpui::Context<Self>) {
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        value: impl Into<SharedString>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let next = value.into();
+        if next != self.placeholder {
+            let current = self.value(cx);
+            self.placeholder = next;
+            self.editor = None;
+            self.pending = Some(current);
+            cx.notify();
         }
     }
 
@@ -214,51 +251,84 @@ impl ConnectionField {
     pub fn clear(&mut self, cx: &mut gpui::Context<Self>) {
         self.pending = None;
         self.editor = None;
+        self.focus_pending = false;
         cx.notify();
     }
 }
 
-impl gpui::Render for ConnectionField {
+impl gpui::Render for KitField {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         use gpui::component::input::{Input, InputContentType, InputEvent, InputState};
         let (editor, _) = self.editor.get_or_insert_with(|| {
             let state = cx.new(|cx| {
-                InputState::new(window, cx)
+                let input = InputState::new(window, cx)
                     .placeholder(self.placeholder.clone())
-                    .masked(self.secret)
+                    .masked(self.secret);
+                match self.limit {
+                    Some(max) => input.validate(move |text, _| text.chars().count() <= max),
+                    None => input,
+                }
             });
             let subscription = cx.subscribe(&state, |_, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } => cx.emit(super::InputEvent::Submit),
                 InputEvent::Change => cx.emit(super::InputEvent::Changed),
-                _ => {}
+                InputEvent::Blur => cx.emit(super::InputEvent::Blur),
+                InputEvent::Focus => cx.emit(super::InputEvent::Focus),
             });
             (state, subscription)
         });
         if let Some(value) = self.pending.take() {
             editor.update(cx, |input, cx| input.set_value(value, window, cx));
         }
-        Input::new(editor).when(self.secret, |input| {
-            input
-                .content_type(InputContentType::Password)
-                .prefix(
-                    Icon::new(IconName::Lock)
-                        .size(IconSize::Sm)
-                        .color(cx.theme().colors.fg_subtle),
-                )
-                .mask_toggle()
-        })
+        if std::mem::take(&mut self.focus_pending) {
+            editor.update(cx, |input, cx| input.focus(window, cx));
+        }
+        Input::new(editor)
+            .appearance(self.framed)
+            .when(self.secret, |input| {
+                input
+                    .content_type(InputContentType::Password)
+                    .prefix(
+                        Icon::new(IconName::Lock)
+                            .size(IconSize::Sm)
+                            .color(cx.theme().colors.fg_subtle),
+                    )
+                    .mask_toggle()
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ConnectionField;
+    use super::KitField;
     use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn pending_focus_and_unicode_limit_apply_to_the_new_editor(cx: &mut TestAppContext) {
+        use gpui::{EntityInputHandler as _, Focusable as _};
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("", false).max_len(3));
+        field.update(cx, |field, cx| {
+            field.set_placeholder("Bot", cx);
+            field.set_value("🌱é", cx);
+            field.request_focus(cx);
+        });
+        cx.run_until_parked();
+        let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+            editor.update(cx, |input, cx| {
+                input.replace_text_in_range(Some(3..3), "ệ", window, cx);
+                input.replace_text_in_range(Some(4..4), "z", window, cx);
+            });
+            assert_eq!(field.read(cx).value(cx).as_str(), "🌱éệ");
+        });
+    }
 
     #[gpui::test]
     fn folder_listing_updates_the_existing_editor(cx: &mut TestAppContext) {
         crate::forms::tests::setup(cx);
-        let (field, cx) = cx.add_window_view(|_, _| ConnectionField::new("Path", false));
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("Path", false));
         cx.run_until_parked();
         let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
         field.update(cx, |field, cx| {
@@ -276,7 +346,7 @@ mod tests {
     fn kit_field_commits_vietnamese_composition_after_an_emoji(cx: &mut TestAppContext) {
         use gpui::EntityInputHandler as _;
         crate::forms::tests::setup(cx);
-        let (field, cx) = cx.add_window_view(|_, _| ConnectionField::new("Name", false));
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("Name", false));
         cx.run_until_parked();
         let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
         cx.update(|window, cx| {
@@ -293,7 +363,7 @@ mod tests {
     #[gpui::test]
     fn a_reset_connection_field_discards_the_editor_and_rehides_secrets(cx: &mut TestAppContext) {
         crate::forms::tests::setup(cx);
-        let (field, cx) = cx.add_window_view(|_, _| ConnectionField::new("Token", true));
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("Token", true));
         cx.run_until_parked();
         let original = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
         cx.update(|window, cx| {

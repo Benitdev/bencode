@@ -96,7 +96,7 @@ use std::collections::HashMap;
 use crate::ui::composer::mcp_tags::McpTag;
 use crate::ui::composer::mentions::MentionIndex;
 use crate::ui::composer::{ComposerPopover, TokenPicker};
-use bencode_ui::forms::{InputEvent, TextInput};
+use bencode_ui::forms::{InputEvent, KitField, TextInput};
 use bencode_ui::primitives::FocusScope;
 use bencode_ui::theme::ActiveTheme;
 use gpui::{
@@ -493,11 +493,11 @@ pub struct BenCodeApp {
     pub accounts: accounts::AccountsState,
     pub agy_accounts: agy_accounts::AgyAccountsState,
     /// The Add account form's name field.
-    pub account_name_input: Entity<TextInput>,
+    pub account_name_input: Entity<KitField>,
     /// Settings › Accounts' name field, for adding and renaming.
-    pub account_editor_input: Entity<TextInput>,
+    pub account_editor_input: Entity<KitField>,
     /// The code a provider's sign-in page shows, pasted back to its CLI.
-    pub login_code_input: Entity<TextInput>,
+    pub login_code_input: Entity<KitField>,
     pub file_tree: crate::ui::file_tree::FileTreeState,
     /// The Explorer's inline name field (MonoCode `NameRow`).
     pub file_dialog_input: Entity<TextInput>,
@@ -520,7 +520,7 @@ pub struct BenCodeApp {
     /// Settings › Worktrees: the open "Clean up worktrees" dialog.
     pub worktree_cleanup: Option<worktree_cleanup::WorktreeCleanup>,
     /// The "New branch name" field of `worktree_creation`.
-    pub worktree_branch_input: Entity<TextInput>,
+    pub worktree_branch_input: Entity<KitField>,
     pub rename_input: Entity<TextInput>,
     /// Root focus scope; bencode-ui overlays hand focus back to it.
     pub focus_handle: gpui::FocusHandle,
@@ -698,13 +698,13 @@ impl BenCodeApp {
         });
         let search_input = text_input(window, cx, "Search conversations...");
         let rename_input = text_input(window, cx, "");
-        let worktree_branch_input = text_input(window, cx, "feature/my-task");
+        let worktree_branch_input = cx.new(|_| KitField::new("feature/my-task", false));
         let link_input = text_input(window, cx, "https://github.com/owner/repo/pull/123");
         let rail_ui = crate::ui::rail::RailUi::new(window, cx);
         let file_dialog_input = text_input(window, cx, "");
-        let account_name_input = text_input(window, cx, "Work or Personal");
-        let account_editor_input = text_input(window, cx, "Work or Personal");
-        let login_code_input = text_input(window, cx, "Paste code");
+        let account_name_input = cx.new(|_| KitField::new("Work or Personal", false).inline());
+        let account_editor_input = cx.new(|_| KitField::new("Work or Personal", false).inline());
+        let login_code_input = cx.new(|_| KitField::new("Paste code", false).inline());
         let name_keys_input = file_dialog_input.clone();
         let rename_keys_input = rename_input.clone();
         let model_search_input = text_input(window, cx, "Search models");

@@ -347,7 +347,12 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let working = self.accounts.working.is_some();
-        let named = !self.account_editor_input.read(cx).text().trim().is_empty();
+        let named = !self
+            .account_editor_input
+            .read(cx)
+            .value(cx)
+            .trim()
+            .is_empty();
         let submit = match (adding, working) {
             (true, true) => "Waiting for browser…",
             (true, false) => "Sign in and add",

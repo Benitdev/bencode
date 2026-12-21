@@ -9,8 +9,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use bencode_ui::forms::{InputEvent, TextInput};
-use gpui::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
+use bencode_ui::forms::{InputEvent, KitField, TextInput};
+use gpui::{AppContext as _, Context, Entity, Subscription, Window};
 
 use crate::app::BenCodeApp;
 use crate::bots::files::{self, BotFiles, SaveError};
@@ -44,9 +44,9 @@ pub struct FilesState {
     /// `conflict`).
     pub soul_conflict: bool,
     pub soul_error: Option<String>,
-    pub name_input: Entity<TextInput>,
+    pub name_input: Entity<KitField>,
     name_of: Option<String>,
-    pub memory_input: Entity<TextInput>,
+    pub memory_input: Entity<KitField>,
     pub memory_edit: Option<MemoryEdit>,
     pub memory_error: Option<String>,
     /// A fact is being written; the field waits for it.
@@ -66,11 +66,15 @@ impl FilesState {
                 .multi_line(12, usize::MAX)
                 .placeholder("Who it is, and what it should always keep in mind")
         });
-        let name_input = cx.new(|cx| TextInput::new(window, cx).max_len(crate::bots::NAME_MAX));
-        let memory_input = cx.new(|cx| {
-            TextInput::new(window, cx)
+        let name_input = cx.new(|_| {
+            KitField::new("", false)
+                .inline()
+                .max_len(crate::bots::NAME_MAX)
+        });
+        let memory_input = cx.new(|_| {
+            KitField::new("Something it should remember", false)
+                .inline()
                 .max_len(memory::MEMORY_ENTRY_MAX)
-                .placeholder("Something it should remember")
         });
         let subscriptions = vec![
             cx.subscribe(
@@ -376,8 +380,8 @@ impl BenCodeApp {
         self.bots.files.name_of = Some(id.to_string());
         self.bots.files.name_input.update(cx, |input, cx| {
             input.set_placeholder(placeholder, cx);
-            if input.text() != name {
-                input.set_text(name, cx);
+            if input.value(cx).as_str() != name {
+                input.set_value(name, cx);
             }
         });
     }
@@ -392,7 +396,7 @@ impl BenCodeApp {
             .files
             .name_input
             .read(cx)
-            .text()
+            .value(cx)
             .trim()
             .chars()
             .take(crate::bots::NAME_MAX)
@@ -408,39 +412,26 @@ impl BenCodeApp {
     }
 
     /// MonoCode's "Add memory": an empty fact field at the top of the list.
-    pub(crate) fn start_adding_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_memory_field(MemoryEdit::Adding, String::new(), window, cx);
+    pub(crate) fn start_adding_memory(&mut self, cx: &mut Context<Self>) {
+        self.open_memory_field(MemoryEdit::Adding, String::new(), cx);
     }
 
     /// A fact clicked: its words in the field, to reword.
-    pub(crate) fn start_editing_memory(
-        &mut self,
-        fact: MemoryLine,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn start_editing_memory(&mut self, fact: MemoryLine, cx: &mut Context<Self>) {
         let text = fact.text.clone();
-        self.open_memory_field(MemoryEdit::Editing(fact), text, window, cx);
+        self.open_memory_field(MemoryEdit::Editing(fact), text, cx);
     }
 
-    fn open_memory_field(
-        &mut self,
-        edit: MemoryEdit,
-        text: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn open_memory_field(&mut self, edit: MemoryEdit, text: String, cx: &mut Context<Self>) {
         if self.bots.files.memory_saving {
             return;
         }
         self.bots.files.memory_edit = Some(edit);
         self.bots.files.memory_error = None;
-        self.bots
-            .files
-            .memory_input
-            .update(cx, |input, cx| input.set_text(text, cx));
-        let focus = self.bots.files.memory_input.read(cx).focus_handle(cx);
-        window.focus(&focus, cx);
+        self.bots.files.memory_input.update(cx, |input, cx| {
+            input.set_value(text, cx);
+            input.request_focus(cx);
+        });
         cx.notify();
     }
 
@@ -470,7 +461,7 @@ impl BenCodeApp {
             .files
             .memory_input
             .read(cx)
-            .text()
+            .value(cx)
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
@@ -502,7 +493,7 @@ impl BenCodeApp {
                     this.bots
                         .files
                         .memory_input
-                        .update(cx, |input, cx| input.set_text("", cx));
+                        .update(cx, |input, cx| input.set_value("", cx));
                 } else {
                     this.bots.files.memory_edit = None;
                 }

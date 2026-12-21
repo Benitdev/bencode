@@ -574,6 +574,7 @@ pub(crate) fn select_root(
 ) -> gpui::base::Select {
     // Keyboard navigation belongs to the focused trigger or its IME filter.
     gpui::base::Select::new((id.clone(), "select-root"))
+        .accessibility_id(id.to_string())
         .open(open)
         .disabled(disabled)
         .key_context("BenCodePicker")

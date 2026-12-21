@@ -7,7 +7,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use bencode_ui::forms::{InputEvent, TextInput};
+use bencode_ui::forms::TextInput;
+use gpui::component::input::{InputEvent, InputState};
 use gpui::{AppContext as _, Context, Entity, Focusable as _, Window};
 
 use crate::app::BenCodeApp;
@@ -57,14 +58,14 @@ pub enum HabitRoute {
 /// MonoCode `NewHabitPage`'s fields, and BenCode's trigger: the event it
 /// runs on instead of the schedule, where it looks and who else may ask.
 pub struct HabitForm {
-    pub name: Entity<TextInput>,
+    pub name: Entity<InputState>,
     pub instructions: Entity<TextInput>,
     pub schedule: HabitSchedule,
     pub trigger: Option<TriggerKind>,
     /// The repository or project key the trigger watches.
-    pub target: Entity<TextInput>,
+    pub target: Entity<InputState>,
     /// Logins besides the user's, separated by commas.
-    pub allow: Entity<TextInput>,
+    pub allow: Entity<InputState>,
     pub saving: bool,
     pub error: Option<String>,
 }
@@ -498,7 +499,11 @@ impl BenCodeApp {
     /// MonoCode `push({ kind: "new-habit" })`: the page with its fields,
     /// the name focused.
     pub fn open_new_habit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| TextInput::new(window, cx).max_len(80).placeholder("Name"));
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .validate(|value, _| value.chars().count() <= 80)
+                .placeholder("Name")
+        });
         let instructions = cx.new(|cx| {
             TextInput::new(window, cx)
                 .multi_line(3, usize::MAX)
@@ -508,15 +513,17 @@ impl BenCodeApp {
                 )
         });
         cx.subscribe(&name, |this: &mut BenCodeApp, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Submit) {
+            if matches!(event, InputEvent::PressEnter { .. }) {
                 this.create_bot_habit(cx);
             }
         })
         .detach();
-        let target = cx.new(|cx| TextInput::new(window, cx).max_len(140));
+        let target = cx.new(|cx| {
+            InputState::new(window, cx).validate(|value, _| value.chars().count() <= 140)
+        });
         let allow = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .max_len(600)
+            InputState::new(window, cx)
+                .validate(|value, _| value.chars().count() <= 600)
                 .placeholder("Also from (logins, comma-separated)")
         });
         cx.observe(&name, |_, _, cx| cx.notify()).detach();
@@ -564,7 +571,7 @@ impl BenCodeApp {
     }
 
     /// New habit's "when": a schedule kind, or an event it runs on.
-    pub fn set_new_habit_when(&mut self, value: &str, cx: &mut Context<Self>) {
+    pub fn set_new_habit_when(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.bots.overview.habit_form.as_mut() else {
             return;
         };
@@ -576,8 +583,9 @@ impl BenCodeApp {
                     ("repo", false) => "owner/repo (any of yours when empty)",
                     _ => "Project key (any when empty)",
                 };
-                form.target
-                    .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+                form.target.update(cx, |input, cx| {
+                    input.set_placeholder(placeholder, window, cx)
+                });
             }
             None => form.schedule.schedule_kind = value.to_string(),
         }
@@ -588,7 +596,7 @@ impl BenCodeApp {
     pub fn new_habit_ready(&self, cx: &gpui::App) -> bool {
         self.bots.overview.habit_form.as_ref().is_some_and(|form| {
             !form.saving
-                && !form.name.read(cx).text().trim().is_empty()
+                && !form.name.read(cx).value().trim().is_empty()
                 && !form.instructions.read(cx).text().trim().is_empty()
         })
     }
@@ -606,7 +614,7 @@ impl BenCodeApp {
         };
         form.saving = true;
         form.error = None;
-        let name: String = form.name.read(cx).text().trim().chars().take(80).collect();
+        let name: String = form.name.read(cx).value().trim().chars().take(80).collect();
         let instructions: String = form
             .instructions
             .read(cx)
@@ -621,11 +629,11 @@ impl BenCodeApp {
             Some(kind) => {
                 let mut input = serde_json::Map::new();
                 input.insert("kind".into(), kind.id().into());
-                let target = form.target.read(cx).text().trim().to_string();
+                let target = form.target.read(cx).value().trim().to_string();
                 if !target.is_empty() {
                     input.insert(kind.target_field().into(), target.into());
                 }
-                let allow = crate::bots::triggers::parse_allow(form.allow.read(cx).text());
+                let allow = crate::bots::triggers::parse_allow(&form.allow.read(cx).value());
                 if !allow.is_empty() {
                     input.insert("allow".into(), allow.into());
                 }
