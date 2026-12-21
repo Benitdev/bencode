@@ -1698,7 +1698,7 @@ impl BenCodeApp {
             rail_ui,
             bots: bots::BotsState::new(window, bot_chat_search_input, cx),
             rooms: rooms::RoomsState::default(),
-            remote: remote::RemoteUi::new(window, cx),
+            remote: remote::RemoteUi::new(cx),
             remote_runs: Vec::new(),
             theme_preference: Default::default(),
             claude_hooks_disabled: false,

@@ -3,10 +3,11 @@
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::data_display::Badge;
-use bencode_ui::forms::{Input, Switch};
+use bencode_ui::forms::Switch;
 use bencode_ui::overlays::{ConfirmDialog, Dialog};
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use gpui::component::{Sizable, input::Input};
 use gpui::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::*,
@@ -256,9 +257,7 @@ impl BenCodeApp {
                                 )
                             }),
                     )
-                    .when_some(role_input, |el, input| {
-                        el.child(Input::new(&input).size(ControlSize::Sm))
-                    })
+                    .when_some(role_input, |el, input| el.child(Input::new(&input).small()))
                     .into_any_element()
             })
             .collect();
@@ -290,7 +289,7 @@ impl BenCodeApp {
                             .text_color(fg.ink(Ink::Secondary))
                             .child("Room name"),
                     )
-                    .child(Input::new(&editor.name_input).size(ControlSize::Sm)),
+                    .child(Input::new(&editor.name_input).small()),
             )
             .child(
                 gpui::component::v_flex()
@@ -301,7 +300,7 @@ impl BenCodeApp {
                             .text_color(fg.ink(Ink::Secondary))
                             .child("Description"),
                     )
-                    .child(Input::new(&editor.description_input).size(ControlSize::Sm)),
+                    .child(Input::new(&editor.description_input).small()),
             )
             .child(
                 gpui::component::v_flex()

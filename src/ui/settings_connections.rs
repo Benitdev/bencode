@@ -7,7 +7,7 @@
 //! existing host by URL" and its device tokens (Revoke access) are not here.
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
-use bencode_ui::forms::Input;
+
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
@@ -174,7 +174,13 @@ impl BenCodeApp {
     /// MonoCode's "Connect through SSH" form.
     fn render_add_machine(&self, cx: &Context<Self>) -> SettingsGroup {
         let busy = self.remote.job.is_some();
-        let typed = !self.remote.target_input.read(cx).text().trim().is_empty();
+        let typed = !self
+            .remote
+            .target_input
+            .read(cx)
+            .value(cx)
+            .trim()
+            .is_empty();
         let field = |input: AnyElement| div().w(px(FIELD_WIDTH)).child(input);
         let mut group = SettingsGroup::new("Connect through SSH")
             .description(
@@ -189,25 +195,17 @@ impl BenCodeApp {
             .row(
                 SettingsRow::new("SSH address")
                     .description("An SSH host or an alias from your SSH config.")
-                    .control(field(
-                        Input::new(&self.remote.target_input).into_any_element(),
-                    )),
+                    .control(field(self.remote.target_input.clone().into_any_element())),
             )
             .row(
                 SettingsRow::new("Name")
                     .description("Optional. The machine's own name otherwise.")
-                    .control(field(
-                        Input::new(&self.remote.name_input).into_any_element(),
-                    )),
+                    .control(field(self.remote.name_input.clone().into_any_element())),
             )
             .row(
                 SettingsRow::new("SSH port")
                     .description("Advanced. Leave empty to use your SSH config.")
-                    .control(
-                        div()
-                            .w(px(160.0))
-                            .child(Input::new(&self.remote.port_input)),
-                    ),
+                    .control(div().w(px(160.0)).child(self.remote.port_input.clone())),
             );
         if let Some(error) = self.remote.error.clone() {
             group = group.row(SettingsRow::new("Could not connect").error(error));
