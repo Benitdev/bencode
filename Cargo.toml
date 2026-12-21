@@ -16,9 +16,9 @@ members = [".", "crates/bencode-core", "crates/bencode-host", "crates/bencode-ui
 default-members = [".", "crates/bencode-core", "crates/bencode-host", "crates/bencode-ui"]
 
 [workspace.dependencies]
-# Keep the gpui import path for existing views and macros. Kit 1.0 names
+# Keep the gpui import path for existing views and macros. Kit names
 # its official GPUI 0.3.0 backend feature "gpui-pre".
-gpui = { package = "gpui-kit", version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui = { package = "gpui-kit", version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 
 [features]
 default = ["runtime_shaders"]
