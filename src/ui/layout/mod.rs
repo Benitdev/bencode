@@ -3,8 +3,8 @@
 //! Ported and adapted from MonoCode's `features/workspace/model/layout.ts`.
 //! Every operation is pure: it takes a tree and returns a new one.
 //!
-//! - `edit`: split, remove, close and resize.
-//! - `dock`: drag-and-drop moves and edge docking.
+//! - `edit`: remove, close and resize.
+//! - `dock`: split, drag-and-drop moves and edge docking.
 //! - `geometry`: rectangles, neighbour focus and drop-edge detection.
 //! - `tabs`: the open workspace tabs, each owning one tree.
 
@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 pub const CHAT_MIN_WIDTH: f32 = 300.0;
 pub const CHAT_MIN_HEIGHT: f32 = 240.0;
 
-pub use dock::{place_layout, place_pane};
-pub use edit::{close_leaf, replace_leaf, set_split_sizes, split_pane};
+pub use dock::{place_layout, place_pane, split_pane};
+pub use edit::{close_leaf, replace_leaf, set_split_sizes};
 pub use geometry::{neighbor_leaf_id, pane_edge_from_point, split_shares};
 pub use tabs::{TabSet, WorkspaceTab};
 
@@ -54,12 +54,6 @@ pub enum PaneEdge {
     Bottom,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanePlace {
-    Before,
-    After,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum LayoutNode {
@@ -84,16 +78,6 @@ pub(crate) fn next_split_id() -> String {
 
 pub fn leaf(id: impl Into<String>) -> LayoutNode {
     LayoutNode::Leaf { id: id.into() }
-}
-
-/// A fresh two-way split holding `first` then `second`.
-pub(crate) fn pair(dir: SplitDir, first: LayoutNode, second: LayoutNode) -> LayoutNode {
-    LayoutNode::Split {
-        id: next_split_id(),
-        dir,
-        children: vec![first, second],
-        sizes: vec![0.5, 0.5],
-    }
 }
 
 pub(crate) fn equal_sizes(n: usize) -> Vec<f32> {
