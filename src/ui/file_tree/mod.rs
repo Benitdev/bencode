@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, IconSize};
+use gpui::base::{Tree, TreeItem, TreeState};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Context, FontWeight, HighlightStyle, IntoElement, MouseButton,
@@ -369,6 +370,7 @@ fn measured_row(row: AnyElement, height: &Rc<Cell<f32>>) -> AnyElement {
 }
 
 struct TreeLayout {
+    kit: std::cell::OnceCell<Option<gpui::Entity<TreeState>>>,
     siblings: std::cell::OnceCell<HashSet<String>>,
     editor: Option<usize>,
     editor_height: Rc<Cell<f32>>,
@@ -398,6 +400,7 @@ impl FileTreeState {
             _ => ROW_HEIGHT,
         }));
         self.layout = Some(TreeLayout {
+            kit: Default::default(),
             siblings: Default::default(),
             editor: self
                 .edit
@@ -411,6 +414,31 @@ impl FileTreeState {
             collapsed: self.root_collapsed,
             edit: self.edit.clone(),
         });
+    }
+
+    // Consume the cached preorder so filtering, sort order and lazy expansion
+    // stay identical when switching to the variable-height editor.
+    fn kit_items(&self, rows: &mut &[Row], level: usize) -> Option<Vec<TreeItem>> {
+        let mut items = Vec::new();
+        while let Some((row, rest)) = rows.split_first() {
+            let Row::Entry { dir, index, depth } = row else {
+                return None;
+            };
+            if *depth < level {
+                break;
+            }
+            *rows = rest;
+            let entry = &self.dir_cache[dir.as_ref()][*index];
+            let mut item =
+                TreeItem::new(entry.rel_path.clone(), entry.name.clone()).folder(entry.is_dir);
+            if entry.is_dir && self.expanded_paths.contains(&entry.rel_path) {
+                item = item
+                    .children(self.kit_items(rows, level + 1)?)
+                    .expanded(true);
+            }
+            items.push(item);
+        }
+        Some(items)
     }
 
     fn collect_rows(&self, dir: &str, depth: usize, show_excluded: bool, out: &mut Vec<Row>) {
@@ -518,6 +546,52 @@ impl BenCodeApp {
         let tints = self.file_tree_tints();
         self.file_tree
             .ensure_layout(self.appearance.show_excluded_files);
+        let body = self.render_tree_body(tints, cx);
+        div()
+            .id("file-tree")
+            .key_context("FileTree")
+            .track_focus(&self.file_tree_focus)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .line_height(relative(PREFLIGHT_LEADING))
+            .child(self.render_tree_toolbar(cx))
+            .child(self.render_tree_root_row(&cwd, cx))
+            .child(crate::ui::scrollbar::framed(
+                "explorer-tree-scrollbar",
+                &self.file_tree.scroll,
+                div()
+                    .id("explorer-tree-scroll-pane")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .min_w_0()
+                    .pr(crate::ui::scrollbar::gutter(&self.file_tree.scroll))
+                    // Right-clicking empty space opens the root's menu.
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                            window.focus(&this.file_tree_focus, cx);
+                            let target = MenuTarget {
+                                path: String::new(),
+                                is_dir: true,
+                            };
+                            this.open_tree_menu(target, event.position, cx);
+                        }),
+                    )
+                    .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
+                        this.drop_external_files(paths.paths().to_vec(), "", cx);
+                    }))
+                    .child(body),
+            ))
+            .into_any_element()
+    }
+
+    fn render_tree_body(&mut self, tints: Rc<GitTints>, cx: &mut Context<Self>) -> AnyElement {
+        let fg = cx.theme().colors.fg;
         let tree = &self.file_tree;
         let layout = tree.layout.as_ref().expect("tree layout built");
         let rows = &layout.rows;
@@ -533,6 +607,61 @@ impl BenCodeApp {
         let selected = reveal
             .and(tree.pending_reveal.as_deref())
             .or(tree.selected_path.as_deref());
+        if tree.op_error.is_none()
+            && !rows.is_empty()
+            && layout.editor.is_none()
+            && let Some(state) = layout
+                .kit
+                .get_or_init(|| {
+                    let items = tree.kit_items(&mut rows.as_slice(), 0)?;
+                    let state = cx.new(|cx| TreeState::new(cx).items(items));
+                    // Keep the scrollbar and inline editor on the same offset.
+                    state.read(cx).scroll_handle().0.borrow_mut().base_handle = tree.scroll.clone();
+                    Some(state)
+                })
+                .clone()
+        {
+            let current = state.read(cx);
+            if current.selected_item().map(|item| item.id.as_str()) != selected {
+                let ix = reveal.or_else(|| {
+                    selected.and_then(|path| current.index_of(&SharedString::from(path.to_owned())))
+                });
+                if ix != current.selected_index() {
+                    state.update(cx, |tree, cx| tree.set_selected_index(ix, cx));
+                }
+            }
+            if let Some(ix) = reveal {
+                state
+                    .read(cx)
+                    .scroll_handle()
+                    .scroll_to_item(ix, gpui::ScrollStrategy::Nearest);
+                self.file_tree.selected_path = self.file_tree.pending_reveal.take();
+            }
+            let render = cx.processor(
+                move |this, (ix, depth, selected): (usize, usize, bool), _, cx| {
+                    let tree = &this.file_tree;
+                    let Some(Row::Entry { dir, index, .. }) =
+                        tree.layout.as_ref().and_then(|layout| layout.rows.get(ix))
+                    else {
+                        return div().into_any_element();
+                    };
+                    this.render_tree_entry(
+                        &tree.dir_cache[dir.as_ref()][*index],
+                        depth,
+                        selected,
+                        &tints,
+                        cx,
+                    )
+                },
+            );
+            return Tree::new(&state)
+                .size_full()
+                .list_style(gpui::StyleRefinement::default().size_full())
+                .item(move |ix, entry, status, window, cx| {
+                    render((ix, entry.depth(), status.is_selected()), window, cx)
+                })
+                .into_any_element();
+        }
         let lead = if tree.op_error.is_some() {
             layout.error_height.get()
         } else {
@@ -607,61 +736,28 @@ impl BenCodeApp {
             self.file_tree.scroll.scroll_to_item(child);
         }
         div()
-            .id("file-tree")
-            .key_context("FileTree")
-            .track_focus(&self.file_tree_focus)
+            .id("explorer-variable-rows")
+            .track_scroll(&self.file_tree.scroll)
             .flex()
             .flex_col()
-            .flex_1()
+            .size_full()
             .min_h_0()
-            .line_height(relative(PREFLIGHT_LEADING))
-            .child(self.render_tree_toolbar(cx))
-            .child(self.render_tree_root_row(&cwd, cx))
-            .child(crate::ui::scrollbar::framed(
-                "explorer-tree-scrollbar",
-                &self.file_tree.scroll,
-                div()
-                    .id("explorer-tree-scroll-pane")
-                    .track_scroll(&self.file_tree.scroll)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .w_full()
-                    .min_h_0()
-                    .min_w_0()
-                    .pr(crate::ui::scrollbar::gutter(&self.file_tree.scroll))
-                    .overflow_y_scroll()
-                    .overflow_x_hidden()
-                    // Right-clicking empty space opens the root's menu.
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                            window.focus(&this.file_tree_focus, cx);
-                            let target = MenuTarget {
-                                path: String::new(),
-                                is_dir: true,
-                            };
-                            this.open_tree_menu(target, event.position, cx);
-                        }),
-                    )
-                    .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, _, cx| {
-                        this.drop_external_files(paths.paths().to_vec(), "", cx);
-                    }))
-                    .when_some(self.file_tree.op_error.clone(), |el, error| {
-                        el.child(measured_row(
-                            div()
-                                .px_3()
-                                .py_1()
-                                .text_size(Text::Base.px())
-                                .line_height(px(16.0))
-                                .text_color(rgb(RED_400))
-                                .child(error)
-                                .into_any_element(),
-                            &error_height,
-                        ))
-                    })
-                    .children(rendered),
-            ))
+            .overflow_y_scroll()
+            .overflow_x_hidden()
+            .when_some(self.file_tree.op_error.clone(), |el, error| {
+                el.child(measured_row(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .text_size(Text::Base.px())
+                        .line_height(px(16.0))
+                        .text_color(rgb(RED_400))
+                        .child(error)
+                        .into_any_element(),
+                    &error_height,
+                ))
+            })
+            .children(rendered)
             .into_any_element()
     }
 
@@ -912,6 +1008,8 @@ impl BenCodeApp {
             .tooltip(Tooltip::text(rel.clone()))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.file_tree_focus, cx);
+                // The app owns lazy folder loading. Do not also toggle the Kit row.
+                cx.stop_propagation();
                 this.file_tree.select(click_rel.clone());
                 if is_dir {
                     this.toggle_folder_expanded(&click_rel, cx);
@@ -1194,7 +1292,26 @@ mod tests {
                 Row::Entry { index: 0, .. }
             ]
         ));
+        assert!(
+            tree.kit_items(&mut tree.layout.as_ref().unwrap().rows.as_slice(), 0)
+                .is_none()
+        );
+        tree.dir_cache.insert(
+            "src".into(),
+            vec![FsEntry {
+                name: "lib.rs".into(),
+                rel_path: "src/lib.rs".into(),
+                is_dir: false,
+                ignored: false,
+            }],
+        );
         tree.ensure_layout(true);
+        let items = tree
+            .kit_items(&mut tree.layout.as_ref().unwrap().rows.as_slice(), 0)
+            .unwrap();
+        assert_eq!(items.len(), 3);
+        assert!(items[0].is_expanded());
+        assert_eq!(items[0].children[0].id.as_str(), "src/lib.rs");
         assert_eq!(tree.layout.as_ref().unwrap().rows.len(), 4);
         tree.edit = Some(TreeEdit::Create {
             parent: String::new(),
