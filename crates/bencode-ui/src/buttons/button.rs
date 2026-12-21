@@ -212,12 +212,6 @@ impl Button {
 
 impl RenderOnce for Button {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.into_kit(cx)
-    }
-}
-
-impl Button {
-    pub(crate) fn into_kit(self, cx: &App) -> KitButton {
         let theme = cx.theme();
         let tone = tone(self.variant, &theme.colors);
         let (text, icon_size) = label_size(self.size);
