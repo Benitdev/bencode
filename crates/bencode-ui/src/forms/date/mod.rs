@@ -23,5 +23,6 @@ pub(crate) fn show_date(date: Date) -> String {
 
 /// A time as "09:30".
 pub(crate) fn show_time(time: Time) -> String {
-    time.strftime("%H:%M").to_string()
+    time.strftime(gpui::base::TimePrecision::Minute.format(gpui::base::HourCycle::H23))
+        .to_string()
 }
