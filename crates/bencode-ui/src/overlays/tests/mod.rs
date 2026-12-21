@@ -101,3 +101,45 @@ fn a_dialog_that_stays_open_keeps_the_focus(cx: &mut TestAppContext) {
     );
     assert!(field, "focus stays where it was in the dialog");
 }
+
+struct Decision {
+    locked: bool,
+    dismissals: usize,
+}
+
+impl Render for Decision {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        Dialog::new("decision", "Choose", move |_, cx| {
+            view.update(cx, |state, _| state.dismissals += 1).unwrap();
+        })
+        .when(self.locked, Dialog::keep_on_scrim)
+        .child(div().debug_selector(|| "decision-body".into()).h(px(30.)))
+    }
+}
+
+#[gpui::test]
+fn dialog_dismisses_only_on_an_enabled_scrim(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let (view, cx) = cx.add_window_view(|_, _| Decision {
+        locked: true,
+        dismissals: 0,
+    });
+    settle(cx);
+    let outside = gpui::point(px(15.), px(30.));
+    cx.simulate_click(outside, gpui::Modifiers::none());
+    settle(cx);
+    view.update(cx, |state, cx| {
+        assert_eq!(state.dismissals, 0);
+        state.locked = false;
+        cx.notify();
+    });
+    settle(cx);
+    let inside = cx.debug_bounds("decision-body").unwrap().center();
+    cx.simulate_click(inside, gpui::Modifiers::none());
+    settle(cx);
+    assert_eq!(cx.update(|_, cx| view.read(cx).dismissals), 0);
+    cx.simulate_click(outside, gpui::Modifiers::none());
+    settle(cx);
+    assert_eq!(cx.update(|_, cx| view.read(cx).dismissals), 1);
+}

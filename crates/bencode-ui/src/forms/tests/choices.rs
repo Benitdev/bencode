@@ -510,3 +510,29 @@ fn empty_filtered_multi_select_ignores_enter(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down z z enter escape");
     assert_eq!(view.read_with(cx, |view, _| view.commits), 0);
 }
+
+struct Quantity(f64);
+impl Render for Quantity {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        crate::forms::NumberInput::new("qty", self.0)
+            .range(1., 3.)
+            .on_change(move |value, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.0 = value;
+                    cx.notify()
+                })
+            })
+    }
+}
+
+#[gpui::test]
+fn number_keys_step_and_clamp(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Quantity(2.));
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("up up");
+    assert_eq!(view.read_with(cx, |view, _| view.0), 3.);
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(view.read_with(cx, |view, _| view.0), 1.);
+}

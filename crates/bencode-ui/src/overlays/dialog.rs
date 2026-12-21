@@ -11,7 +11,7 @@ use crate::{
     buttons::{ButtonVariant, IconButton},
     forms::{Enter, Run},
     i18n, motion,
-    primitives::{Backdrop, FocusScope, IconName, frost, give_back, raise, take_focus},
+    primitives::{FocusScope, IconName, frost, give_back, raise, take_focus},
     theme::{ActiveTheme, Elevation, Radius, TextSize},
 };
 
@@ -163,8 +163,10 @@ impl RenderOnce for Dialog {
             div()
                 .id(self.id.clone())
                 .role(Role::Dialog)
-                .aria_label(title)
-                .when_some(description, |card, text| card.aria_description(text))
+                .aria_label(title.clone())
+                .when_some(description.clone(), |card, text| {
+                    card.aria_description(text)
+                })
                 .flex()
                 .flex_col()
                 .size_full()
@@ -214,9 +216,7 @@ impl RenderOnce for Dialog {
             });
             div()
                 .id(self.id.clone())
-                .role(Role::Dialog)
-                .aria_label(title)
-                .when_some(description, |card, text| card.aria_description(text))
+                .occlude()
                 .flex()
                 .flex_col()
                 .gap_5()
@@ -286,14 +286,28 @@ impl RenderOnce for Dialog {
             .with_priority(1)
             .into_any_element();
         }
-        let scrim_closes = self.scrim_closes;
-        Backdrop::new((self.id, "scrim"))
-            .on_dismiss(move |window, cx| {
-                if scrim_closes {
-                    dismiss(window, cx);
-                }
+        let scrim = gpui::base::DialogBackdrop::new()
+            .size_full()
+            .bg(cx.theme().colors.backdrop)
+            .with_animation(
+                (self.id, "scrim"),
+                Animation::new(motion::duration(motion::BASE, cx))
+                    .with_easing(motion::ease_out_cubic),
+                |scrim, t| scrim.opacity(t),
+            );
+        gpui::base::Dialog::new(cx)
+            .open(true)
+            .accessibility_label(title)
+            .when_some(description, |dialog, text| {
+                dialog.accessibility_description(text)
             })
-            .child(layer)
+            .focus_handle(focus)
+            // Prompt fields and nested pickers handle Enter/Escape first.
+            .close_on_escape(false)
+            .close_on_backdrop_press(self.scrim_closes)
+            .request_close(move |_, window, cx| dismiss(window, cx))
+            .backdrop(scrim)
+            .popup(layer)
             .into_any_element()
     }
 }
