@@ -17,10 +17,12 @@ use bencode_ui::forms::{code_highlights, json_highlights};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use bencode_ui::typography::Ellipsis;
+use gpui::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui::{
-    AnyElement, Context, FontWeight, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    ListAlignment, ListOffset, ListState, ParentElement, Pixels, ScrollEvent, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, list, prelude::*,
+    AnyElement, AppContext as _, Context, FontWeight, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, ListAlignment, ListOffset, ListState, ParentElement, Pixels, ScrollEvent,
+    SharedString, StatefulInteractiveElement, Styled, StyledText, Window, canvas, div, list,
+    prelude::*,
 };
 
 use crate::app::BenCodeApp;
@@ -223,6 +225,7 @@ fn rows_widest_line(rows: &[DocRow]) -> usize {
 
 /// One review tab's files, which of them are open, and the list showing them.
 pub struct DiffDoc {
+    review: Option<gpui::Entity<DiffState>>,
     pub files: Vec<DocFile>,
     pub status: DocStatus,
     open: HashSet<String>,
@@ -246,6 +249,25 @@ pub struct DiffDoc {
 }
 
 impl DiffDoc {
+    pub(crate) fn file_count(&self, cx: &gpui::App) -> usize {
+        self.review
+            .as_ref()
+            .map_or(self.files.len(), |r| r.read(cx).files().len())
+    }
+    fn mode(&self) -> DiffMode {
+        if self.side_by_side() {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        }
+    }
+    fn install_review(&mut self, files: Vec<DiffFile>, cx: &mut gpui::App) {
+        let mode = self.mode();
+        self.review = Some(cx.new(|cx| DiffState::new(files, cx).with_mode(mode)));
+        self.status = DocStatus::Ready;
+        self.scroll_to_focus(cx);
+    }
+
     /// Row heights changed without the rows changing (interface scale).
     pub(crate) fn remeasure(&self) {
         self.list.remeasure();
@@ -255,28 +277,33 @@ impl DiffDoc {
         self.split && self.wide
     }
 
-    pub(crate) fn set_split(&mut self, split: bool) {
+    pub(crate) fn set_split(&mut self, split: bool, cx: &mut gpui::App) {
         let was = self.side_by_side();
         self.split = split;
         if self.side_by_side() != was {
-            self.relayout();
+            self.relayout(cx);
         }
     }
 
     /// `true` when the rows changed to the other layout.
-    fn set_wide(&mut self, wide: bool) -> bool {
+    fn set_wide(&mut self, wide: bool, cx: &mut gpui::App) -> bool {
         let was = self.side_by_side();
         self.wide = wide;
         let relaid = self.side_by_side() != was;
         if relaid {
-            self.relayout();
+            self.relayout(cx);
         }
         relaid
     }
 
     /// Rebuilds the rows in the other layout, with the line that was at
     /// the top still there.
-    fn relayout(&mut self) {
+    fn relayout(&mut self, cx: &mut gpui::App) {
+        if let Some(review) = &self.review {
+            let mode = self.mode();
+            review.update(cx, |state, cx| state.set_mode(mode, cx));
+            return;
+        }
         let top = self.list.logical_scroll_top();
         let anchor = self
             .rows
@@ -307,6 +334,7 @@ impl DiffDoc {
 
     fn new(focus: Option<DocFocus>, split: bool) -> Self {
         Self {
+            review: None,
             files: Vec::new(),
             status: DocStatus::Loading,
             open: HashSet::new(),
@@ -420,10 +448,14 @@ impl DiffDoc {
         }
     }
 
-    fn scroll_to_focus(&mut self) {
+    fn scroll_to_focus(&mut self, cx: &mut gpui::App) {
         let Some(focus) = self.focus.take() else {
             return;
         };
+        if let Some(review) = &self.review {
+            review.update(cx, |state, cx| state.scroll_to_file(&focus.path, cx));
+            return;
+        }
         let found = self
             .files
             .iter()
@@ -748,38 +780,121 @@ pub(crate) fn release_pictures<'a>(
     }
 }
 
+enum Loaded {
+    Review(Vec<DiffFile>),
+    Custom(Vec<DocFile>),
+}
+
+// The custom renderer can explain oversized and binary files, including
+// native image pairs. Never silently omit an unsupported file from a review.
+fn review_files(text: &str) -> Option<Vec<DiffFile>> {
+    if text.len() > 4 * 1024 * 1024 {
+        return None;
+    }
+    let files = DiffFile::parse(text).ok()?;
+    let mut paths = HashSet::new();
+    if files.is_empty()
+        || files.iter().any(|f| {
+            f.is_binary() || f.is_truncated() || !f.has_changes() || !paths.insert(f.path().clone())
+        })
+    {
+        return None;
+    }
+    Some(files)
+}
+
 /// Lists the tab's files and reads their diffs, a few at a time.
-fn load_doc(tab: &PaneTab, store: &CheckpointStore) -> Result<Vec<DocFile>, String> {
+fn load_doc(tab: &PaneTab, store: &CheckpointStore) -> Result<Loaded, String> {
     let (cwd, entries) = entries_for(tab, store)?;
-    let mut buckets: Vec<Vec<(usize, Entry)>> = (0..LOAD_THREADS).map(|_| Vec::new()).collect();
+    let mut buckets: Vec<Vec<_>> = (0..LOAD_THREADS).map(|_| Vec::new()).collect();
     for (ix, entry) in entries.into_iter().enumerate() {
         buckets[ix % LOAD_THREADS].push((ix, entry));
     }
-    let mut loaded: Vec<(usize, DocFile)> = std::thread::scope(|scope| {
-        let cwd = cwd.as_str();
+    let read = |entry: Entry| {
+        if let EntrySource::Git(DiffSource::Commit(sha)) = &entry.source
+            && let Ok(patch) = git::commit_patch(&cwd, &entry.path, sha)
+            && let Some(mut files) = review_files(&patch)
+            && files.len() == 1
+            && files[0].path().as_str() == entry.path
+        {
+            return Ok((entry, files.remove(0)));
+        }
+        Err(load_file(&cwd, entry, store))
+    };
+    let mut loaded = std::thread::scope(|scope| {
         let workers: Vec<_> = buckets
             .into_iter()
             .map(|bucket| {
                 scope.spawn(move || {
                     bucket
                         .into_iter()
-                        .map(|(ix, entry)| (ix, load_file(cwd, entry, store)))
+                        .map(|(ix, entry)| (ix, read(entry)))
                         .collect::<Vec<_>>()
                 })
             })
             .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| {
-                w.join().unwrap_or_else(|_| {
-                    log::error!("loading a diff panicked");
-                    Vec::new()
-                })
-            })
-            .collect()
-    });
+        let mut loaded = Vec::new();
+        for worker in workers {
+            loaded.extend(
+                worker
+                    .join()
+                    .map_err(|_| "Loading a diff failed".to_owned())?,
+            );
+        }
+        Ok::<_, String>(loaded)
+    })?;
     loaded.sort_by_key(|(ix, _)| *ix);
-    Ok(loaded.into_iter().map(|(_, file)| file).collect())
+    if !loaded.is_empty() && loaded.iter().all(|(_, file)| file.is_ok()) {
+        return Ok(Loaded::Review(
+            loaded
+                .into_iter()
+                .filter_map(|(_, file)| file.ok().map(|(_, diff)| diff))
+                .collect(),
+        ));
+    }
+    // A mixed commit needs one shared scroll and selection surface.
+    Ok(Loaded::Custom(
+        loaded
+            .into_iter()
+            .map(|(_, file)| match file {
+                Err(custom) => custom,
+                Ok((entry, _)) => load_file(&cwd, entry, store),
+            })
+            .collect(),
+    ))
+}
+
+#[cfg(feature = "snapshot")]
+pub(crate) fn sample_review(cx: &mut gpui::App) -> DiffDoc {
+    let mut doc = DiffDoc::new(None, true);
+    let patch = "diff --git a/cart.rs b/cart.rs
+--- a/cart.rs
++++ b/cart.rs
+@@ -1,3 +1,3 @@
+ fn total() {
+-    charge(1);
++    charge(count);
+ }
+";
+    doc.install_review(review_files(patch).expect("valid sample patch"), cx);
+    doc
+}
+
+#[cfg(test)]
+#[test]
+fn kit_review_keeps_paths_counts_and_rejects_repeated_files() {
+    let patch = "diff --git a/cart.rs b/cart.rs
+--- a/cart.rs
++++ b/cart.rs
+@@ -1 +1 @@
+-old
++new
+";
+    let files = review_files(patch).unwrap();
+    assert_eq!(files[0].path().as_str(), "cart.rs");
+    assert_eq!((files[0].additions(), files[0].deletions()), (1, 1));
+    assert!(review_files(&patch.repeat(2)).is_none());
+    assert!(review_files("not a patch").is_none());
 }
 
 /// Where an Inbox pull request's review is kept in `diff_docs`; no file
@@ -844,7 +959,7 @@ impl BenCodeApp {
                 if focus.is_some() {
                     doc.focus = focus;
                     if doc.status == DocStatus::Ready {
-                        doc.scroll_to_focus();
+                        doc.scroll_to_focus(cx);
                     }
                 }
             }
@@ -878,7 +993,7 @@ impl BenCodeApp {
         &mut self,
         key: &str,
         generation: u64,
-        task: gpui::Task<Result<Vec<DocFile>, String>>,
+        task: gpui::Task<Result<Loaded, String>>,
         cx: &mut Context<Self>,
     ) {
         let key = key.to_string();
@@ -893,7 +1008,12 @@ impl BenCodeApp {
                 }
                 // A reload that changed nothing keeps the selection.
                 let rows_changed = match result {
-                    Ok(files) => {
+                    Ok(Loaded::Review(files)) => {
+                        doc.install_review(files, cx);
+                        true
+                    }
+                    Ok(Loaded::Custom(files)) => {
+                        doc.review = None;
                         let kept: Vec<&Picture> = doc_pictures(&files).collect();
                         release_pictures(doc_pictures(&doc.files), &kept, cx);
                         let rows_changed = match changed_files(&doc.files, &files) {
@@ -917,7 +1037,7 @@ impl BenCodeApp {
                         };
                         let was_ready = doc.status == DocStatus::Ready;
                         doc.status = DocStatus::Ready;
-                        doc.scroll_to_focus();
+                        doc.scroll_to_focus(cx);
                         rows_changed || !was_ready
                     }
                     Err(err) => {
@@ -971,7 +1091,8 @@ impl BenCodeApp {
         let (project, repo, number) = (item.project.clone(), item.repo.clone(), item.number);
         let task = cx.background_executor().spawn(async move {
             let text = crate::github::pr_diff(std::path::Path::new(&project), &repo, number)?;
-            Ok(pr_doc_files(&text))
+            Ok(review_files(&text)
+                .map_or_else(|| Loaded::Custom(pr_doc_files(&text)), Loaded::Review))
         });
         self.land_diff_doc(&key, 1, task, cx);
     }
@@ -1025,6 +1146,10 @@ impl BenCodeApp {
     }
 
     fn set_all_diff_files(&mut self, key: &str, open: bool, cx: &mut Context<Self>) {
+        if let Some(review) = self.diff_docs.get(key).and_then(|d| d.review.as_ref()) {
+            review.update(cx, |state, cx| state.set_all_files_collapsed(!open, cx));
+            return;
+        }
         self.with_doc(key, cx, |doc| {
             doc.open = if open {
                 doc.files.iter().map(|f| f.id.clone()).collect()
@@ -1213,7 +1338,7 @@ impl BenCodeApp {
             }
             DocStatus::Ready => {}
         }
-        if doc.files.is_empty() {
+        if doc.file_count(cx) == 0 {
             return div()
                 .px_4()
                 .py_6()
@@ -1248,7 +1373,7 @@ impl BenCodeApp {
                             let Some(doc) = this.diff_docs.get_mut(&key) else {
                                 return;
                             };
-                            if doc.set_wide(wide) {
+                            if doc.set_wide(wide, cx) {
                                 this.forget_diff_selection(Some(&key), cx);
                             }
                             this.redraw_diff_doc(&key, cx);
@@ -1263,6 +1388,21 @@ impl BenCodeApp {
             .absolute()
             .size_full()
         };
+        if let Some(review) = &doc.review {
+            return gpui::component::v_flex()
+                .size_full()
+                .min_h_0()
+                .child(self.render_doc_bar(key, doc, cx))
+                .child(
+                    div().relative().flex_1().min_h_0().child(probe).child(
+                        Diff::new(review)
+                            .sticky_header(true)
+                            .syntax_highlight(true)
+                            .size_full(),
+                    ),
+                )
+                .into_any_element();
+        }
         gpui::component::v_flex()
             .size_full()
             .min_h_0()
@@ -1314,9 +1454,17 @@ impl BenCodeApp {
         ) {
             1
         } else {
-            doc.files.len()
+            doc.file_count(cx)
         };
-        let (additions, deletions) = doc.totals();
+        let (additions, deletions) = doc.review.as_ref().map_or_else(
+            || doc.totals(),
+            |r| {
+                r.read(cx)
+                    .files()
+                    .iter()
+                    .fold((0, 0), |(a, d), f| (a + f.additions(), d + f.deletions()))
+            },
+        );
         let button = |id: &str, icon: Icon, tip: &'static str, enabled: bool| {
             IconButton::new(SharedString::from(format!("{id}-{key}")), icon)
                 .side(px(26.0))
@@ -1387,7 +1535,7 @@ impl BenCodeApp {
                         })),
                     )
                     .child({
-                        let enabled = !doc.open.is_empty();
+                        let enabled = doc.review.is_some() || !doc.open.is_empty();
                         button(
                             "diff-collapse-all",
                             ExtraIcon::FoldVertical.icon(),

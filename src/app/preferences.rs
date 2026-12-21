@@ -779,7 +779,7 @@ impl BenCodeApp {
     pub fn set_diff_split(&mut self, split: bool, cx: &mut Context<Self>) {
         self.diff_split = split;
         for doc in self.diff_docs.values_mut() {
-            doc.set_split(split);
+            doc.set_split(split, cx);
         }
         self.forget_diff_selection(None, cx);
         self.save_settings(cx);

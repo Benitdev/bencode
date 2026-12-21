@@ -994,7 +994,7 @@ impl BenCodeApp {
             .diff_docs
             .get(&pr_doc_key(item))
             .filter(|doc| doc.status == crate::ui::diff_viewer::DocStatus::Ready)
-            .map(|doc| doc.files.len());
+            .map(|doc| doc.file_count(cx));
         let mut files_tab = Choice::new("files", "Files changed");
         if let Some(n) = files {
             files_tab = files_tab.note(n.to_string());
