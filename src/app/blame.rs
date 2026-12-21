@@ -209,9 +209,7 @@ impl BenCodeApp {
             text: text.into(),
         });
         self.blame.shown.insert(path.to_string(), next);
-        entity.update(cx, |editor, cx| {
-            editor.set_inlay_hints(hints.into_iter().collect(), cx)
-        });
+        entity.update(cx, |editor, cx| editor.set_blame(hints, cx));
     }
 
     /// The editor's text was replaced (a reload): its note went with it.
