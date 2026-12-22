@@ -4,6 +4,22 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.32] - 2026-12-22
+
+- **Follow Codex and Antigravity subagents.** Each subagent has its own row
+  with its model, steps, and result, and its messages no longer mix into the
+  main reply. A Codex subagent finishing or failing no longer ends the main
+  turn.
+- **Files keep their encoding when you save.** UTF-16 files, and CSV and TSV
+  files in Windows-1252, are saved in the encoding they were opened with.
+  BenCode refuses a save that would lose characters.
+- **Smoother CSV and TSV previews.** Tables load in the background. Files
+  with more than 128 columns or 500,000 cells ask you to switch to Source.
+- **More local file links work.** Links to file names containing `#` and to
+  `.mp4`, `.mov`, and `.m4v` files now open.
+- The shimmer on busy sidebar rows is slower, pauses between passes, and
+  follows only the visible part of a long name.
+
 ## [0.2.31] - 2026-12-15
 
 - **Open PDFs, CSV, and TSV files in tabs.** On macOS, zoom in on local PDFs
