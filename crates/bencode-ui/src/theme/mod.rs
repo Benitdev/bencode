@@ -118,6 +118,13 @@ impl Theme {
         KitTheme::update(cx, |kit| {
             kit.font_family = font;
             kit.mono_font_family = mono;
+            let editor = &mut std::sync::Arc::make_mut(&mut kit.highlight_theme).style;
+            editor.editor_background = Some(colors.surface);
+            editor.editor_foreground = Some(colors.fg);
+            editor.editor_gutter_background = Some(colors.surface);
+            editor.editor_active_line = Some(colors.hover);
+            editor.editor_line_number = Some(colors.fg_subtle);
+            editor.editor_active_line_number = Some(colors.fg);
             kit.radius = radius;
             kit.radius_lg = radius_lg;
             let c = &mut kit.colors;
@@ -284,6 +291,11 @@ mod tests {
                 let colors = cx.theme().colors.clone();
                 let kit = KitTheme::global(cx);
                 assert_eq!(kit.mode, expected);
+                let editor = &kit.highlight_theme.style;
+                assert_eq!(editor.editor_background, Some(colors.surface));
+                assert_eq!(editor.editor_gutter_background, editor.editor_background);
+                assert_eq!(editor.editor_line_number, Some(colors.fg_subtle));
+                assert_eq!(editor.editor_active_line_number, Some(colors.fg));
                 assert_eq!(kit.colors.info, colors.info);
                 assert_eq!(kit.colors.success, colors.success);
                 assert_eq!(kit.colors.warning, colors.warning);
