@@ -102,9 +102,7 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1()
             .px_3()
             .pb(px(6.0))
@@ -165,9 +163,7 @@ impl BenCodeApp {
         let shown = preview_order(list, paths, self.rail_ui.reorder.as_ref());
         let draggable = paths.len() > 1;
         let (track_list, track_ids) = (list.to_string(), paths.to_vec());
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap(px(1.0))
             .on_drag_move::<DraggedRailProject>(cx.listener(
                 move |this, event: &DragMoveEvent<DraggedRailProject>, _, cx| {
@@ -222,7 +218,7 @@ impl BenCodeApp {
             .mb_2()
             .child(self.render_rail_section_header("Groups", Some(add.into_any_element()), cx))
             .child(
-                div().flex().flex_col().gap(px(1.0)).px_2().children(
+                gpui::component::v_flex().gap(px(1.0)).px_2().children(
                     groups
                         .iter()
                         .map(|(group, items)| self.render_group_section(group, items, cx)),
@@ -264,9 +260,7 @@ impl BenCodeApp {
                 .items_center()
                 .justify_center()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .justify_center()
                         .group_hover(header_group.clone(), |s| s.invisible())
                         .child(project_badge_icon(badge, color, false, cx)),
@@ -304,6 +298,7 @@ impl BenCodeApp {
             .child(
                 div()
                     .id(SharedString::from(format!("{id}-toggle")))
+                    .aria_expanded(expanded)
                     .flex()
                     .min_w_0()
                     .flex_1()
@@ -367,8 +362,8 @@ impl BenCodeApp {
                 )
             });
         let list = format!("group:{}", group.id);
-        div()
-            .id(SharedString::from(id.clone()))
+        gpui::component::collapsible::Collapsible::new()
+            .open(expanded)
             .flex_none()
             .overflow_hidden()
             .rounded(px(6.0))
@@ -376,7 +371,7 @@ impl BenCodeApp {
             .child(header)
             .when(expanded, |el| {
                 // `flex flex-col gap-px p-1`
-                el.child(div().p_1().child(self.render_card_list(&list, items, cx)))
+                el.content(div().p_1().child(self.render_card_list(&list, items, cx)))
             })
             .into_any_element()
     }
@@ -439,7 +434,7 @@ impl BenCodeApp {
             card.path.clone(),
         );
         let label = if card.busy {
-            crate::ui::spinner::sidebar_shimmer(name, cx)
+            crate::ui::motion::sidebar_shimmer(name, cx)
         } else {
             name.into_any_element()
         };

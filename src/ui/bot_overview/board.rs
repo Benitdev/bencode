@@ -31,9 +31,7 @@ use crate::ui::tokens::{Ink, Text, Tone as _};
 
 /// A column's title and count; Done's folds the column.
 fn column_title(title: &str, count: usize, fg: Hsla) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_1()
         .px_2()
         .pb(px(6.0))
@@ -70,9 +68,10 @@ impl BenCodeApp {
                 div()
                     .px_2()
                     .pb_2()
-                    .text_size(Text::Sm.px())
-                    .text_color(cx.theme().colors.danger)
-                    .child(error.clone())
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-board-error",
+                        error.clone(),
+                    ))
                     .into_any_element(),
             );
         }
@@ -86,6 +85,7 @@ impl BenCodeApp {
                 let open = self.bots.overview.done_open;
                 let header = title
                     .id("bot-board-done")
+                    .aria_expanded(open)
                     .cursor_pointer()
                     .rounded(px(6.0))
                     .hover(move |s| s.text_color(fg.ink(Ink::Body)))
@@ -99,19 +99,28 @@ impl BenCodeApp {
                         .color(fg.ink(Ink::Faint)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_board_done(cx)));
-                div().child(header).when(open, |el| {
-                    el.children(
+                gpui::component::collapsible::Collapsible::new()
+                    .open(open)
+                    .child(header)
+                    .when(open, |el| {
+                        el.content(
+                            div().children(
+                                list.iter()
+                                    .map(|task| self.render_task(task, tasks, column, cx)),
+                            ),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                div()
+                    .child(title)
+                    .children(
                         list.iter()
                             .map(|task| self.render_task(task, tasks, column, cx)),
                     )
-                })
-            } else {
-                div().child(title).children(
-                    list.iter()
-                        .map(|task| self.render_task(task, tasks, column, cx)),
-                )
+                    .into_any_element()
             };
-            sections.push(body.into_any_element());
+            sections.push(body);
         }
         if !others.is_empty() {
             sections.push(

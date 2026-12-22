@@ -754,7 +754,7 @@ impl BenCodeApp {
                 .text_color(fg.ink(Ink::Secondary))
                 .child(text)
         };
-        let mut col = div().flex().flex_col().gap(px(6.0));
+        let mut col = gpui::component::v_flex().gap(px(6.0));
         if can_publish {
             col = col.child(
                 button("git-publish", busy.is_none(), sync_title)
@@ -964,15 +964,14 @@ impl BenCodeApp {
                 .tooltip(Tooltip::text(tip))
                 .child(icon)
         };
-        let mut header = div()
-            .flex()
-            .items_center()
+        let mut header = gpui::component::h_flex()
             .gap_1()
             .h(px(SECTION_HEADER_HEIGHT))
             .px(px(6.0))
             .child(
                 div()
                     .id(SharedString::from(format!("git-{id}-toggle")))
+                    .aria_expanded(open)
                     .flex()
                     .flex_1()
                     .min_w_0()
@@ -1255,6 +1254,7 @@ impl BenCodeApp {
         // hover:bg-content/5`, indented `8 + depth * 12`.
         div()
             .id(group.clone())
+            .aria_expanded(open)
             .group(group.clone())
             .flex()
             .items_center()

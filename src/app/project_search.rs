@@ -27,6 +27,7 @@ pub struct ProjectSearchState {
     /// Shown in place of the Explorer's tree.
     pub open: bool,
     pub query_input: Entity<TextInput>,
+    pub filters_open: bool,
     pub include_input: Entity<TextInput>,
     pub exclude_input: Entity<TextInput>,
     pub case_sensitive: bool,
@@ -34,7 +35,8 @@ pub struct ProjectSearchState {
     pub regex: bool,
     pub loading: bool,
     pub error: Option<String>,
-    pub result: SearchResult,
+    result: SearchResult,
+    pub(crate) rows: crate::ui::file_tree::SearchRows,
     /// The options `result` answers, for highlighting its previews.
     pub searched: SearchOptions,
     /// The folder searched, which `result`'s paths are relative to.
@@ -49,6 +51,7 @@ impl ProjectSearchState {
         Self {
             open: false,
             query_input: text_input(window, cx, "Search"),
+            filters_open: true,
             include_input: text_input(window, cx, "files to include"),
             exclude_input: text_input(window, cx, "files to exclude"),
             case_sensitive: false,
@@ -57,12 +60,23 @@ impl ProjectSearchState {
             loading: false,
             error: None,
             result: SearchResult::default(),
+            rows: Default::default(),
             searched: SearchOptions::default(),
             root: String::new(),
             scroll: ScrollHandle::new(),
             generation: 0,
             cancel: None,
         }
+    }
+
+    pub(crate) fn result(&self) -> &SearchResult {
+        &self.result
+    }
+
+    pub(crate) fn set_result(&mut self, result: SearchResult) {
+        self.rows = crate::ui::file_tree::SearchRows::new(&result.matches, result.truncated);
+        self.result = result;
+        self.scroll.set_offset(gpui::Point::default());
     }
 
     pub fn is_on(&self, toggle: SearchToggle) -> bool {
@@ -164,7 +178,7 @@ impl BenCodeApp {
         if options.query.is_empty() || matches!(root.trim(), "" | "~") {
             state.loading = false;
             state.error = None;
-            state.result = SearchResult::default();
+            state.set_result(SearchResult::default());
             state.searched = options;
             self.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
             return;
@@ -204,12 +218,12 @@ impl BenCodeApp {
                 match result {
                     Ok(result) => {
                         state.error = None;
-                        state.result = result;
+                        state.set_result(result);
                     }
                     Err(err) => {
                         log::warn!("search in files failed: {err}");
                         state.error = Some(err);
-                        state.result = SearchResult::default();
+                        state.set_result(SearchResult::default());
                     }
                 }
                 this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);

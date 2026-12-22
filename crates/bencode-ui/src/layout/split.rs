@@ -1,109 +1,34 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Axis, CursorStyle, Div, DragMoveEvent, ElementId, EmptyView, EntityId, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*,
+    AnyElement, App, Axis, DragMoveEvent, ElementId, EmptyView, EntityId, InteractiveElement,
+    IntoElement, ParentElement, Pixels, RenderOnce, StatefulInteractiveElement, Styled, Window,
+    div, prelude::*,
 };
 
+use super::sash::{SashLook, sash};
 use super::seeded::use_seeded;
-use crate::theme::{ActiveTheme, px_to_rems};
+use crate::theme::ActiveTheme;
 
 /// How close, in pixels, a dragged divider must come to a snap spot to take
 /// it (MonoCode `SASH_SNAP_PX`).
 const SNAP_PX: f32 = 12.0;
 
-/// Thin divider with a wide grab area. `snapped`: the divider rests on a
-/// snap spot mid-drag, and says so in the accent, a pixel wider.
-fn handle(
-    id: impl Into<ElementId>,
-    axis: Axis,
-    line: Hsla,
-    snapped: bool,
-    cx: &App,
-) -> Stateful<gpui::Div> {
-    let theme = cx.theme();
-    let (lit, hit) = (theme.colors.focus, theme.handle_hit());
-    let (line, thickness) = if snapped {
-        (lit, gpui::px(2.0))
-    } else {
-        (line, gpui::px(1.0))
-    };
-    let base = div()
-        .id(id)
-        .group("resize")
-        .flex_none()
-        .flex()
-        .justify_center()
-        .items_center();
-    // A filled line: gpui paints a border no wider than half its box.
+/// Kit positions a standalone handle across its parent's leading edge.
+/// Center that edge in the space reserved by the split layout.
+pub fn divider_slot(axis: Axis, gap: Pixels, handle: impl IntoElement) -> gpui::Div {
+    let slot = div().flex_none().flex().items_center().justify_center();
+    let anchor = div().relative().flex_none();
     match axis {
-        Axis::Horizontal => base
-            .w(hit)
+        Axis::Horizontal => slot
+            .w(gap)
             .h_full()
-            .cursor(CursorStyle::ResizeLeftRight)
-            .child(
-                div()
-                    .w(thickness)
-                    .h_full()
-                    .bg(line)
-                    .group_hover("resize", |s| s.bg(lit)),
-            ),
-        Axis::Vertical => base
-            .h(hit)
+            .child(anchor.w_0().h_full().child(handle)),
+        Axis::Vertical => slot
+            .h(gap)
             .w_full()
-            .cursor(CursorStyle::ResizeUpDown)
-            .child(
-                div()
-                    .h(thickness)
-                    .w_full()
-                    .bg(line)
-                    .group_hover("resize", |s| s.bg(lit)),
-            ),
+            .child(anchor.h_0().w_full().child(handle)),
     }
-}
-
-/// A sash's grip, centered on it: clear at rest, a pill on hover of
-/// `group`, the pill in the accent while `held` (dragged). `axis` is the
-/// split's direction: side-by-side panes take an upright pill. Every sash
-/// draws this one, the app's own and `SplitPane`'s.
-pub fn resize_grip(group: impl Into<SharedString>, axis: Axis, held: bool, cx: &App) -> Div {
-    let colors = &cx.theme().colors;
-    let (thin, long) = (px_to_rems(2.0), px_to_rems(40.0));
-    let hover = colors.fg.opacity(0.22);
-    let pill = match axis {
-        Axis::Horizontal => div().w(thin).h(long),
-        Axis::Vertical => div().h(thin).w(long),
-    }
-    .flex_none()
-    .rounded_full();
-    if held {
-        pill.bg(colors.accent)
-    } else {
-        pill.group_hover(group, move |s| s.bg(hover))
-    }
-}
-
-/// The channel between floating cards, its grip in the middle.
-fn gap_handle(
-    id: impl Into<ElementId>,
-    axis: Axis,
-    gap: Pixels,
-    held: bool,
-    cx: &App,
-) -> Stateful<gpui::Div> {
-    let base = div()
-        .id(id)
-        .group("resize")
-        .flex_none()
-        .flex()
-        .justify_center()
-        .items_center();
-    match axis {
-        Axis::Horizontal => base.w(gap).h_full().cursor(CursorStyle::ResizeLeftRight),
-        Axis::Vertical => base.h(gap).w_full().cursor(CursorStyle::ResizeUpDown),
-    }
-    .child(resize_grip("resize", axis, held, cx))
 }
 
 struct DividerDrag {
@@ -231,10 +156,186 @@ impl SplitPane {
         self
     }
 
-    /// Reports shares after each drag step.
+    /// Reports the committed shares. Larger groups also report intermediate drag steps.
     pub fn on_resize(mut self, handler: impl Fn(&[f32], &mut Window, &mut App) + 'static) -> Self {
         self.on_resize = Some(Rc::new(handler));
         self
+    }
+}
+
+struct PairSeed {
+    axis: Axis,
+    sizes: Option<Vec<f32>>,
+    /// The shares last reported by this split, so echoing them back on the
+    /// next render does not clear and re-layout `ResizableState`.
+    reported: Option<[f32; 2]>,
+}
+
+impl SplitPane {
+    fn render_pair(self, shares: Vec<f32>, window: &mut Window, cx: &mut App) -> AnyElement {
+        use gpui::base::{ResizablePanelGroup, ResizableState, resizable_panel};
+        let axis = self.axis;
+        let has_gap = self.gap.is_some();
+        let gap = self
+            .gap
+            .unwrap_or_else(|| cx.theme().handle_hit().to_pixels(window.rem_size()));
+        let half = gap / 2.;
+        let state = window.use_keyed_state((self.id.clone(), "pair-state"), cx, |_, _| {
+            ResizableState::default()
+        });
+        let last = window.use_keyed_state((self.id.clone(), "pair-seed"), cx, |_, _| PairSeed {
+            axis,
+            sizes: self.sizes.clone(),
+            reported: None,
+        });
+        let needs_clear = last.update(cx, |pair, _| {
+            if pair.axis == axis && pair.sizes == self.sizes {
+                return false;
+            }
+            let echoed = pair.axis == axis
+                && pair
+                    .reported
+                    .is_some_and(|reported| self.sizes.as_deref() == Some(&reported[..]));
+            pair.axis = axis;
+            pair.sizes = self.sizes;
+            pair.reported = None;
+            !echoed
+        });
+        if needs_clear {
+            state.update(cx, |state, _| state.clear());
+        }
+        // A narrow host must still fit both panes. Kit applies the minimum
+        // during layout as well as dragging, so cap it to the available room.
+        let min = self
+            .min
+            .min(((state.read(cx).container_size() - gap) / 2.).max(Pixels::ZERO));
+        let report = self.on_resize.clone();
+        // The Kit handle occludes its parent. Listen inside its paint slot
+        // so a double-click through a modal can never reset the divider.
+        let reset = state.clone();
+        let reset_seed = last.clone();
+        let resize_seed = last;
+        let mut group = ResizablePanelGroup::new((self.id.clone(), "panels"))
+            .axis(axis)
+            .with_state(&state)
+            .with_handle_appearance(Rc::new(move |handle, window, cx| {
+                let state = reset.clone();
+                let seed = reset_seed.clone();
+                let report = self.on_resize.clone();
+                let look = if has_gap {
+                    SashLook::Grip
+                } else {
+                    let snapped = handle.is_active()
+                        && match state.read(cx).sizes().as_slice() {
+                            [left, right] => {
+                                let extent = *left + *right - gap;
+                                if extent > Pixels::ZERO {
+                                    let first = ((*left - half) / extent).clamp(0., 1.);
+                                    let mut probe = [first, 1. - first];
+                                    snap(
+                                        &[0.5, 0.5],
+                                        &mut probe,
+                                        0,
+                                        min / extent,
+                                        gpui::px(SNAP_PX) / extent,
+                                    )
+                                } else {
+                                    false
+                                }
+                            }
+                            _ => false,
+                        };
+                    SashLook::Line { snapped }
+                };
+                let face = super::sash::paint_handle(axis, look, false, handle, window, cx);
+                let reset = gpui::canvas(
+                    move |mut bounds, window, _| {
+                        match axis {
+                            Axis::Horizontal => {
+                                bounds.origin.x -= half;
+                                bounds.size.width = gap;
+                            }
+                            Axis::Vertical => {
+                                bounds.origin.y -= half;
+                                bounds.size.height = gap;
+                            }
+                        }
+                        window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+                    },
+                    move |_, hitbox, window, _| {
+                        window.on_mouse_event(
+                            move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                                if phase.capture()
+                                    && event.button == gpui::MouseButton::Left
+                                    && event.click_count == 2
+                                    && hitbox.is_hovered_at(event.position, window)
+                                {
+                                    let middle = state.read(cx).container_size() / 2.;
+                                    state.update(cx, |s, cx| s.resize_panel(0, middle, window, cx));
+                                    seed.update(cx, |pair, _| pair.reported = Some([0.5, 0.5]));
+                                    if let Some(report) = &report {
+                                        report(&[0.5, 0.5], window, cx);
+                                    }
+                                    cx.stop_propagation();
+                                }
+                            },
+                        )
+                    },
+                );
+                Some(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .map(|el| match axis {
+                            Axis::Horizontal => el.w(gpui::px(1.)).h_full(),
+                            Axis::Vertical => el.h(gpui::px(1.)).w_full(),
+                        })
+                        .child(face)
+                        .child(reset.absolute().inset_0())
+                        .into_any_element(),
+                )
+            }))
+            .on_resize(move |state, window, cx| {
+                let [left, right] = state.read(cx).sizes().as_slice() else {
+                    return;
+                };
+                let extent = *left + *right - gap;
+                if extent <= Pixels::ZERO {
+                    return;
+                }
+                let first = ((*left - half) / extent).clamp(0., 1.);
+                let mut next = [first, 1. - first];
+                if snap(
+                    &[0.5, 0.5],
+                    &mut next,
+                    0,
+                    min / extent,
+                    gpui::px(SNAP_PX) / extent,
+                ) {
+                    state.update(cx, |s, cx| {
+                        s.resize_panel(0, extent / 2. + half, window, cx)
+                    });
+                }
+                resize_seed.update(cx, |pair, _| pair.reported = Some(next));
+                if let Some(report) = &report {
+                    report(&next, window, cx);
+                }
+            });
+        for (ix, pane) in self.panes.into_iter().enumerate() {
+            let mut panel = resizable_panel()
+                .flex_basis(gpui::relative(0.))
+                .size_range(min + half..Pixels::MAX);
+            panel.style().flex_grow = Some(shares[ix]);
+            let body = div().size_full().overflow_hidden();
+            let body = match (axis, ix) {
+                (Axis::Horizontal, 0) => body.pr(half),
+                (Axis::Horizontal, _) => body.pl(half),
+                (Axis::Vertical, 0) => body.pb(half),
+                (Axis::Vertical, _) => body.pt(half),
+            };
+            group = group.child(panel.child(body.child(pane)));
+        }
+        group.into_any_element()
     }
 }
 
@@ -261,6 +362,11 @@ impl RenderOnce for SplitPane {
                 }
             },
         };
+        // Kit can redistribute a drag across multiple siblings. BenCode keeps
+        // all but the two adjacent panes fixed in larger workspaces.
+        if count == 2 {
+            return self.render_pair(normalized, window, cx);
+        }
         let seed = (self.sizes, normalized);
         let fractions = use_seeded(self.id.clone(), seed, window, cx);
         let owner = fractions.entity_id();
@@ -339,47 +445,40 @@ impl RenderOnce for SplitPane {
                     start: shares.clone(),
                     anchor: Rc::new(Cell::new(None)),
                 };
-                let line = cx.theme().colors.border;
                 let (even, report, fractions) = (
                     even_out(&shares, ix - 1),
                     on_resize.clone(),
                     fractions.clone(),
                 );
-                let divider = match self.gap {
-                    Some(gap) => gap_handle(
-                        ("divider", ix),
-                        axis,
-                        gap,
-                        held_now.is_some_and(|(at, _)| at == ix - 1),
-                        cx,
-                    ),
-                    None => handle(
-                        ("divider", ix),
-                        axis,
-                        line,
-                        held_now == Some((ix - 1, true)),
-                        cx,
-                    ),
+                let gap = self
+                    .gap
+                    .unwrap_or_else(|| cx.theme().handle_hit().to_pixels(window.rem_size()));
+                // Cards apart: a clear channel with a grip. Flush panes: a
+                // hairline, two pixels in the focus color on a snap spot.
+                let look = match self.gap {
+                    Some(_) => SashLook::Grip,
+                    None => SashLook::Line {
+                        snapped: held_now == Some((ix - 1, true)),
+                    },
                 };
-                children.push(
-                    divider
-                        .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView))
-                        // A double-click evens out the two panes.
-                        .on_click(move |event, window, cx| {
-                            if event.click_count() != 2 {
-                                return;
-                            }
-                            if let Some(report) = &report {
-                                report(&even, window, cx);
-                            }
-                            let even = even.clone();
-                            fractions.update(cx, |shares, cx| {
-                                shares.value.1 = even;
-                                cx.notify();
-                            });
-                        })
-                        .into_any_element(),
-                );
+                let held = held_now.is_some_and(|(at, _)| at == ix - 1);
+                let divider = sash(("divider", ix), axis, look, held)
+                    .on_drag(drag, |_, _, _, cx| cx.new(|_| EmptyView))
+                    // A double-click evens out the two panes.
+                    .on_click(move |event, window, cx| {
+                        if event.click_count() != 2 {
+                            return;
+                        }
+                        if let Some(report) = &report {
+                            report(&even, window, cx);
+                        }
+                        let even = even.clone();
+                        fractions.update(cx, |shares, cx| {
+                            shares.value.1 = even;
+                            cx.notify();
+                        });
+                    });
+                children.push(divider_slot(axis, gap, divider).into_any_element());
             }
             let mut cell = div()
                 .relative()
@@ -388,7 +487,7 @@ impl RenderOnce for SplitPane {
             cell.style().flex_grow = Some(shares[ix]);
             children.push(cell.child(pane).into_any_element());
         }
-        root.children(children)
+        root.children(children).into_any_element()
     }
 }
 

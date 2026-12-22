@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use bencode_ui::forms::TextInput;
+use gpui::component::input::{InputEvent, TextareaState};
 use gpui::{AppContext as _, Context, Entity, Window};
 
 use crate::app::BenCodeApp;
@@ -46,7 +46,7 @@ pub struct ChangesState {
     /// The project whose tab is open; its first while none is picked.
     pub root: Option<String>,
     pub projects: HashMap<String, ProjectChanges>,
-    pub message: Entity<TextInput>,
+    pub message: Entity<TextareaState>,
     /// The project an action is running in, and what it is.
     pub busy: Option<(String, &'static str)>,
     pub error: Option<String>,
@@ -57,10 +57,16 @@ pub struct ChangesState {
 impl ChangesState {
     pub fn new(window: &mut Window, cx: &mut Context<BenCodeApp>) -> Self {
         let message = cx.new(|cx| {
-            TextInput::new(window, cx)
-                .multi_line(2, 8)
+            TextareaState::new(window, cx)
+                .auto_grow(2, 8)
                 .placeholder("Message")
         });
+        cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify()
+            }
+        })
+        .detach();
         Self {
             root: None,
             projects: HashMap::new(),
@@ -247,8 +253,10 @@ impl BenCodeApp {
 
     /// MonoCode `commit(push)`: the staged files committed with the
     /// message, then pushed when asked.
-    pub fn bot_commit(&mut self, push: bool, cx: &mut Context<Self>) {
-        let message = self.bots.changes.message.read(cx).text().trim().to_string();
+    pub fn bot_commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.bots.changes.message.read(cx).value();
+        let message = draft.trim().to_string();
+        let handle = window.window_handle();
         if message.is_empty() {
             return;
         }
@@ -268,11 +276,14 @@ impl BenCodeApp {
                 }
                 Ok(())
             },
-            |this, cx| {
-                this.bots
-                    .changes
-                    .message
-                    .update(cx, |input, cx| input.set_text("", cx));
+            move |this, cx| {
+                // Keep edits made while git was running.
+                let field = this.bots.changes.message.clone();
+                let _ = handle.update(cx, |_, window, cx| {
+                    if field.read(cx).value() == draft {
+                        field.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
+                });
             },
             cx,
         );

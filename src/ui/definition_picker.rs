@@ -10,17 +10,16 @@ use crate::app::BenCodeApp;
 
 impl BenCodeApp {
     pub(crate) fn render_definition_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let picker = self.definition.picker.as_ref()?;
-        let items: Vec<(usize, String, String, u32)> = picker
-            .items
-            .iter()
-            .enumerate()
-            .map(|(ix, item)| (ix, item.relative.clone(), item.preview.clone(), item.line))
-            .collect();
+        // The palette restores focus and dismisses before dispatching a pick.
+        // Retain the exact snapshot that produced the displayed indices.
+        let picker = self.definition.picker.clone()?;
+        let source = picker.clone();
         let search = move |query: &str| {
             let query = query.to_lowercase();
             let mut groups: Vec<(SharedString, Vec<Choice>)> = Vec::new();
-            for (ix, file, preview, line) in &items {
+            let mut positions = std::collections::HashMap::new();
+            for (ix, item) in source.items.iter().enumerate() {
+                let (file, preview, line) = (&item.relative, &item.preview, item.line);
                 let fits = query.is_empty()
                     || file.to_lowercase().contains(&query)
                     || preview.to_lowercase().contains(&query);
@@ -28,10 +27,11 @@ impl BenCodeApp {
                     continue;
                 }
                 let choice = Choice::new(ix.to_string(), preview.clone()).note(format!("{line}"));
-                match groups.iter_mut().find(|(title, _)| title.as_ref() == file) {
-                    Some((_, choices)) => choices.push(choice),
-                    None => groups.push((file.clone().into(), vec![choice])),
-                }
+                let position = positions.entry(file.as_str()).or_insert_with(|| {
+                    groups.push((file.clone().into(), Vec::new()));
+                    groups.len() - 1
+                });
+                groups[*position].1.push(choice);
             }
             groups
         };
@@ -47,19 +47,12 @@ impl BenCodeApp {
                     }
                 },
             )
+            .source_revision(picker.generation)
             .on_open(move |value, window, cx| {
                 let opened = open.update(cx, |this, cx| {
-                    let Some(picker) = this.definition.picker.take() else {
-                        return;
-                    };
-                    let picked = value
-                        .parse::<usize>()
-                        .ok()
-                        .and_then(|ix| picker.items.get(ix));
-                    if let Some(found) = picked {
+                    if let Some(found) = picker.selected(value) {
                         this.open_definition(&picker.root, found, window, cx);
                     }
-                    cx.notify();
                 });
                 if let Err(err) = opened {
                     log::debug!("definition picked after app drop: {err:#}");

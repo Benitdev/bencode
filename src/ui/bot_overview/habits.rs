@@ -8,6 +8,7 @@ use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::forms::{Choice, Select};
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use gpui::component::{Sizable as _, input::Input};
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::*,
@@ -148,9 +149,7 @@ fn section(title: &str, fg: Hsla) -> gpui::Div {
 }
 
 fn property(label: &str, value: impl IntoElement, fg: Hsla) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .min_h(px(28.0))
         .text_size(Text::Base.px())
         .child(
@@ -179,9 +178,7 @@ impl BenCodeApp {
         };
         let preset = self.render_look_around_offer(list, cx);
         if list.is_empty() {
-            return div()
-                .flex()
-                .flex_col()
+            return gpui::component::v_flex()
                 .size_full()
                 .child(div().flex_1().min_h_0().child(empty_state(
                     OverviewTab::Habits,
@@ -224,9 +221,7 @@ impl BenCodeApp {
                 )
             })
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_4()
             .pt_1()
             .children(group("Up next today", upcoming))
@@ -234,11 +229,10 @@ impl BenCodeApp {
             .children(group(later_title, later))
             .children(preset)
             .children(self.bots.overview.habit_error.clone().map(|error| {
-                div()
-                    .px_2()
-                    .text_size(Text::Base.px())
-                    .text_color(cx.theme().colors.danger)
-                    .child(error)
+                div().px_2().child(gpui::component::alert::Alert::error(
+                    "bot-habits-error",
+                    error,
+                ))
             }))
             .into_any_element()
     }
@@ -255,9 +249,7 @@ impl BenCodeApp {
         let fg = cx.theme().colors.fg;
         let when = LOOK_AROUND.habit(0, true).schedule.label();
         Some(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_3()
                 .mx_2()
                 .p_3()
@@ -451,9 +443,7 @@ impl BenCodeApp {
             .map(|error| format!("Could not watch: {error}"));
         let recent = section("Recent runs", fg)
             .children(running.map(|since| {
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap(px(10.0))
                     .px_2()
                     .py_2()
@@ -525,9 +515,7 @@ impl BenCodeApp {
                 ),
             )
             .child(recent);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(page_header(habit.name.clone(), buttons, cx))
@@ -649,6 +637,7 @@ impl BenCodeApp {
             return div().into_any_element();
         };
         let ready = self.new_habit_ready(cx);
+        let app = cx.entity().downgrade();
         let create = div()
             .id("new-habit-create")
             .flex()
@@ -701,10 +690,10 @@ impl BenCodeApp {
                     .label("Repeats")
                     .size(ControlSize::Sm)
                     .selected(selected)
-                    .on_change(on_value(cx, |this, value, cx| {
-                        let value = value.to_string();
-                        this.set_new_habit_when(&value, cx);
-                    })),
+                    .on_change(move |value, window, cx| {
+                        let _ =
+                            app.update(cx, |this, cx| this.set_new_habit_when(value, window, cx));
+                    }),
             ));
         if trigger.is_none() && kind == ScheduleKind::Weekly {
             let days = WEEKDAYS
@@ -782,7 +771,14 @@ impl BenCodeApp {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(div().px_2().pt_3().child(form.name.clone()))
+            .child(
+                div().px_2().pt_3().child(
+                    Input::new(&form.name)
+                        .small()
+                        .accessibility_id("habit-name")
+                        .aria_label("Habit name"),
+                ),
+            )
             .child(
                 div()
                     .px_4()
@@ -795,12 +791,18 @@ impl BenCodeApp {
                             } else {
                                 "Project"
                             },
-                            form.target.clone(),
+                            Input::new(&form.target)
+                                .small()
+                                .accessibility_id("habit-target")
+                                .aria_label("Repository or project"),
                             fg,
                         ))
                         .child(property(
                             "Asked by",
-                            form.allow.clone(),
+                            Input::new(&form.allow)
+                                .small()
+                                .accessibility_id("habit-allow")
+                                .aria_label("Allowed logins"),
                             fg,
                         ))
                     })
@@ -819,9 +821,7 @@ impl BenCodeApp {
                             .child(error)
                     })),
             );
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(page_header("New habit".to_string(), vec![create], cx))

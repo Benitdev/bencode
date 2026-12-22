@@ -1,11 +1,14 @@
+use gpui::component::{
+    Disableable,
+    button::{Button as KitButton, ButtonCustomVariant, ButtonVariants},
+};
 use gpui::{
-    App, ClickEvent, DefiniteLength, ElementId, Hsla, IntoElement, MouseButton, RenderOnce, Role,
+    App, ClickEvent, DefiniteLength, ElementId, Hsla, IntoElement, MouseButton, RenderOnce,
     SharedString, Window, div, prelude::*,
 };
 
-use super::button::{ButtonVariant, ClickHandler, LoadingIcon, label_size, tone};
+use super::button::{ButtonVariant, ClickHandler, LoadingIcon, claim, label_size, tone};
 use crate::{
-    i18n,
     primitives::{FocusRing, Icon, Tooltip},
     theme::{ActiveTheme, ControlSize, Fill, IconSize, Ink, Radius, Tone as _},
 };
@@ -153,42 +156,51 @@ impl RenderOnce for IconButton {
                 .into_any_element(),
         };
 
-        div()
-            .id(self.id)
+        let tip_id = self.tooltip.is_some().then(|| (self.id.clone(), "tip"));
+        let control_name = crate::primitives::control_name(&self.id);
+        let button = KitButton::new(self.id)
+            .when_some(control_name, |control, id| control.accessibility_id(id))
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .color(bg)
+                    .foreground(tone.fg)
+                    .hover(if self.active && self.variant == ButtonVariant::Ghost {
+                        bg
+                    } else {
+                        tone.hover
+                    })
+                    .active(tone.pressed),
+            )
+            .p_0()
+            .disabled(self.disabled)
             .when_some(group, |el, group| el.group(group))
-            .role(Role::Button)
-            .aria_label(name)
-            .flex()
+            .accessibility_label(name)
             .flex_none()
-            .items_center()
-            .justify_center()
             .size(side)
-            .rounded(theme.radius(Radius::Md))
+            .map(|el| Styled::rounded(el, theme.radius(Radius::Md)))
             .bg(bg)
             .border_1()
             .border_color(tone.border)
             .child(glyph)
-            .when_some(self.tooltip, |el, text| el.tooltip(Tooltip::text(text)))
             .map(|el| {
                 if self.disabled {
                     return el
-                        .aria_description(i18n::text(cx, "state.unavailable", &[]))
                         .when(!loading, |el| el.opacity(0.45))
                         .cursor_not_allowed();
                 }
                 el.cursor_pointer()
-                    .tab_index(0)
-                    .when(
-                        !(self.active && self.variant == ButtonVariant::Ghost),
-                        |el| el.hover(|style| style.bg(tone.hover)),
-                    )
-                    .active(|style| style.bg(tone.pressed))
                     .focus_ring(cx)
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        crate::selection::claim_press(cx);
-                    })
+                    .on_mouse_down(MouseButton::Left, claim)
                     .when_some(self.on_click, |el, handler| el.on_click(handler))
-            })
+            });
+        match (tip_id, self.tooltip) {
+            (Some(id), Some(text)) => div()
+                .id(id)
+                .flex_none()
+                .tooltip(Tooltip::text(text))
+                .child(button)
+                .into_any_element(),
+            _ => button.into_any_element(),
+        }
     }
 }

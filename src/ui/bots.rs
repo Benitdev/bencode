@@ -220,9 +220,7 @@ impl BenCodeApp {
             .size_full()
             .overflow_y_scroll()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .items_center()
                     .justify_center()
                     .min_h_full()

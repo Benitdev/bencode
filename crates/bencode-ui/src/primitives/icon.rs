@@ -307,6 +307,21 @@ impl RenderOnce for Icon {
         let icon = if missing { self.broken(cx) } else { self };
         let theme = cx.theme();
         let color = icon.color.unwrap_or(theme.colors.fg);
+        // Kit icons have no group-hover hook. Render that state on the SVG itself.
+        if icon.hover.is_none() {
+            return gpui::component::Icon::empty()
+                .path(icon.path)
+                .size(theme.icon_size(icon.size))
+                .flex_none()
+                .text_color(color)
+                .when(icon.rotation.is_some() || icon.scale != 1.0, |glyph| {
+                    glyph.transform(
+                        Transformation::rotate(icon.rotation.unwrap_or(Radians(0.0)))
+                            .with_scaling(size(icon.scale, icon.scale)),
+                    )
+                })
+                .into_any_element();
+        }
         svg()
             .path(icon.path)
             .size(theme.icon_size(icon.size))
@@ -321,5 +336,6 @@ impl RenderOnce for Icon {
                         .with_scaling(size(icon.scale, icon.scale)),
                 )
             })
+            .into_any_element()
     }
 }

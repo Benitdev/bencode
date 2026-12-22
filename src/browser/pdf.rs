@@ -299,9 +299,7 @@ impl BenCodeApp {
                 .into_any_element()
         };
 
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(toolbar)

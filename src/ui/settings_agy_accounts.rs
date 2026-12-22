@@ -128,9 +128,7 @@ impl BenCodeApp {
                             .child(account.label.clone()),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap(px(10.0))
                             .min_w_0()
                             .mt(px(2.0))

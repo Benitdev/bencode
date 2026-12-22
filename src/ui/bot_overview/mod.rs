@@ -17,7 +17,7 @@ mod changes;
 mod habits;
 
 use bencode_ui::buttons::{ButtonVariant, IconButton};
-use bencode_ui::layout::resize_grip;
+use bencode_ui::layout::{SashLook, sash};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{
@@ -57,9 +57,7 @@ fn tab_icon(tab: OverviewTab, color: Hsla) -> Icon {
 /// MonoCode `EmptyState`: its icon over a line on how the tab fills,
 /// centred in the room the list would take.
 pub(super) fn empty_state(tab: OverviewTab, text: String, fg: Hsla) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
+    gpui::component::v_flex()
         .size_full()
         .min_h(px(200.0))
         .items_center()
@@ -93,40 +91,37 @@ impl BenCodeApp {
         let glass = self.glass(cx);
         let overview = &self.bots.overview;
         let resizing = overview.resizing.is_some();
+        let handle = sash::<(), gpui::EmptyView>(
+            "bot-overview-resize",
+            gpui::Axis::Horizontal,
+            SashLook::Grip,
+            resizing,
+        )
+        .tooltip(Tooltip::text("Resize overview"))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if event.click_count >= 2 {
+                    this.bots.overview.width = crate::app::bot_overview::DEFAULT_WIDTH;
+                    this.save_settings(cx);
+                } else {
+                    this.bots.overview.resizing = Some((
+                        crate::ui::scale::logical(event.position.x),
+                        this.bots.overview.width,
+                    ));
+                }
+                cx.notify();
+            }),
+        );
+        // The band straddles the middle of the gap left of the card, where the
+        // old channel was, instead of reaching into the card.
         let edge = div()
-            .id("bot-overview-resize")
-            .group("bot-overview-resize")
             .absolute()
             .top_0()
             .bottom_0()
-            .left(px(-PANEL_GAP))
-            .w(px(PANEL_GAP))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .child(resize_grip(
-                "bot-overview-resize",
-                gpui::Axis::Horizontal,
-                resizing,
-                cx,
-            ))
-            .tooltip(Tooltip::text("Resize overview"))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    if event.click_count >= 2 {
-                        this.bots.overview.width = crate::app::bot_overview::DEFAULT_WIDTH;
-                        this.save_settings(cx);
-                    } else {
-                        this.bots.overview.resizing = Some((
-                            crate::ui::scale::logical(event.position.x),
-                            this.bots.overview.width,
-                        ));
-                    }
-                    cx.notify();
-                }),
-            );
+            .left(px(-PANEL_GAP / 2.0))
+            .w_0()
+            .child(handle);
         let habit_page = (overview.tab == OverviewTab::Habits)
             .then(|| self.render_habit_route(bot, cx))
             .flatten();
@@ -166,7 +161,7 @@ impl BenCodeApp {
             .min_h_0()
             .child(
                 glass
-                    .card(div().flex().flex_col().flex_1().min_h_0(), cx)
+                    .card(gpui::component::v_flex().flex_1().min_h_0(), cx)
                     .when(!paged, |el| el.child(self.render_bot_overview_header(cx)))
                     .child(body),
             )
@@ -213,9 +208,7 @@ impl BenCodeApp {
             .h(px(40.0))
             .child(
                 div().flex().flex_1().min_w_0().items_center().pl_4().child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_0p5()
                         .ml(px(-8.0))
                         .children(tabs),
@@ -332,9 +325,7 @@ impl BenCodeApp {
             )
             .when(selected, |el| {
                 el.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_1p5()
                         .pl_1p5()
                         .child(label)
@@ -409,9 +400,7 @@ impl BenCodeApp {
                     .tooltip("Hide overview")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_bot_overview(cx))),
             );
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(header)

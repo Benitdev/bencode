@@ -17,7 +17,7 @@ use crate::{
     typography::KbdCombo,
 };
 
-fn row(item: &MenuItem, ix: usize, current: bool, cx: &App) -> Stateful<Div> {
+fn row(item: &MenuItem, ix: usize, current: bool, cx: &App) -> gpui::base::Button {
     let theme = cx.theme();
     let colors = &theme.colors;
     let fg = if item.disabled {
@@ -29,8 +29,11 @@ fn row(item: &MenuItem, ix: usize, current: bool, cx: &App) -> Stateful<Div> {
         Kind::Check(true) => (Some(IconName::Check), fg),
         _ => (item.icon, if item.disabled { fg } else { colors.fg_muted }),
     };
-    div()
-        .id(("row", ix))
+    gpui::base::Button::new(("row", ix))
+        .focusable(false)
+        .role(Role::MenuItem)
+        .accessibility_label(item.label.clone())
+        .disabled(item.disabled)
         .relative()
         .flex()
         .items_center()
@@ -113,7 +116,10 @@ pub(super) fn panel(args: PanelArgs<'_>, window: &Window, cx: &App) -> Stateful<
         .iter()
         .enumerate()
         .map(|(ix, entry)| match entry {
-            Entry::Separator => div().h_px().my_1().bg(colors.border).into_any_element(),
+            Entry::Separator => gpui::component::separator::Separator::horizontal()
+                .my_1()
+                .color(colors.border)
+                .into_any_element(),
             Entry::Item(item) => {
                 let marked = at == Some(ix);
                 let sub = matches!(item.kind, Kind::Sub(_));

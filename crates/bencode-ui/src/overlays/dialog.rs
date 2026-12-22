@@ -11,7 +11,7 @@ use crate::{
     buttons::{ButtonVariant, IconButton},
     forms::{Enter, Run},
     i18n, motion,
-    primitives::{Backdrop, FocusScope, IconName, frost, give_back, raise, take_focus},
+    primitives::{FocusScope, IconName, frost, give_back, raise, take_focus},
     theme::{ActiveTheme, Elevation, Radius, TextSize},
 };
 
@@ -121,18 +121,20 @@ impl RenderOnce for Dialog {
             .flex_col()
             .gap_1()
             .child(
-                div()
+                gpui::base::DialogTitle::new()
+                    .child(self.title)
+                    .line_height(window.text_style().line_height)
                     .text_size(theme.text_size(TextSize::Lg))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors.fg)
-                    .child(self.title),
+                    .text_color(colors.fg),
             )
             .when_some(self.detail, |heading, detail| {
                 heading.child(
-                    div()
+                    gpui::base::DialogDescription::new()
+                        .child(detail)
+                        .line_height(window.text_style().line_height)
                         .text_size(theme.text_size(TextSize::Sm))
-                        .text_color(colors.fg_muted)
-                        .child(detail),
+                        .text_color(colors.fg_muted),
                 )
             });
         let buttons: Vec<AnyElement> = self
@@ -161,16 +163,16 @@ impl RenderOnce for Dialog {
             div()
                 .id(self.id.clone())
                 .role(Role::Dialog)
-                .aria_label(title)
-                .when_some(description, |card, text| card.aria_description(text))
+                .aria_label(title.clone())
+                .when_some(description.clone(), |card, text| {
+                    card.aria_description(text)
+                })
                 .flex()
                 .flex_col()
                 .size_full()
                 .bg(colors.bg)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .justify_between()
                         .gap_4()
                         .px_6()
@@ -210,13 +212,11 @@ impl RenderOnce for Dialog {
                     .id((self.id.clone(), "body"))
                     .min_h_0()
                     .overflow_y_scroll()
-                    .child(div().flex().flex_col().gap_5().children(self.body))
+                    .child(gpui::component::v_flex().gap_5().children(self.body))
             });
             div()
                 .id(self.id.clone())
-                .role(Role::Dialog)
-                .aria_label(title)
-                .when_some(description, |card, text| card.aria_description(text))
+                .occlude()
                 .flex()
                 .flex_col()
                 .gap_5()
@@ -241,7 +241,7 @@ impl RenderOnce for Dialog {
             .into_any_element()
         } else {
             // Padding grows the box the scrim centers.
-            div()
+            gpui::base::DialogPopup::new()
                 .child(card)
                 .with_animation((self.id.clone(), "in"), arrive, |card, t| {
                     card.opacity(t).pt(motion::NUDGE * (1.0 - t))
@@ -286,14 +286,29 @@ impl RenderOnce for Dialog {
             .with_priority(1)
             .into_any_element();
         }
-        let scrim_closes = self.scrim_closes;
-        Backdrop::new((self.id, "scrim"))
-            .on_dismiss(move |window, cx| {
-                if scrim_closes {
-                    dismiss(window, cx);
-                }
+        let scrim = gpui::base::DialogBackdrop::new()
+            .size_full()
+            .bg(cx.theme().colors.backdrop)
+            .with_animation(
+                (self.id.clone(), "scrim"),
+                Animation::new(motion::duration(motion::BASE, cx))
+                    .with_easing(motion::ease_out_cubic),
+                |scrim, t| scrim.opacity(t),
+            );
+        gpui::base::Dialog::new(cx)
+            .open(true)
+            .accessibility_id(self.id.to_string())
+            .accessibility_label(title)
+            .when_some(description, |dialog, text| {
+                dialog.accessibility_description(text)
             })
-            .child(layer)
+            .focus_handle(focus)
+            // Prompt fields and nested pickers handle Enter/Escape first.
+            .close_on_escape(false)
+            .close_on_backdrop_press(self.scrim_closes)
+            .request_close(move |_, window, cx| dismiss(window, cx))
+            .backdrop(scrim)
+            .popup(layer)
             .into_any_element()
     }
 }

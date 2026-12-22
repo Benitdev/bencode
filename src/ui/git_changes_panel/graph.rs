@@ -11,15 +11,22 @@ impl BenCodeApp {
     /// MonoCode `GraphResizeSash`.
     pub(super) fn render_graph_sash(&self, cx: &Context<Self>) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
-        let dragging = self.changes_ui.graph_drag.is_some();
-        let hover = fg.fill(Fill::Strong);
-        div()
-            .id("git-graph-sash")
-            .h(px(6.0))
-            .flex_none()
-            .cursor_row_resize()
-            .when(dragging, |el| el.bg(fg.fill(Fill::Bold)))
-            .when(!dragging, |el| el.hover(move |s| s.bg(hover)))
+        // The whole 6px channel lights up, as MonoCode's sash does; no pill.
+        let look = bencode_ui::layout::SashLook::Channel {
+            extent: px(6.0),
+            hover: fg.fill(Fill::Strong),
+            held: fg.fill(Fill::Bold),
+        };
+        let held = self.changes_ui.graph_drag.is_some();
+        bencode_ui::layout::divider_slot(
+            gpui::Axis::Vertical,
+            px(6.0),
+            bencode_ui::layout::sash::<(), gpui::EmptyView>(
+                "git-graph-sash",
+                gpui::Axis::Vertical,
+                look,
+                held,
+            )
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -33,7 +40,8 @@ impl BenCodeApp {
                     }
                     this.redraw_regions(&[crate::ui::region::Region::Inspector], cx);
                 }),
-            )
+            ),
+        )
     }
 
     /// MonoCode `GitHistoryGraph`: "GRAPH" and its chevron over the rows.
@@ -61,10 +69,9 @@ impl BenCodeApp {
             }
             _ => None,
         };
-        div()
+        gpui::component::collapsible::Collapsible::new()
+            .open(open)
             .flex_none()
-            .flex()
-            .flex_col()
             .overflow_hidden()
             .mx_1p5()
             .mb_1p5()
@@ -80,6 +87,7 @@ impl BenCodeApp {
             .child(
                 div()
                     .id("git-graph-toggle")
+                    .aria_expanded(open)
                     // `flex h-7 items-center gap-1 px-3 leading-none
                     // hover:bg-content/5`, `h-full` while collapsed.
                     .flex()
@@ -124,7 +132,7 @@ impl BenCodeApp {
                     ),
             )
             .when(open, |el| {
-                el.child(scrollbar::framed(
+                el.content(scrollbar::framed(
                     "git-graph-scrollbar",
                     &self.changes_ui.graph_scroll,
                     div()

@@ -167,7 +167,7 @@ impl Tooltip {
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = (self.content)(window, cx);
-        div()
+        gpui::base::Tooltip::new("tooltip-popup")
             .pt(cx.theme().cursor_offset())
             .child(surface(content, self.fits, window, cx))
     }

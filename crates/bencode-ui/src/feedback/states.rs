@@ -65,7 +65,7 @@ pub(super) fn state_view(
             div()
                 .text_center()
                 .child(
-                    div()
+                    gpui::component::empty::EmptyTitle::new()
                         .text_size(theme.text_size(TextSize::Lg))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.fg)
@@ -73,7 +73,7 @@ pub(super) fn state_view(
                 )
                 .when_some(words.body, |text, body| {
                     text.child(
-                        div()
+                        gpui::component::empty::EmptyDescription::new()
                             .mt_1()
                             .text_size(theme.text_size(TextSize::Base))
                             .text_color(colors.fg_muted)
@@ -109,9 +109,7 @@ pub(super) fn state_view(
 /// An icon on a soft disc, the head of an empty or broken view.
 pub(super) fn disc(icon: IconName, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .justify_center()
         .size(theme.icon_size(IconSize::Xxl) + theme.icon_size(IconSize::Md))
         .rounded_full()

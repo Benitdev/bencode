@@ -142,9 +142,7 @@ impl BenCodeApp {
         let red_400: Hsla = rgb(RED_400).into();
         let invalid = dialog.error.is_some();
         // MonoCode's `label flex flex-col gap-1.5` inside a `text-[12px]` form.
-        let field = div()
-            .flex()
-            .flex_col()
+        let field = gpui::component::v_flex()
             .gap_1p5()
             .text_size(Text::Base.px())
             .line_height(relative(PREFLIGHT_LEADING))

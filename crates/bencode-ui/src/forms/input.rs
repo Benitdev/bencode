@@ -170,59 +170,248 @@ impl RenderOnce for Input {
     }
 }
 
-/// A masked field with a lock before it and an eye that shows the text.
-#[derive(IntoElement)]
-pub struct PasswordInput {
-    state: Entity<TextInput>,
-    size: ControlSize,
+/// Single-line Kit fields with windowless updates. Dropping the editor on reset also discards
+/// undo history and password visibility, even from a windowless job callback.
+pub struct KitField {
+    placeholder: SharedString,
+    placeholder_dirty: bool,
+    secret: bool,
+    limit: Option<usize>,
+    focus_pending: bool,
+    framed: bool,
+    pending: Option<SharedString>,
+    editor: Option<(
+        Entity<gpui::component::input::InputState>,
+        gpui::Subscription,
+    )>,
 }
 
-impl PasswordInput {
-    /// Build the state with `TextInput::masked`.
-    pub fn new(state: &Entity<TextInput>) -> Self {
+impl gpui::EventEmitter<super::InputEvent> for KitField {}
+
+impl KitField {
+    pub fn new(placeholder: &'static str, secret: bool) -> Self {
         Self {
-            state: state.clone(),
-            size: ControlSize::default(),
+            placeholder: placeholder.into(),
+            placeholder_dirty: false,
+            secret,
+            limit: None,
+            focus_pending: false,
+            framed: true,
+            pending: None,
+            editor: None,
         }
+    }
+
+    /// The containing row already draws the background, border and padding.
+    pub fn inline(mut self) -> Self {
+        self.framed = false;
+        self
+    }
+
+    pub fn max_len(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn request_focus(&mut self, cx: &mut gpui::Context<Self>) {
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        value: impl Into<SharedString>,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        let next = value.into();
+        if next != self.placeholder {
+            self.placeholder = next;
+            self.placeholder_dirty = true;
+            cx.notify();
+        }
+    }
+
+    pub fn value(&self, cx: &App) -> SharedString {
+        if let Some(value) = &self.pending {
+            return value.clone();
+        }
+        self.editor
+            .as_ref()
+            .map(|(editor, _)| editor.read(cx).value())
+            .unwrap_or_default()
+    }
+
+    /// Directory listings can land without a Window. Expose the latest
+    /// value immediately, then update the focused editor at the next render.
+    pub fn set_value(&mut self, value: impl Into<SharedString>, cx: &mut gpui::Context<Self>) {
+        self.pending = Some(value.into());
+        cx.notify();
+    }
+
+    pub fn clear(&mut self, cx: &mut gpui::Context<Self>) {
+        self.pending = None;
+        self.placeholder_dirty = false;
+        self.editor = None;
+        self.focus_pending = false;
+        cx.notify();
     }
 }
 
-impl RenderOnce for PasswordInput {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let masked = self.state.read(cx).is_masked();
-        let (toggle, subtle) = (self.state.clone(), cx.theme().colors.fg_subtle);
-        Input::new(&self.state)
-            .size(self.size)
-            .prefix(Icon::new(IconName::Lock).size(IconSize::Sm).color(subtle))
-            .suffix(
-                IconButton::new(
-                    ("password-eye", self.state.entity_id()),
-                    if masked {
-                        IconName::Eye
-                    } else {
-                        IconName::EyeOff
-                    },
-                )
-                .size(ControlSize::Sm)
-                .tooltip(i18n::text(
-                    cx,
-                    if masked {
-                        "input.show_password"
-                    } else {
-                        "input.hide_password"
-                    },
-                    &[],
-                ))
-                .on_click(move |_, _, cx| {
-                    toggle.update(cx, |input, cx| {
-                        let masked = input.is_masked();
-                        log::info!(
-                            "password input: {}",
-                            if masked { "shown" } else { "hidden" }
-                        );
-                        input.set_masked(!masked, cx);
-                    })
-                }),
-            )
+impl gpui::Render for KitField {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        use gpui::component::input::{Input, InputContentType, InputEvent, InputState};
+        let created = self.editor.is_none();
+        let (editor, _) = self.editor.get_or_insert_with(|| {
+            let state = cx.new(|cx| {
+                let input = InputState::new(window, cx)
+                    .placeholder(self.placeholder.clone())
+                    .masked(self.secret);
+                match self.limit {
+                    Some(max) => input.validate(move |text, _| text.chars().count() <= max),
+                    None => input,
+                }
+            });
+            let subscription = cx.subscribe(&state, |_, _, event: &InputEvent, cx| match event {
+                InputEvent::PressEnter { .. } => cx.emit(super::InputEvent::Submit),
+                InputEvent::Change => cx.emit(super::InputEvent::Changed),
+                InputEvent::Blur => cx.emit(super::InputEvent::Blur),
+                InputEvent::Focus => cx.emit(super::InputEvent::Focus),
+            });
+            (state, subscription)
+        });
+        if created {
+            self.placeholder_dirty = false;
+        } else if std::mem::take(&mut self.placeholder_dirty) {
+            let next = self.placeholder.clone();
+            editor.update(cx, |input, cx| input.set_placeholder(next, window, cx));
+        }
+        if let Some(value) = self.pending.take() {
+            editor.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        if std::mem::take(&mut self.focus_pending) {
+            editor.update(cx, |input, cx| input.focus(window, cx));
+        }
+        Input::new(editor)
+            .appearance(self.framed)
+            .when(self.secret, |input| {
+                input
+                    .content_type(InputContentType::Password)
+                    .prefix(
+                        Icon::new(IconName::Lock)
+                            .size(IconSize::Sm)
+                            .color(cx.theme().colors.fg_subtle),
+                    )
+                    .mask_toggle()
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KitField;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn pending_focus_and_unicode_limit_apply_to_the_new_editor(cx: &mut TestAppContext) {
+        use gpui::{EntityInputHandler as _, Focusable as _};
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("", false).max_len(3));
+        field.update(cx, |field, cx| {
+            field.set_placeholder("Bot", cx);
+            field.set_value("🌱é", cx);
+            field.request_focus(cx);
+        });
+        cx.run_until_parked();
+        let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            assert!(editor.read(cx).focus_handle(cx).is_focused(window));
+            editor.update(cx, |input, cx| {
+                input.replace_text_in_range(Some(3..3), "ệ", window, cx);
+                input.replace_text_in_range(Some(4..4), "z", window, cx);
+            });
+            assert_eq!(field.read(cx).value(cx).as_str(), "🌱éệ");
+        });
+    }
+
+    #[gpui::test]
+    fn folder_listing_updates_the_existing_editor(cx: &mut TestAppContext) {
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("Path", false));
+        cx.run_until_parked();
+        let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        field.update(cx, |field, cx| {
+            field.set_value("/old", cx);
+            field.set_value("/src/Việt", cx);
+            assert_eq!(field.value(cx).as_str(), "/src/Việt");
+        });
+        cx.run_until_parked();
+        editor.read_with(cx, |input, _| {
+            assert_eq!(input.value().as_str(), "/src/Việt")
+        });
+    }
+
+    #[gpui::test]
+    fn kit_field_commits_vietnamese_composition_after_an_emoji(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("Name", false));
+        cx.run_until_parked();
+        let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            editor.update(cx, |input, cx| {
+                input.set_value("🌱 ", window, cx);
+                input.replace_and_mark_text_in_range(Some(3..3), "Vie", None, window, cx);
+                input.replace_and_mark_text_in_range(None, "Việ", None, window, cx);
+                input.replace_text_in_range(None, "Việt", window, cx);
+            });
+            assert_eq!(field.read(cx).value(cx).as_str(), "🌱 Việt");
+        });
+    }
+
+    #[gpui::test]
+    fn a_reset_connection_field_discards_the_editor_and_rehides_secrets(cx: &mut TestAppContext) {
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("Token", true));
+        cx.run_until_parked();
+        let original = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            original.update(cx, |editor, cx| {
+                editor.set_masked(false, window, cx);
+                editor.set_value("sample", window, cx);
+            });
+            assert_eq!(field.read(cx).value(cx).as_str(), "sample");
+            field.update(cx, |field, cx| field.clear(cx));
+            assert!(field.read(cx).value(cx).is_empty());
+        });
+        cx.run_until_parked();
+        field.read_with(cx, |field, cx| {
+            let fresh = &field.editor.as_ref().unwrap().0;
+            assert_ne!(fresh.entity_id(), original.entity_id());
+            assert!(fresh.read(cx).context_menu_capabilities().is_masked());
+            assert!(fresh.read(cx).value().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn set_placeholder_keeps_the_live_editor_and_focus(cx: &mut TestAppContext) {
+        use gpui::Focusable as _;
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("First", false));
+        cx.run_until_parked();
+        let original = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            original.update(cx, |editor, cx| {
+                editor.set_value("hello", window, cx);
+                editor.focus(window, cx);
+            });
+            field.update(cx, |field, cx| field.set_placeholder("Second", cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let current = &field.read(cx).editor.as_ref().unwrap().0;
+            assert_eq!(current.entity_id(), original.entity_id());
+            assert!(current.read(cx).focus_handle(cx).is_focused(window));
+            assert_eq!(current.read(cx).value().as_str(), "hello");
+        });
     }
 }

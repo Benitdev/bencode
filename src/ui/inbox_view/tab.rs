@@ -289,7 +289,10 @@ impl BenCodeApp {
                     .text_size(Text::Base.px())
                     .text_color(muted)
                     .child(loading_icon(muted, cx))
-                    .child("Loading…")
+                    .child(gpui::component::live_region::LiveRegion::new(
+                        "inbox-tab-loading",
+                        "Loading…",
+                    ))
                     .into_any_element()
             }
         }

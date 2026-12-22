@@ -40,9 +40,7 @@ pub(crate) fn provider_header(
     fg: gpui::Hsla,
     action: impl IntoElement,
 ) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
+    gpui::component::h_flex()
         .gap_4()
         .px_4()
         .py(px(14.0))
@@ -231,9 +229,7 @@ impl BenCodeApp {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap(px(6.0))
                             .min_w_0()
                             .child(
@@ -264,9 +260,7 @@ impl BenCodeApp {
                             ),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap(px(10.0))
                             .min_w_0()
                             .mt(px(2.0))
@@ -353,7 +347,12 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let working = self.accounts.working.is_some();
-        let named = !self.account_editor_input.read(cx).text().trim().is_empty();
+        let named = !self
+            .account_editor_input
+            .read(cx)
+            .value(cx)
+            .trim()
+            .is_empty();
         let submit = match (adding, working) {
             (true, true) => "Waiting for browser…",
             (true, false) => "Sign in and add",

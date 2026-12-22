@@ -15,6 +15,31 @@ use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 /// `leading-relaxed`.
 const RELAXED: f32 = 1.625;
 
+/// Renders `text` as a Kit `LiveRegion` when `live_id` is set, or as a Kit
+/// `Label` otherwise, applying the exact `StyleRefinement` directly on it.
+fn live_or_label(
+    live_id: Option<gpui::ElementId>,
+    role: &'static str,
+    text: SharedString,
+    style: impl FnOnce(Div) -> Div,
+) -> AnyElement {
+    use gpui::Refineable as _;
+    let mut template = style(div());
+    let refined = std::mem::take(template.style());
+    match live_id {
+        Some(id) => {
+            let mut el = gpui::component::live_region::LiveRegion::new(id, text);
+            el.style().refine(&refined);
+            el.into_any_element()
+        }
+        None => {
+            let mut el = gpui::component::label::Label::new(text).id(role);
+            el.style().refine(&refined);
+            el.into_any_element()
+        }
+    }
+}
+
 /// MonoCode `PageHeader` over the page's groups.
 #[derive(IntoElement)]
 pub struct SettingsPage {
@@ -54,23 +79,23 @@ impl RenderOnce for SettingsPage {
                 div()
                     .pb_4()
                     .child(
-                        div()
+                        gpui::component::label::Label::new(self.title)
+                            .id("settings-page-title")
                             .text_size(Text::Title.px())
                             .line_height(relative(1.25))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(self.description.map(|text| {
-                        div()
+                        gpui::component::label::Label::new(text)
+                            .id("settings-page-description")
                             .mt(px(6.0))
                             .max_w(px(576.0))
                             .text_size(Text::Md.px())
                             .line_height(relative(RELAXED))
                             .text_color(fg.ink(Ink::Muted))
-                            .child(text)
                     })),
             )
-            .child(div().flex().flex_col().gap_8().children(self.groups))
+            .child(gpui::component::v_flex().gap_8().children(self.groups))
     }
 }
 
@@ -118,12 +143,23 @@ impl SettingsGroup {
 
     /// A line of quiet text in the card: an empty, loading or note state.
     pub fn note(self, text: impl Into<SharedString>) -> Self {
-        self.row(SettingsNote(text.into()))
+        self.row(SettingsNote {
+            text: text.into(),
+            live_id: None,
+        })
+    }
+
+    /// A line of quiet status text announced through Kit `LiveRegion`.
+    pub fn live_note(self, id: impl Into<gpui::ElementId>, text: impl Into<SharedString>) -> Self {
+        self.row(SettingsNote {
+            text: text.into(),
+            live_id: Some(id.into()),
+        })
     }
 }
 
 impl RenderOnce for SettingsGroup {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
         // `flex items-end gap-4 pb-2.5`; `text-[13px] font-semibold`; `mt-1
         // text-[12px] leading-relaxed text-content/45`; action `pb-0.5`.
@@ -137,18 +173,19 @@ impl RenderOnce for SettingsGroup {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
+                        gpui::component::label::Label::new(self.title)
+                            .id("settings-group-title")
+                            .line_height(window.text_style().line_height)
                             .text_size(Text::Md.px())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(self.title),
+                            .font_weight(FontWeight::SEMIBOLD),
                     )
                     .children(self.description.map(|text| {
-                        div()
+                        gpui::component::label::Label::new(text)
+                            .id("settings-group-description")
                             .mt_1()
                             .text_size(Text::Base.px())
                             .line_height(relative(RELAXED))
                             .text_color(fg.ink(Ink::Muted))
-                            .child(text)
                     })),
             )
             .children(self.action.map(|action| {
@@ -169,10 +206,8 @@ impl RenderOnce for SettingsGroup {
                 })
                 .child(row)
         });
-        div().flex().flex_col().child(head).child(
-            div()
-                .flex()
-                .flex_col()
+        gpui::component::v_flex().child(head).child(
+            gpui::component::v_flex()
                 .overflow_hidden()
                 .rounded(px(12.0))
                 .border_1()
@@ -187,6 +222,8 @@ impl RenderOnce for SettingsGroup {
 #[derive(IntoElement)]
 pub struct SettingsRow {
     label: SharedString,
+    live_id: Option<gpui::ElementId>,
+    live_description_id: Option<gpui::ElementId>,
     aside: Option<SharedString>,
     leading: Option<AnyElement>,
     description: Option<SharedString>,
@@ -201,6 +238,8 @@ impl SettingsRow {
     pub fn new(label: impl Into<SharedString>) -> Self {
         Self {
             label: label.into(),
+            live_id: None,
+            live_description_id: None,
             aside: None,
             leading: None,
             description: None,
@@ -209,6 +248,18 @@ impl SettingsRow {
             control_width: None,
             control_fills: false,
         }
+    }
+
+    /// Announces label changes (such as loading status) through Kit `LiveRegion`.
+    pub fn live(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.live_id = Some(id.into());
+        self
+    }
+
+    /// Announces description changes (such as connection status) through Kit `LiveRegion`.
+    pub fn live_description(mut self, id: impl Into<gpui::ElementId>) -> Self {
+        self.live_description_id = Some(id.into());
+        self
     }
 
     /// Monospace text after the label (a version, a key).
@@ -255,7 +306,7 @@ impl SettingsRow {
 }
 
 impl RenderOnce for SettingsRow {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let description_color = if self.error {
@@ -267,9 +318,7 @@ impl RenderOnce for SettingsRow {
         // `flex gap-6 px-4 py-3.5`; label `text-[13px] font-medium`; control
         // `flex min-w-0 max-w-[60%] shrink-0 flex-wrap items-center
         // justify-end gap-2`.
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_6()
             .px_4()
             .py(px(14.0))
@@ -291,14 +340,19 @@ impl RenderOnce for SettingsRow {
                                     .items_baseline()
                                     .gap_2()
                                     .min_w_0()
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(Text::Md.px())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(self.label),
-                                    )
+                                    .child(live_or_label(
+                                        self.live_id,
+                                        "settings-row-label",
+                                        self.label,
+                                        |el| {
+                                            el.line_height(window.text_style().line_height)
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(Text::Md.px())
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(fg)
+                                        },
+                                    ))
                                     .children(self.aside.map(|aside| {
                                         div()
                                             .flex_none()
@@ -309,12 +363,17 @@ impl RenderOnce for SettingsRow {
                                     })),
                             )
                             .children(self.description.map(|text| {
-                                div()
-                                    .mt_1()
-                                    .text_size(Text::Base.px())
-                                    .line_height(relative(RELAXED))
-                                    .text_color(description_color)
-                                    .child(text)
+                                live_or_label(
+                                    self.live_description_id,
+                                    "settings-row-description",
+                                    text,
+                                    |el| {
+                                        el.mt_1()
+                                            .text_size(Text::Base.px())
+                                            .line_height(relative(RELAXED))
+                                            .text_color(description_color)
+                                    },
+                                )
                             })),
                     ),
             )
@@ -353,17 +412,27 @@ impl RenderOnce for SettingsRow {
 
 /// MonoCode's `px-4 py-3.5 text-[12px] text-content/45` paragraph.
 #[derive(IntoElement)]
-struct SettingsNote(SharedString);
+struct SettingsNote {
+    text: SharedString,
+    live_id: Option<gpui::ElementId>,
+}
 
 impl RenderOnce for SettingsNote {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = cx.theme().colors.fg.ink(Ink::Muted);
+        let content: AnyElement = match self.live_id {
+            Some(id) => {
+                gpui::component::live_region::LiveRegion::new(id, self.text).into_any_element()
+            }
+            None => self.text.into_any_element(),
+        };
         div()
             .px_4()
             .py(px(14.0))
             .text_size(Text::Base.px())
             .line_height(relative(RELAXED))
-            .text_color(cx.theme().colors.fg.ink(Ink::Muted))
-            .child(self.0)
+            .text_color(color)
+            .child(content)
     }
 }
 

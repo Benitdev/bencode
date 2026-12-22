@@ -251,6 +251,26 @@ const SCENES: &[(&str, SetUp)] = &[
     // A pull request open instead, with the ticket it is named after, its
     // checks running and Review with agent.
     ("inbox-pr", |app, _, cx| select_staged_pr(app, cx)),
+    ("inbox-diff", |app, _, cx| {
+        use crate::ui::{
+            diff_viewer::{pr_doc_key, sample_review},
+            inbox_view::PrTab,
+        };
+        stage_inbox(app, cx);
+        select_staged_pr(app, cx);
+        let item = app
+            .inbox(cx)
+            .items
+            .iter()
+            .find(|item| item.key() == INBOX_PR)
+            .expect("sample PR");
+        app.diff_docs.insert(pr_doc_key(item), sample_review(cx));
+        app.inbox_state.update(cx, |inbox, cx| {
+            inbox.pr_tab = PrTab::Files;
+            cx.notify();
+        });
+        app.show_surface(Surface::Inbox, cx);
+    }),
     // Three issues picked, the open one among them: the bar under the list.
     ("inbox-picked", |app, _, cx| {
         pick_staged_issues(app, false, cx)
@@ -640,6 +660,16 @@ const SCENES: &[(&str, SetUp)] = &[
             }
         }
         cx.notify();
+    }),
+    ("ssh-form", |app, _, cx| {
+        app.close_surface(cx);
+        app.open_settings_tab(crate::ui::settings_modal::SettingsTab::Connections, cx);
+        app.remote.adding = true;
+        cx.notify();
+    }),
+    ("room-form", |app, window, cx| {
+        app.open_settings_tab(crate::ui::settings_modal::SettingsTab::Bots, cx);
+        app.open_new_room_editor(window, cx);
     }),
 ];
 

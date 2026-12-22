@@ -487,8 +487,6 @@ pub struct TranscriptUiState {
     /// (phases, thoughts, tool errors, long messages), so the transcript
     /// can make room for the row to shrink (`TranscriptView::slack`).
     pub reflow: u64,
-    /// Copy buttons showing their check.
-    pub copied: HashSet<String>,
 }
 
 impl TranscriptUiState {
@@ -1497,9 +1495,7 @@ impl BenCodeApp {
                 })
         };
         Some(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_1p5()
                 .px_4()
                 .py_1()

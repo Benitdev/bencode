@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ElementId, EntityId, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
+    ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, canvas, div, prelude::*,
 };
 
@@ -257,11 +257,10 @@ impl RenderOnce for EditorTabs {
                 let hover_fill = colors
                     .fg
                     .opacity(if theme.is_dark() { 0.05 } else { 0.045 });
-                div()
-                    .id(tab.id.clone())
-                    .role(Role::Tab)
-                    .aria_selected(on)
-                    .aria_label(tab.title.clone())
+                gpui::base::Tab::new(tab.id.clone())
+                    .selected(on)
+                    .set_position(ix + 1, self.tabs.len())
+                    .accessibility_label(tab.title.clone())
                     .when_some(tab.tooltip.clone(), |el, text| {
                         el.tooltip(Tooltip::text(text))
                     })
@@ -359,8 +358,7 @@ impl RenderOnce for EditorTabs {
             .px_2()
             .gap_1()
             .child(
-                div()
-                    .id("strip")
+                gpui::base::Tabs::new("strip")
                     .flex()
                     .flex_1()
                     .min_w_0()

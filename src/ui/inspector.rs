@@ -5,7 +5,7 @@
 //! left edge drags to resize. Whether it shows, what and how wide are kept
 //! in `settings.json`.
 
-use bencode_ui::layout::resize_grip;
+use bencode_ui::layout::{SashLook, sash};
 use gpui::{Context, InteractiveElement, IntoElement, ParentElement, Styled, div, prelude::*};
 
 use crate::app::{BenCodeApp, InspectorMode};
@@ -119,47 +119,35 @@ impl BenCodeApp {
     /// Invisible resize channel on the inspector's left edge: reveals a centered
     /// pill grip on hover or drag; a double click restores the default width.
     fn render_inspector_sash(&self, cx: &Context<Self>) -> impl IntoElement {
-        let dragging = self.inspector_resizing;
         let width = self.inspector_width;
-        div()
-            .id("inspector-resize")
-            .group("inspector-resize")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(-3.0))
-            .w(px(6.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_col_resize()
-            .child(resize_grip(
-                "inspector-resize",
-                gpui::Axis::Horizontal,
-                dragging,
-                cx,
-            ))
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    if event.click_count >= 2 {
-                        this.inspector_width = INSPECTOR_DEFAULT_WIDTH;
-                        this.save_settings(cx);
-                        cx.notify();
-                    }
-                    this.inspector_drag_x = crate::ui::scale::logical(event.position.x);
-                }),
-            )
-            .on_drag(
-                InspectorResize {
-                    start_x: 0.0,
-                    start_width: width,
-                },
-                |drag, _, _, cx| {
-                    let drag = drag.clone();
-                    cx.new(|_| drag)
-                },
-            )
+        // Straddles the inspector's left edge, as the old 6px channel did.
+        sash(
+            "inspector-resize",
+            gpui::Axis::Horizontal,
+            SashLook::Grip,
+            self.inspector_resizing,
+        )
+        .on_mouse_down(
+            gpui::MouseButton::Left,
+            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                if event.click_count >= 2 {
+                    this.inspector_width = INSPECTOR_DEFAULT_WIDTH;
+                    this.save_settings(cx);
+                    cx.notify();
+                }
+                this.inspector_drag_x = crate::ui::scale::logical(event.position.x);
+            }),
+        )
+        .on_drag(
+            InspectorResize {
+                start_x: 0.0,
+                start_width: width,
+            },
+            |drag, _, _, cx| {
+                let drag = drag.clone();
+                cx.new(|_| drag)
+            },
+        )
     }
 }
 

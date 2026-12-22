@@ -79,6 +79,7 @@ impl ActiveTheme for App {
 
 impl Theme {
     pub(crate) fn init(cx: &mut App) {
+        gpui::init(cx);
         cx.set_global(Theme {
             mode: Mode::Light,
             high_contrast: false,
@@ -95,6 +96,99 @@ impl Theme {
             reduced_motion: false,
             platform: Platform::current(),
         });
+        Self::sync_components(cx);
+    }
+
+    fn sync_components(cx: &mut App) {
+        use gpui::component::{Theme as KitTheme, ThemeMode};
+        let theme = cx.theme();
+        let mode = if theme.is_dark() {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
+        let colors = theme.colors.clone();
+        let font = theme.font_family.clone();
+        let mono = theme.mono_family.clone();
+        let radius = theme.radius(Radius::Md).to_pixels(gpui::px(16.0));
+        let radius_lg = theme.radius(Radius::Lg).to_pixels(gpui::px(16.0));
+        if KitTheme::global(cx).mode != mode {
+            KitTheme::change(mode, None, cx);
+        }
+        KitTheme::update(cx, |kit| {
+            kit.font_family = font;
+            kit.mono_font_family = mono;
+            let editor = &mut std::sync::Arc::make_mut(&mut kit.highlight_theme).style;
+            editor.editor_background = Some(colors.surface);
+            editor.editor_foreground = Some(colors.fg);
+            editor.editor_gutter_background = Some(colors.surface);
+            editor.editor_active_line = Some(colors.hover);
+            editor.editor_line_number = Some(colors.fg_subtle);
+            editor.editor_active_line_number = Some(colors.fg);
+            kit.radius = radius;
+            kit.radius_lg = radius_lg;
+            let c = &mut kit.colors;
+            // The shell paints the background, including the native glass.
+            c.background = gpui::transparent_black();
+            c.foreground = colors.fg;
+            c.muted = colors.sunken;
+            c.muted_foreground = colors.fg_muted;
+            c.border = colors.border;
+            c.input = colors.border_strong;
+            c.primary = colors.accent;
+            c.primary_hover = colors.accent_hover;
+            c.primary_foreground = colors.on_accent;
+            c.secondary = colors.surface;
+            c.secondary_foreground = colors.fg;
+            c.secondary_hover = colors.hover;
+            c.secondary_active = colors.active;
+            c.ring = colors.focus;
+            c.caret = colors.accent;
+            c.selection = colors.selection;
+            c.accent = colors.selection;
+            c.accent_foreground = colors.fg;
+            c.popover = colors.overlay;
+            c.popover_foreground = colors.fg;
+            c.link = colors.link;
+            c.danger = colors.danger;
+            c.danger_foreground = colors.on_accent;
+            c.info = colors.info;
+            c.info_foreground = colors.on_accent;
+            c.success = colors.success;
+            c.success_foreground = colors.on_accent;
+            c.warning = colors.warning;
+            c.warning_foreground = colors.on_accent;
+            c.progress_bar = colors.accent;
+            c.skeleton = colors.fg.fill(Fill::Strong);
+            c.switch = colors.border_strong;
+            c.switch_thumb = colors.on_accent;
+            c.list = gpui::transparent_black();
+            c.list_head = gpui::transparent_black();
+            c.list_even = gpui::transparent_black();
+            c.list_hover = colors.hover;
+            c.list_active = colors.selection;
+            c.list_active_border = colors.focus;
+            c.list_highlight_foreground = colors.accent;
+            // Kit's defaults are an opaque white/near-black sheet; tables sit
+            // on BenCode's glass like every other block.
+            c.table = gpui::transparent_black();
+            c.table_head = gpui::transparent_black();
+            c.table_foot = gpui::transparent_black();
+            c.table_even = gpui::transparent_black();
+            c.table_head_foreground = colors.fg_muted;
+            c.table_foot_foreground = colors.fg_muted;
+            c.table_hover = colors.hover;
+            c.table_active = colors.selection;
+            c.table_active_border = colors.focus;
+            c.table_row_border = colors.border;
+        });
+        let base = gpui::base::Theme::global_mut(cx);
+        let motion = base
+            .scrollbar
+            .motion()
+            .with_idle(std::time::Duration::from_secs(1))
+            .with_exit(std::time::Duration::from_millis(300));
+        base.scrollbar = base.scrollbar.clone().with_motion(motion);
     }
 
     pub fn mode(&self) -> Mode {
@@ -119,7 +213,7 @@ impl Theme {
         theme.mode = mode;
         theme.transition += 1;
         theme.colors = theme.target();
-        cx.refresh_windows();
+        Self::sync_components(cx);
     }
 
     /// The owner's palette for `mode`, as an edited or imported theme gives, or none to bring the built-in one back. The colors fade to it when `mode` shows. High contrast and color-blind safe charts change the built-in palettes alone.
@@ -166,7 +260,7 @@ impl Theme {
                         return false;
                     }
                     theme.colors = from.mix(&to, motion::ease_in_out_cubic(t));
-                    cx.refresh_windows();
+                    Self::sync_components(cx);
                     t < 1.0
                 });
                 if !running {
@@ -175,5 +269,44 @@ impl Theme {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use gpui::component::{Theme as KitTheme, ThemeMode};
+
+    use super::*;
+
+    #[gpui::test]
+    fn sync_components_maps_semantic_tokens_for_both_modes(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            Theme::init(cx);
+            for (mode, expected) in [
+                (Mode::Light, ThemeMode::Light),
+                (Mode::Dark, ThemeMode::Dark),
+            ] {
+                Theme::set_mode_now(mode, cx);
+                let colors = cx.theme().colors.clone();
+                let kit = KitTheme::global(cx);
+                assert_eq!(kit.mode, expected);
+                let editor = &kit.highlight_theme.style;
+                assert_eq!(editor.editor_background, Some(colors.surface));
+                assert_eq!(editor.editor_gutter_background, editor.editor_background);
+                assert_eq!(editor.editor_line_number, Some(colors.fg_subtle));
+                assert_eq!(editor.editor_active_line_number, Some(colors.fg));
+                assert_eq!(kit.colors.info, colors.info);
+                assert_eq!(kit.colors.success, colors.success);
+                assert_eq!(kit.colors.warning, colors.warning);
+                assert_eq!(kit.colors.danger, colors.danger);
+                assert_eq!(kit.colors.link, colors.link);
+                assert_eq!(kit.colors.caret, colors.accent);
+                assert_eq!(kit.colors.selection, colors.selection);
+                assert_eq!(kit.colors.progress_bar, colors.accent);
+                assert_eq!(kit.colors.skeleton, colors.fg.fill(Fill::Strong));
+                assert_eq!(kit.colors.list, gpui::transparent_black());
+            }
+        });
     }
 }

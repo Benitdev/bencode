@@ -176,9 +176,7 @@ impl RenderOnce for Calendar {
         let theme = cx.theme();
         let colors = &theme.colors;
         let cell = theme.control_height(ControlSize::Md);
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .justify_between()
             .child(
                 div()
@@ -256,8 +254,11 @@ impl RenderOnce for Calendar {
                     transparent_black()
                 };
                 let (pick, hover, on_hover) = (pick.clone(), hover.clone(), self.on_hover.clone());
-                div()
-                    .id(("day", ix))
+                gpui::base::Button::new(("day", ix))
+                    .focusable(false)
+                    .accessibility_label(date.to_string())
+                    .disabled(!open)
+                    .aria_selected(chosen)
                     .flex()
                     .items_center()
                     .justify_center()

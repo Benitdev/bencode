@@ -3,7 +3,7 @@
 //! conversation, said before it is sent rather than only after.
 
 use bencode_ui::theme::ActiveTheme;
-use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled};
 
 use crate::app::BenCodeApp;
 use crate::app::transfer::pending_transfer;
@@ -30,9 +30,7 @@ impl BenCodeApp {
         };
         let fg = cx.theme().colors.fg;
         Some(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_1p5()
                 .px_3()
                 .pb_1p5()

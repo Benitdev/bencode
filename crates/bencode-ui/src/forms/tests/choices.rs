@@ -14,12 +14,19 @@ fn release(key: &'static str, cx: &mut VisualTestContext) {
 
 struct Level {
     value: f64,
+    spectrum: bool,
 }
 
 impl Render for Level {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        Slider::new("level", self.value).on_change(move |value, _, cx| {
+        let slider = Slider::new("level", self.value);
+        let slider = if self.spectrum {
+            slider.range(-1., 1.).step(0.5).spectrum("Effort", "Medium")
+        } else {
+            slider
+        };
+        slider.on_change(move |value, _, cx| {
             view.update(cx, |view, cx| {
                 view.value = value;
                 cx.notify();
@@ -31,12 +38,45 @@ impl Render for Level {
 #[gpui::test]
 fn slider_keys_step_jump_and_reach_the_end(cx: &mut TestAppContext) {
     setup(cx);
-    let (view, cx) = cx.add_window_view(|_, _| Level { value: 10.0 });
+    let (view, cx) = cx.add_window_view(|_, _| Level {
+        value: 10.0,
+        spectrum: false,
+    });
     cx.update(|window, cx| window.focus_next(cx));
     cx.simulate_keystrokes("right pageup");
     assert_eq!(view.read_with(cx, |view, _| view.value), 21.0);
     cx.simulate_keystrokes("end");
     assert_eq!(view.read_with(cx, |view, _| view.value), 100.0);
+}
+
+#[gpui::test]
+fn spectrum_keys_follow_the_fractional_grid(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Level {
+        value: 0.,
+        spectrum: true,
+    });
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("left");
+    assert_eq!(view.read_with(cx, |view, _| view.value), -0.5);
+    cx.simulate_keystrokes("pagedown");
+    assert_eq!(view.read_with(cx, |view, _| view.value), -1.);
+    cx.simulate_keystrokes("end");
+    assert_eq!(view.read_with(cx, |view, _| view.value), 1.);
+}
+
+#[gpui::test]
+fn slider_home_and_page_down_stop_at_minimum(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Level {
+        value: 5.,
+        spectrum: false,
+    });
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("pagedown");
+    assert_eq!(view.read_with(cx, |view, _| view.value), 0.);
+    cx.simulate_keystrokes("end home");
+    assert_eq!(view.read_with(cx, |view, _| view.value), 0.);
 }
 
 struct Agree {
@@ -381,4 +421,118 @@ fn space_toggles_the_lit_row_of_a_short_multi_select(cx: &mut TestAppContext) {
         view.read_with(cx, |view, _| view.chosen.clone()),
         vec!["documentation".to_string()]
     );
+}
+
+struct Branches(Option<String>);
+
+impl Render for Branches {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        div().w(px(240.)).h(px(36.)).child(
+            Select::new(
+                "branch",
+                [
+                    Choice::new("refs/heads/main", "main"),
+                    Choice::new("refs/remotes/origin/topic", "origin/topic"),
+                ],
+            )
+            .selected(self.0.clone().unwrap_or_default())
+            .on_change(move |value, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.0 = Some(value.to_string());
+                    cx.notify();
+                });
+            })
+            .searchable(),
+        )
+    }
+}
+
+#[gpui::test]
+fn searchable_branch_picker_commits_the_ref_by_keyboard(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Branches(None));
+    cx.run_until_parked();
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    cx.simulate_input("topic");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |view, _| view.0.clone()).as_deref(),
+        Some("refs/remotes/origin/topic")
+    );
+}
+
+struct Directory;
+
+impl Render for Directory {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Select::new(
+            "directory",
+            (0..1000).map(|i| {
+                Choice::new(i.to_string(), format!("Person {i}"))
+                    .avatar("Ben Code")
+                    .note(format!("Team {i}"))
+            }),
+        )
+    }
+}
+
+#[gpui::test]
+fn long_picker_mounts_only_visible_choices_and_reveals_the_last(cx: &mut TestAppContext) {
+    setup(cx);
+    let (_, cx) = cx.add_window_view(|_, _| Directory);
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("enter");
+    release("enter", cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("picker-option-0").is_some());
+    assert!(cx.debug_bounds("picker-option-999").is_none());
+    cx.simulate_keystrokes("up");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("picker-option-999").is_some());
+    assert!(cx.debug_bounds("picker-option-0").is_none());
+}
+
+#[gpui::test]
+fn empty_filtered_multi_select_ignores_enter(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Basket {
+        selected: vec!["Apple".into()],
+        disabled: false,
+        commit_on_close: false,
+        commits: 0,
+    });
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("down z z enter escape");
+    assert_eq!(view.read_with(cx, |view, _| view.commits), 0);
+}
+
+struct Quantity(f64);
+impl Render for Quantity {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        crate::forms::NumberInput::new("qty", self.0)
+            .range(1., 3.)
+            .on_change(move |value, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.0 = value;
+                    cx.notify()
+                })
+            })
+    }
+}
+
+#[gpui::test]
+fn number_keys_step_and_clamp(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Quantity(2.));
+    cx.update(|window, cx| window.focus_next(cx));
+    cx.simulate_keystrokes("up up");
+    assert_eq!(view.read_with(cx, |view, _| view.0), 3.);
+    cx.simulate_keystrokes("down down down");
+    assert_eq!(view.read_with(cx, |view, _| view.0), 1.);
 }

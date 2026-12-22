@@ -10,8 +10,8 @@ use std::sync::Arc;
 use bencode_core::harness::HarnessKind;
 use bencode_core::harness::catalog::ModelOption;
 use bencode_core::remote::protocol::{EntryKind, EntryWire, HarnessWire, Request};
-use bencode_ui::forms::{InputEvent, TextInput};
-use gpui::{AppContext as _, Context, Entity, Window};
+use bencode_ui::forms::{ConnectionField, InputEvent};
+use gpui::{AppContext as _, Context, Entity};
 
 use crate::app::BenCodeApp;
 use crate::remote::setup::{self, Job, Purpose};
@@ -35,6 +35,7 @@ pub struct FolderDialog {
     pub machine: Option<String>,
     /// The folder listed below the path, and its subfolders.
     pub listing: Option<Listing>,
+    pub scroll: gpui::UniformListScrollHandle,
     pub loading: bool,
     pub opening: bool,
     pub error: Option<String>,
@@ -49,24 +50,41 @@ pub struct Listing {
     pub folders: Vec<String>,
 }
 
+impl Listing {
+    // Keep a slot for the empty message even when the parent is available.
+    pub fn row_count(&self) -> usize {
+        usize::from(self.parent.is_some()) + self.folders.len().max(1)
+    }
+
+    pub fn row(&self, ix: usize) -> Option<(&str, String)> {
+        if ix == 0
+            && let Some(parent) = &self.parent
+        {
+            return Some(("..", parent.clone()));
+        }
+        let name = self.folders.get(ix - usize::from(self.parent.is_some()))?;
+        Some((name, format!("{}/{name}", self.path.trim_end_matches('/'))))
+    }
+}
+
 /// What the host has, for the composer's pickers in its projects.
 #[derive(Clone, Debug, Default)]
 pub struct MachineCatalog {
     pub harnesses: Vec<HarnessWire>,
-    pub models: HashMap<HarnessKind, Vec<ModelOption>>,
+    pub models: HashMap<HarnessKind, Arc<[ModelOption]>>,
     pub loading: bool,
 }
 
 pub struct RemoteUi {
     /// Settings' Add machine form is open.
     pub adding: bool,
-    pub target_input: Entity<TextInput>,
-    pub name_input: Entity<TextInput>,
-    pub port_input: Entity<TextInput>,
+    pub target_input: Entity<ConnectionField>,
+    pub name_input: Entity<ConnectionField>,
+    pub port_input: Entity<ConnectionField>,
     /// SSH's password or passphrase, while it asks.
-    pub answer_input: Entity<TextInput>,
+    pub answer_input: Entity<ConnectionField>,
     /// The folder dialog's path field.
-    pub path_input: Entity<TextInput>,
+    pub path_input: Entity<ConnectionField>,
     pub job: Option<(Arc<Job>, JobKind)>,
     /// The machine whose Remove awaits confirmation.
     pub removing: Option<String>,
@@ -80,15 +98,13 @@ pub struct RemoteUi {
 }
 
 impl RemoteUi {
-    pub fn new(window: &mut Window, cx: &mut Context<BenCodeApp>) -> Self {
-        let input = |placeholder: &str, window: &mut Window, cx: &mut Context<BenCodeApp>| {
-            crate::app::text_input(window, cx, placeholder)
-        };
-        let target_input = input("user@my-mac-mini or an SSH alias", window, cx);
-        let name_input = input("Optional, e.g. Home Mac mini", window, cx);
-        let port_input = input("From SSH config", window, cx);
-        let answer_input = cx.new(|cx| TextInput::new(window, cx).masked());
-        let path_input = input("/home/me/code/my-app", window, cx);
+    pub fn new(cx: &mut Context<BenCodeApp>) -> Self {
+        let target_input =
+            cx.new(|_| ConnectionField::new("user@my-mac-mini or an SSH alias", false));
+        let name_input = cx.new(|_| ConnectionField::new("Optional, e.g. Home Mac mini", false));
+        let port_input = cx.new(|_| ConnectionField::new("From SSH config", false));
+        let answer_input = cx.new(|_| ConnectionField::new("", true));
+        let path_input = cx.new(|_| ConnectionField::new("/home/me/code/my-app", false));
         let subscriptions = vec![
             cx.subscribe(&target_input, Self::on_form_input),
             cx.subscribe(&name_input, Self::on_form_input),
@@ -130,7 +146,7 @@ impl RemoteUi {
 
     fn on_form_input(
         this: &mut BenCodeApp,
-        _: Entity<TextInput>,
+        _: Entity<ConnectionField>,
         event: &InputEvent,
         cx: &mut Context<BenCodeApp>,
     ) {
@@ -280,9 +296,15 @@ impl BenCodeApp {
         if self.remote.job.is_some() {
             return;
         }
-        let target = self.remote.target_input.read(cx).text().trim().to_string();
-        let name = self.remote.name_input.read(cx).text().trim().to_string();
-        let port_text = self.remote.port_input.read(cx).text().trim().to_string();
+        let target = self
+            .remote
+            .target_input
+            .read(cx)
+            .value(cx)
+            .trim()
+            .to_string();
+        let name = self.remote.name_input.read(cx).value(cx).trim().to_string();
+        let port_text = self.remote.port_input.read(cx).value(cx).trim().to_string();
         if target.is_empty() {
             return;
         }
@@ -342,7 +364,7 @@ impl BenCodeApp {
         self.remote.job = None;
         self.remote
             .answer_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         if let Some(error) = view.error {
             self.remote.error = Some(error);
             return;
@@ -380,7 +402,7 @@ impl BenCodeApp {
                     &self.remote.name_input,
                     &self.remote.port_input,
                 ] {
-                    input.update(cx, |input, cx| input.set_text("", cx));
+                    input.update(cx, |input, cx| input.clear(cx));
                 }
                 format!(
                     "{} is connected. To work on it, click + next to Projects in the project rail and choose Open folder on a machine.",
@@ -408,14 +430,14 @@ impl BenCodeApp {
         let answer = match answer {
             Some(answer) => answer.to_string(),
             None if prompt.confirm => return,
-            None => self.remote.answer_input.read(cx).text().to_string(),
+            None => self.remote.answer_input.read(cx).value(cx).to_string(),
         };
         if let Err(err) = job.answer(&prompt.id, answer) {
             self.remote.error = Some(err);
         }
         self.remote
             .answer_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         cx.notify();
     }
 
@@ -480,7 +502,7 @@ impl BenCodeApp {
                 );
                 match listed {
                     Ok(list) => {
-                        models.insert(wire.harness, list);
+                        models.insert(wire.harness, Arc::from(list));
                     }
                     // The picker keeps this computer's list for it.
                     Err(err) => log::info!("remote: {}'s models: {err}", wire.harness.label()),
@@ -523,7 +545,7 @@ impl BenCodeApp {
         });
         self.remote
             .path_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         if let Some(id) = self.remote.folder.as_ref().and_then(|f| f.machine.clone()) {
             self.browse_remote_folder(&id, None, cx);
         }
@@ -543,7 +565,7 @@ impl BenCodeApp {
         dialog.listing = None;
         self.remote
             .path_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         self.browse_remote_folder(id, None, cx);
     }
 
@@ -589,10 +611,11 @@ impl BenCodeApp {
                 match listed {
                     Ok(listing) => {
                         let path = listing.path.clone();
+                        dialog.scroll = gpui::UniformListScrollHandle::new();
                         dialog.listing = Some(listing);
                         this.remote
                             .path_input
-                            .update(cx, |input, cx| input.set_text(path, cx));
+                            .update(cx, |input, cx| input.set_value(path, cx));
                     }
                     Err(err) => dialog.error = Some(err),
                 }
@@ -615,7 +638,7 @@ impl BenCodeApp {
         let Some(machine) = dialog.machine.clone() else {
             return;
         };
-        let path = self.remote.path_input.read(cx).text().trim().to_string();
+        let path = self.remote.path_input.read(cx).value(cx).trim().to_string();
         if path.is_empty() || dialog.opening {
             return;
         }
@@ -686,7 +709,7 @@ fn listing(path: &str, entries: Vec<EntryWire>) -> Listing {
         .filter(|entry| entry.meta.kind == EntryKind::Dir || entry.meta.target_is_dir)
         .map(|entry| entry.name)
         .collect();
-    folders.sort_by_key(|name| name.to_lowercase());
+    folders.sort_by_cached_key(|name| name.to_lowercase());
     folders.truncate(MAX_FOLDERS);
     let trimmed = path.trim_end_matches('/');
     let parent = match trimmed.rsplit_once('/') {
@@ -738,5 +761,26 @@ mod tests {
         assert_eq!(list.folders, ["A", "b"]);
         assert_eq!(listing("/home", vec![]).parent.as_deref(), Some("/"));
         assert_eq!(listing("/", vec![]).parent, None);
+    }
+
+    #[test]
+    fn virtual_folder_rows_include_parent_and_empty_state() {
+        let root = listing("/", vec![entry("work", EntryKind::Dir)]);
+        assert_eq!(root.row_count(), 1);
+        assert_eq!(root.row(0), Some(("work", "/work".into())));
+        let empty = listing("/work", vec![]);
+        assert_eq!(empty.row_count(), 2);
+        assert_eq!(empty.row(0), Some(("..", "/".into())));
+        assert_eq!(empty.row(1), None);
+        let full = listing(
+            "/work/",
+            (0..=MAX_FOLDERS)
+                .map(|i| entry(&format!("{i:04}"), EntryKind::Dir))
+                .collect(),
+        );
+        assert_eq!(full.row_count(), MAX_FOLDERS + 1);
+        assert_eq!(full.row(1), Some(("0000", "/work/0000".into())));
+        assert!(full.row(MAX_FOLDERS).is_some());
+        assert!(full.row(MAX_FOLDERS + 1).is_none());
     }
 }

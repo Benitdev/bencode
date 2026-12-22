@@ -33,6 +33,9 @@ pub enum Load<T> {
     Failed(String),
 }
 
+/// Repository root and immutable commits shared with the virtual list.
+type FileHistory = (String, Arc<[FileCommit]>);
+
 /// What the line blame and File History tabs keep.
 #[derive(Default)]
 pub struct BlameState {
@@ -49,7 +52,7 @@ pub struct BlameState {
     /// Each editor's caret line (from zero) and the note it shows there.
     shown: HashMap<String, (usize, Option<String>)>,
     /// File History tabs' repository top and commits, by tab key.
-    pub histories: HashMap<String, Load<(String, Vec<FileCommit>)>>,
+    pub histories: HashMap<String, Load<FileHistory>>,
     /// The File History list's scroll, shared by its tabs.
     pub history_scroll: gpui::UniformListScrollHandle,
 }
@@ -206,9 +209,7 @@ impl BenCodeApp {
             text: text.into(),
         });
         self.blame.shown.insert(path.to_string(), next);
-        entity.update(cx, |editor, cx| {
-            editor.set_inlay_hints(hints.into_iter().collect(), cx)
-        });
+        entity.update(cx, |editor, cx| editor.set_blame(hints, cx));
     }
 
     /// The editor's text was replaced (a reload): its note went with it.
@@ -385,7 +386,7 @@ impl BenCodeApp {
         self.blame.histories.insert(key.clone(), Load::Loading);
         let task = cx.background_executor().spawn(async move {
             let root = blame::repo_of(&cwd).root;
-            blame::file_history(&cwd, &name).map(|commits| (root, commits))
+            blame::file_history(&cwd, &name).map(|commits| (root, Arc::from(commits)))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

@@ -32,7 +32,7 @@ pub struct FileDiff {
 }
 
 /// Patches bigger than this are not shown (MonoCode `tooLarge`).
-const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_PATCH_BYTES: usize = 4 * 1024 * 1024;
 /// Context wide enough to take in any whole file.
 const FULL_CONTEXT: &str = "-U2147483647";
 
@@ -44,7 +44,7 @@ pub(super) fn validate_sha(sha: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn patch(text: &str) -> FileDiff {
+pub(crate) fn patch(text: &str) -> FileDiff {
     if text.len() > MAX_PATCH_BYTES {
         return FileDiff {
             too_large: true,
@@ -158,13 +158,27 @@ pub fn file_diff(cwd: &str, path: &str, source: &DiffSource) -> Result<FileDiff>
                 Ok(diff)
             }
         }
-        DiffSource::Commit(sha) => {
-            validate_sha(sha)?;
-            let head = ["show", "--format=", "-M"];
-            let args = [&head[..], &FLAGS, &[sha.as_str(), "--", path]].concat();
-            Ok(patch(&run_git_string(cwd, &args)?))
-        }
+        DiffSource::Commit(sha) => Ok(patch(&commit_patch(cwd, path, sha)?)),
     }
+}
+
+/// Keep the original hunk coordinates and file metadata for Kit.
+pub fn commit_patch(cwd: &str, path: &str, sha: &str) -> Result<String> {
+    validate_sha(sha)?;
+    run_git_string(
+        cwd,
+        &[
+            "show",
+            "--format=",
+            "-M",
+            "--no-ext-diff",
+            "--no-color",
+            FULL_CONTEXT,
+            sha,
+            "--",
+            path,
+        ],
+    )
 }
 
 /// A picture larger than this is not shown beside its other version.

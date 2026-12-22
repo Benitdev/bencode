@@ -65,9 +65,7 @@ impl BenCodeApp {
                 check.into_any_element()
             }
         };
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap(px(10.0))
             .py(px(6.0))
             .child(div().flex_none().child(lead))
@@ -114,9 +112,7 @@ impl BenCodeApp {
                 this.set_worktree_cleanup_age(days, cx)
             }
         }));
-        let age_row = div()
-            .flex()
-            .items_center()
+        let age_row = gpui::component::h_flex()
             .justify_between()
             .gap_3()
             .child(
@@ -146,23 +142,31 @@ impl BenCodeApp {
                 list = list.child(
                     div()
                         .py(px(6.0))
-                        .text_size(Text::Base.px())
-                        .text_color(cx.theme().colors.danger)
-                        .child(format!("Could not list worktrees: {error}")),
+                        .child(gpui::component::alert::Alert::error(
+                            "worktree-cleanup-load-error",
+                            format!("Could not list worktrees: {error}"),
+                        )),
                 )
             }
             (None, None) => {
                 list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .py(px(6.0))
                         .child(crate::ui::spinner::ring(
                             bencode_ui::theme::IconSize::Md,
                             cx,
                         ))
-                        .child(quiet("Loading worktrees…".into())),
+                        .child(
+                            div()
+                                .py(px(6.0))
+                                .text_size(Text::Base.px())
+                                .text_color(fg.ink(Ink::Muted))
+                                .child(gpui::component::live_region::LiveRegion::new(
+                                    "worktree-cleanup-loading",
+                                    "Loading worktrees…",
+                                )),
+                        ),
                 )
             }
             (Some(survey), _) if survey.candidates.is_empty() => {
@@ -180,9 +184,7 @@ impl BenCodeApp {
         }
         let recent = survey.as_ref().map_or(0, |s| s.recent);
 
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .child(
                 div()
@@ -210,13 +212,10 @@ impl BenCodeApp {
                 )
             })
             .children((!cleanup.errors.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .text_size(Text::Base.px())
-                    .text_color(cx.theme().colors.danger)
-                    .children(cleanup.errors.iter().cloned())
+                gpui::component::alert::Alert::error(
+                    "worktree-cleanup-errors",
+                    cleanup.errors.join("\n"),
+                )
             }));
 
         let label = match &cleanup.run {

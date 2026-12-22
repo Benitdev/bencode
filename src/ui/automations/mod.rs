@@ -48,18 +48,14 @@ impl BenCodeApp {
             .size_full()
             .min_w_0()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_none()
                     .w(px(LIST_WIDTH))
                     .h_full()
                     .child(self.render_automation_list(cx)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()

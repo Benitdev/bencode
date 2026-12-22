@@ -8,7 +8,7 @@
 
 use bencode_ui::buttons::{Button, ButtonVariant};
 use bencode_ui::data_display::{Badge, Tone};
-use bencode_ui::forms::{Choice, Input, PasswordInput, Select, Switch};
+use bencode_ui::forms::{Choice, Select, Switch};
 use bencode_ui::overlays::Dialog;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
@@ -187,8 +187,13 @@ impl BenCodeApp {
     /// Not connected: the space, the key, Connect.
     fn render_backlog_form(&self, cx: &Context<Self>) -> SettingsGroup {
         let busy = self.backlog.busy || !self.backlog.loaded;
-        let typed = !self.backlog_space_input.read(cx).text().trim().is_empty()
-            && !self.backlog_key_input.read(cx).text().trim().is_empty();
+        let typed = !self
+            .backlog_space_input
+            .read(cx)
+            .value(cx)
+            .trim()
+            .is_empty()
+            && !self.backlog_key_input.read(cx).value(cx).trim().is_empty();
         let field = |input: AnyElement| div().w(px(FIELD_WIDTH)).child(input);
         let connect = SettingsRow::new("Access");
         let connect = match self.backlog.error.clone() {
@@ -204,9 +209,7 @@ impl BenCodeApp {
                     .description(
                         "Your space's address, like yourspace.backlog.com or yourspace.backlog.jp",
                     )
-                    .control(field(
-                        Input::new(&self.backlog_space_input).into_any_element(),
-                    )),
+                    .control(field(self.backlog_space_input.clone().into_any_element())),
             )
             .row(
                 SettingsRow::new("API key")
@@ -214,9 +217,7 @@ impl BenCodeApp {
                         "From Backlog › Personal settings › API. Saved on this Mac, in a file only \
                          your account can read.",
                     )
-                    .control(field(
-                        PasswordInput::new(&self.backlog_key_input).into_any_element(),
-                    )),
+                    .control(field(self.backlog_key_input.clone().into_any_element())),
             )
             .row(
                 connect.control(
@@ -280,7 +281,7 @@ impl BenCodeApp {
         let group = SettingsGroup::new("Backlog projects")
             .description("Projects whose open issues the Inbox lists.");
         let projects = match &self.backlog.projects {
-            None => return group.note("Loading projects…"),
+            None => return group.live_note("backlog-projects-status", "Loading projects…"),
             Some(Err(err)) => {
                 return group.row(SettingsRow::new("Could not list projects").error(err.clone()));
             }
@@ -360,9 +361,9 @@ impl BenCodeApp {
     /// Not connected: site, Atlassian email, API token, Connect + token link.
     fn render_jira_form(&self, cx: &Context<Self>) -> SettingsGroup {
         let busy = self.jira.busy || !self.jira.loaded;
-        let typed = !self.jira_site_input.read(cx).text().trim().is_empty()
-            && !self.jira_email_input.read(cx).text().trim().is_empty()
-            && !self.jira_token_input.read(cx).text().trim().is_empty();
+        let typed = !self.jira_site_input.read(cx).value(cx).trim().is_empty()
+            && !self.jira_email_input.read(cx).value(cx).trim().is_empty()
+            && !self.jira_token_input.read(cx).value(cx).trim().is_empty();
         let field = |input: AnyElement| div().w(px(FIELD_WIDTH)).child(input);
         let connect = SettingsRow::new("Access");
         let connect = match self.jira.error.clone() {
@@ -372,9 +373,7 @@ impl BenCodeApp {
                  you make in the Inbox.",
             ),
         };
-        let actions = div()
-            .flex()
-            .items_center()
+        let actions = gpui::component::h_flex()
             .gap_2()
             .child(
                 Button::new("jira-create-token", "Create API token")
@@ -395,12 +394,12 @@ impl BenCodeApp {
             .row(
                 SettingsRow::new("Jira site")
                     .description("Your site's address, like yourteam.atlassian.net")
-                    .control(field(Input::new(&self.jira_site_input).into_any_element())),
+                    .control(field(self.jira_site_input.clone().into_any_element())),
             )
             .row(
                 SettingsRow::new("Atlassian email")
                     .description("The email address of your Atlassian account")
-                    .control(field(Input::new(&self.jira_email_input).into_any_element())),
+                    .control(field(self.jira_email_input.clone().into_any_element())),
             )
             .row(
                 SettingsRow::new("API token")
@@ -408,9 +407,7 @@ impl BenCodeApp {
                         "An API token without scopes from your Atlassian account security \
                          settings. Saved on this Mac, in a file only your account can read.",
                     )
-                    .control(field(
-                        PasswordInput::new(&self.jira_token_input).into_any_element(),
-                    )),
+                    .control(field(self.jira_token_input.clone().into_any_element())),
             )
             .row(connect.control(actions))
     }
@@ -465,7 +462,7 @@ impl BenCodeApp {
                     ),
             );
         let projects = match &self.jira.projects {
-            None => return group.note("Loading projects…"),
+            None => return group.live_note("jira-projects-status", "Loading projects…"),
             Some(Err(err)) => {
                 return group.row(SettingsRow::new("Could not list projects").error(err.clone()));
             }

@@ -19,6 +19,7 @@ use bencode_ui::forms::{Choice, Select};
 use bencode_ui::menus::{DropdownMenu, Menu, MenuItem};
 use bencode_ui::primitives::{Backdrop, Icon, IconName, Tooltip, raise};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use gpui::component::{Sizable, Size, progress::Progress};
 use gpui::{
     AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::*, relative,
@@ -117,7 +118,10 @@ fn empty(text: &'static str, fg: Hsla) -> gpui::Div {
         .justify_center()
         .text_size(Text::Base.px())
         .text_color(fg.ink(Ink::Muted))
-        .child(text)
+        .child(gpui::component::live_region::LiveRegion::new(
+            "bot-settings-status",
+            text,
+        ))
 }
 
 /// A small text button: `rounded-md border border-stroke px-3 py-1.5
@@ -166,9 +170,7 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let fg = colors.fg;
         let section = self.bots.settings_section;
-        let nav = div()
-            .flex()
-            .flex_col()
+        let nav = gpui::component::v_flex()
             .flex_none()
             .gap(px(1.0))
             .w(px(NAV_WIDTH))
@@ -250,9 +252,7 @@ impl BenCodeApp {
             .child(crate::ui::frost::dialog_frost(15.0, colors.bg, cx))
             .child(nav)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -383,7 +383,11 @@ impl BenCodeApp {
                 .load_errors
                 .get(&bot.id)
                 .map_or("Loading home chat…", String::as_str);
-            model_rows.push(SettingsRow::new(status.to_string()).into_any_element());
+            model_rows.push(
+                SettingsRow::new(status.to_string())
+                    .live("bot-settings-home-chat-status")
+                    .into_any_element(),
+            );
         }
         let reset = SettingsRow::new("Reset home chat")
             .description("Start the home chat fresh. Its soul, memory and habits stay.")
@@ -410,9 +414,7 @@ impl BenCodeApp {
                 )),
             )
             .into_any_element();
-        let groups = div()
-            .flex()
-            .flex_col()
+        let groups = gpui::component::v_flex()
             .gap_7()
             .pt_7()
             .children(
@@ -447,9 +449,7 @@ impl BenCodeApp {
                     .child("General"),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .items_center()
                     .pb_6()
                     .pt_4()
@@ -461,9 +461,10 @@ impl BenCodeApp {
                 div()
                     .pt_2()
                     .px_1()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger)
-                    .child(err)
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-settings-reset-error",
+                        err,
+                    ))
             }));
         crate::ui::scrollbar::Scrolled::new("bot-settings-general-scrollbar", page)
             .into_any_element()
@@ -808,9 +809,7 @@ impl BenCodeApp {
         };
         div()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .child(title("Body"))
                     .child(shuffle),
@@ -1052,9 +1051,10 @@ impl BenCodeApp {
                 div()
                     .px_4()
                     .pt_2()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger)
-                    .child(err)
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-settings-soul-error",
+                        err,
+                    ))
             });
         let body = div()
             .id("bot-settings-soul")
@@ -1065,9 +1065,7 @@ impl BenCodeApp {
             .child(field)
             .children(conflict)
             .children(error);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .child(page_header("Soul", None, fg))
             .child(crate::ui::scrollbar::Scrolled::new(
@@ -1091,7 +1089,7 @@ impl BenCodeApp {
                 .variant(ButtonVariant::Ghost)
                 .tooltip("Add memory")
                 .disabled(adding)
-                .on_click(cx.listener(|this, _, window, cx| this.start_adding_memory(window, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.start_adding_memory(cx)))
                 .into_any_element()
         });
         let editing = match &state.memory_edit {
@@ -1134,18 +1132,17 @@ impl BenCodeApp {
             .px_2()
             .py_2()
             .child(list);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .size_full()
             .child(page_header("Memory", add, fg))
             .children(state.memory_error.clone().map(|err| {
                 div()
                     .px_4()
                     .py_2()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger)
-                    .child(err)
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-settings-memory-error",
+                        err,
+                    ))
             }))
             .child(crate::ui::scrollbar::Scrolled::new(
                 "bot-settings-memory-scrollbar",
@@ -1207,8 +1204,8 @@ impl BenCodeApp {
                     .py_2()
                     .when(!struck, |el| {
                         el.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.start_editing_memory(click_fact.clone(), window, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_editing_memory(click_fact.clone(), cx)
                             }))
                     })
                     .child(fact_icon(struck, fg))
@@ -1250,8 +1247,8 @@ impl BenCodeApp {
                     .when(!struck, |el| {
                         el.child(
                             action(("bot-fact-edit", ix), IconName::Pencil, "Edit".into())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.start_editing_memory(edit_fact.clone(), window, cx)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.start_editing_memory(edit_fact.clone(), cx)
                                 })),
                         )
                     })
@@ -1273,9 +1270,7 @@ impl BenCodeApp {
     /// Enter or leaving the field saves, Escape closes it as it was.
     fn render_fact_editor(&self, cx: &Context<Self>) -> AnyElement {
         let fg = cx.theme().colors.fg;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap(px(10.0))
             .rounded(px(6.0))
             .bg(fg.fill(Fill::Hover))
@@ -1338,19 +1333,13 @@ fn memory_gauge(memory: &str, cx: &Context<BenCodeApp>) -> impl IntoElement {
         .line_height(px(16.0))
         .text_color(fg.ink(Ink::Muted))
         .child(
-            div()
+            Progress::new("bot-memory-budget")
+                .accessibility_label("Bot memory budget used")
+                .value(share * 100.0)
+                .color(tone)
+                .with_size(Size::Size(px(4.0)))
                 .flex_1()
-                .h(px(4.0))
-                .overflow_hidden()
-                .rounded_full()
-                .bg(fg.fill(Fill::Selected))
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(share.clamp(0.0, 1.0)))
-                        .rounded_full()
-                        .bg(tone),
-                ),
+                .bg(fg.fill(Fill::Selected)),
         )
         .child(div().flex_none().child(budget.label()))
 }

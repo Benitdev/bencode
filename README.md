@@ -191,7 +191,7 @@ BenCode drives the agent CLIs over stdio and reads what they stream: JSON lines,
 
 |  |  |
 | :--- | :--- |
-| **No browser engine** | Rust and Zed's [GPUI](https://www.gpui.rs/) with BenCode's own components (`crates/bencode-ui`, adapted from [Ely GPUI Components](https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components)). No Electron, no Chromium; Metal draws the app. The one web view is the page in an in-app browser tab or a bot's visual artifact. |
+| **No browser engine** | Rust and [GPUI Kit](https://github.com/longbridge/gpui-kit) with BenCode's own theme and controls (`crates/bencode-ui`, adapted from [Ely GPUI Components](https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components)). No Electron, no Chromium; Metal draws the app. The one web view is the page in an in-app browser tab or a bot's visual artifact. |
 | **Fast and small** | The targets are a sub-50ms start and about 30MB of RAM. |
 | **Local-first** | Threads, notes, checkpoints and account profiles stay on your Mac, in BenCode's own folder. |
 | **No extra cost** | BenCode adds no API keys and no tokens. It runs the CLIs you are already signed in to. |
@@ -294,8 +294,8 @@ cd bencode
 cargo run
 ```
 
-You need a recent stable **Rust** (2024 edition) and the Xcode Command Line
-Tools. The first build takes a few minutes because GPUI has to compile.
+Install **Rust** with rustup and the Xcode Command Line Tools.
+`rust-toolchain.toml` selects Rust 1.100.1 for GPUI Kit. The first build takes a few minutes because GPUI has to compile.
 
 Optionally, [kache](https://github.com/kunobi-ninja/kache) caches compiled
 crates across worktrees and branches (CI uses it too), so a second worktree or
@@ -343,8 +343,8 @@ bencode/
 ├── scripts/             launch benchmark, bencode-ui's closure
 ├── site/                landing page (GitHub Pages)
 ├── tests/               recorded CLI fixtures and executable repo invariants (`repo_invariants.rs`)
-├── vendor/gpui-pre-apple/  GPUI's Metal renderer with the backdrop blur
-├── vendor/gpui-pre-macos/  GPUI's macOS windows, with the browser's cutouts
+├── vendor/gpui_platform_apple/  GPUI's Metal renderer with the backdrop blur
+├── vendor/gpui_platform_macos/  GPUI's macOS windows, with the browser's cutouts
 └── src/
     ├── main.rs          window, theme, keymap
     ├── app.rs           BenCodeApp: the app's state
@@ -392,8 +392,8 @@ A few core principles:
 | Layer | Technology |
 | :--- | :--- |
 | Language | Rust (2024 edition) |
-| UI | Zed's [GPUI](https://www.gpui.rs/) (`gpui-pre` 0.3.14), its Metal renderer vendored |
-| Components | `crates/bencode-ui`, adapted from [Ely GPUI Components](https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components) |
+| UI | Zed's [GPUI](https://www.gpui.rs/) 0.3.0 via [GPUI Kit](https://github.com/longbridge/gpui-kit) 1.1.0, its Metal renderer vendored |
+| Components | GPUI Component 1.1.0 with BenCode’s theme and controls in `crates/bencode-ui`, adapted from [Ely GPUI Components](https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components) |
 | Database | SQLite via `rusqlite` (bundled) |
 | Agent processes | Tokio |
 | Time, hashing, JSON | `jiff`, `sha2`, `serde_json` |

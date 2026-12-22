@@ -3,10 +3,10 @@ use std::rc::Rc;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ElementId, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*, rems,
+    ScrollHandle, SharedString, Styled, Window, div, prelude::*, rems,
 };
 
-use super::button::label_size;
+use super::button::{claim, label_size};
 use crate::{
     layout::{measure_width, on_axis, reveal_when_focused, text_width},
     motion::{self, Axis, Marker, glide, measure_item, measure_origin, slide},
@@ -166,11 +166,13 @@ impl RenderOnce for SegmentedControl {
                     label.clone()
                 };
                 let (change, measure) = (self.on_change.clone(), state.clone());
-                let segment = div()
-                    .id(("segment", ix))
+                // The styled Kit button applies a second text size and gap inside
+                // its label. Keep the same metrics here and in natural().
+                let segment = gpui::base::Button::new(("segment", ix))
                     .role(Role::RadioButton)
                     .aria_toggled(on.into())
-                    .aria_label(spoken)
+                    .line_height(window.text_style().line_height)
+                    .accessibility_label(spoken)
                     .relative()
                     .flex()
                     .flex_auto()
@@ -195,10 +197,7 @@ impl RenderOnce for SegmentedControl {
                     .cursor_pointer()
                     .track_focus(&focus)
                     .focus_ring(cx)
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        crate::selection::claim_press(cx);
-                    })
+                    .on_mouse_down(MouseButton::Left, claim)
                     .on_click(move |_, window, cx| {
                         if on {
                             return;
@@ -211,22 +210,21 @@ impl RenderOnce for SegmentedControl {
                     .when_some(icon, |segment, icon| {
                         segment.child(Icon::new(icon).size(icon_size).color(fg))
                     })
-                    .when(compact, |segment| {
-                        segment.tooltip(Tooltip::text(label.clone()))
-                    })
                     .when(!label.is_empty() && !compact, |segment| {
                         segment.child(
                             div()
                                 .min_w_0()
                                 .debug_selector(move || format!("segment-label {labeled}"))
-                                .child(Ellipsis::new(label)),
+                                .child(Ellipsis::new(label.clone())),
                         )
                     });
                 div()
+                    .id((self.id.clone(), format!("segment-wrap-{ix}")))
                     .relative()
                     .flex()
                     .flex_auto()
                     .min_w_0()
+                    .when(compact, |el| el.tooltip(Tooltip::text(label)))
                     .child(segment)
                     .child(measure_item(measure, ix, Axis::Horizontal))
                     .child(reveal)

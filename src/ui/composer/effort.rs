@@ -60,9 +60,7 @@ impl BenCodeApp {
             .gap(px(6.0))
             .rounded(px(8.0))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .justify_between()
                     .gap_2()
                     .text_size(Text::Md.px())

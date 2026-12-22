@@ -96,7 +96,7 @@ use std::collections::HashMap;
 use crate::ui::composer::mcp_tags::McpTag;
 use crate::ui::composer::mentions::MentionIndex;
 use crate::ui::composer::{ComposerPopover, TokenPicker};
-use bencode_ui::forms::{InputEvent, TextInput};
+use bencode_ui::forms::{InputEvent, KitField, TextInput};
 use bencode_ui::primitives::FocusScope;
 use bencode_ui::theme::ActiveTheme;
 use gpui::{
@@ -280,12 +280,12 @@ pub struct BenCodeApp {
     pub jira: jira::JiraState,
     /// Settings › Integrations: the `gh` accounts and each project's.
     pub github: github_accounts::GithubAccountsState,
-    pub backlog_space_input: Entity<TextInput>,
-    pub backlog_key_input: Entity<TextInput>,
+    pub backlog_space_input: Entity<bencode_ui::forms::ConnectionField>,
+    pub backlog_key_input: Entity<bencode_ui::forms::ConnectionField>,
     pub backlog_disconnect_open: bool,
-    pub jira_site_input: Entity<TextInput>,
-    pub jira_email_input: Entity<TextInput>,
-    pub jira_token_input: Entity<TextInput>,
+    pub jira_site_input: Entity<bencode_ui::forms::ConnectionField>,
+    pub jira_email_input: Entity<bencode_ui::forms::ConnectionField>,
+    pub jira_token_input: Entity<bencode_ui::forms::ConnectionField>,
     pub jira_disconnect_open: bool,
     /// The Inbox list's focus, for its ↑/↓ keys.
     pub inbox_focus: gpui::FocusHandle,
@@ -321,6 +321,7 @@ pub struct BenCodeApp {
     pub skill_name_input: Entity<TextInput>,
     pub mcp_tags: std::rc::Rc<std::cell::RefCell<std::sync::Arc<Vec<McpTag>>>>,
     pub model_picker_index: usize,
+    pub model_scroll: gpui::UniformListScrollHandle,
     pub favorite_models: Vec<String>,
     /// MonoCode's sidebar folders, per project.
     pub session_folders: std::collections::BTreeMap<String, Vec<session_folders::SessionFolder>>,
@@ -492,11 +493,11 @@ pub struct BenCodeApp {
     pub accounts: accounts::AccountsState,
     pub agy_accounts: agy_accounts::AgyAccountsState,
     /// The Add account form's name field.
-    pub account_name_input: Entity<TextInput>,
+    pub account_name_input: Entity<KitField>,
     /// Settings › Accounts' name field, for adding and renaming.
-    pub account_editor_input: Entity<TextInput>,
+    pub account_editor_input: Entity<KitField>,
     /// The code a provider's sign-in page shows, pasted back to its CLI.
-    pub login_code_input: Entity<TextInput>,
+    pub login_code_input: Entity<KitField>,
     pub file_tree: crate::ui::file_tree::FileTreeState,
     /// The Explorer's inline name field (MonoCode `NameRow`).
     pub file_dialog_input: Entity<TextInput>,
@@ -519,7 +520,7 @@ pub struct BenCodeApp {
     /// Settings › Worktrees: the open "Clean up worktrees" dialog.
     pub worktree_cleanup: Option<worktree_cleanup::WorktreeCleanup>,
     /// The "New branch name" field of `worktree_creation`.
-    pub worktree_branch_input: Entity<TextInput>,
+    pub worktree_branch_input: Entity<KitField>,
     pub rename_input: Entity<TextInput>,
     /// Root focus scope; bencode-ui overlays hand focus back to it.
     pub focus_handle: gpui::FocusHandle,
@@ -697,13 +698,13 @@ impl BenCodeApp {
         });
         let search_input = text_input(window, cx, "Search conversations...");
         let rename_input = text_input(window, cx, "");
-        let worktree_branch_input = text_input(window, cx, "feature/my-task");
+        let worktree_branch_input = cx.new(|_| KitField::new("feature/my-task", false));
         let link_input = text_input(window, cx, "https://github.com/owner/repo/pull/123");
         let rail_ui = crate::ui::rail::RailUi::new(window, cx);
         let file_dialog_input = text_input(window, cx, "");
-        let account_name_input = text_input(window, cx, "Work or Personal");
-        let account_editor_input = text_input(window, cx, "Work or Personal");
-        let login_code_input = text_input(window, cx, "Paste code");
+        let account_name_input = cx.new(|_| KitField::new("Work or Personal", false).inline());
+        let account_editor_input = cx.new(|_| KitField::new("Work or Personal", false).inline());
+        let login_code_input = cx.new(|_| KitField::new("Paste code", false).inline());
         let name_keys_input = file_dialog_input.clone();
         let rename_keys_input = rename_input.clone();
         let model_search_input = text_input(window, cx, "Search models");
@@ -728,13 +729,16 @@ impl BenCodeApp {
         };
         let backlog_estimate_input = hours_input(window, cx);
         let backlog_actual_input = hours_input(window, cx);
-        let backlog_space_input = text_input(window, cx, "yourspace.backlog.com");
+        let backlog_space_input =
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("yourspace.backlog.com", false));
         let backlog_key_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("API key").masked());
-        let jira_site_input = text_input(window, cx, "yourteam.atlassian.net");
-        let jira_email_input = text_input(window, cx, "you@example.com");
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("API key", true));
+        let jira_site_input =
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("yourteam.atlassian.net", false));
+        let jira_email_input =
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("you@example.com", false));
         let jira_token_input =
-            cx.new(|cx| TextInput::new(window, cx).placeholder("API token").masked());
+            cx.new(|_| bencode_ui::forms::ConnectionField::new("API token", true));
         let skill_name_input = text_input(window, cx, "skill-name");
         let skill_keys_input = skill_name_input.clone();
         let find_input = text_input(window, cx, "Find in conversation");
@@ -1562,6 +1566,7 @@ impl BenCodeApp {
             skill_name_input,
             mcp_tags,
             model_picker_index: 0,
+            model_scroll: gpui::UniformListScrollHandle::new(),
             favorite_models: Vec::new(),
             session_folders: Default::default(),
             recent_models: Vec::new(),
@@ -1693,7 +1698,7 @@ impl BenCodeApp {
             rail_ui,
             bots: bots::BotsState::new(window, bot_chat_search_input, cx),
             rooms: rooms::RoomsState::default(),
-            remote: remote::RemoteUi::new(window, cx),
+            remote: remote::RemoteUi::new(cx),
             remote_runs: Vec::new(),
             theme_preference: Default::default(),
             claude_hooks_disabled: false,

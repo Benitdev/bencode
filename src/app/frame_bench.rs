@@ -6,8 +6,8 @@
 //! first draw), and every frame of a fling from the end of the longest
 //! thread to its start and back.
 //!
-//! With a fresh scratch HOME, set BENCODE_FRAME_BENCH_CASE to `markdown`
-//! or `transcript` for isolated synthetic cases.
+//! With a fresh scratch HOME, set BENCODE_FRAME_BENCH_CASE to `markdown`,
+//! `transcript`, `commands`, `shimmer`, `explorer` or `explorer-edit` for isolated synthetic cases.
 //!
 //! Run it on a copy of the data folder (a scratch `HOME`, see AGENTS.md):
 //! it changes the layout as it goes and saves it. The launch jobs that
@@ -270,8 +270,15 @@ fn step_runner(_: &mut BenCodeApp, cx: &mut Context<BenCodeApp>) {
     cx.defer(|cx| {
         for window in cx.windows() {
             let runner = window
-                .downcast::<crate::ui::window_root::WindowRoot>()
-                .and_then(|root| root.read(cx).ok().map(|root| root.runner.entity_id()));
+                .downcast::<gpui::component::Root>()
+                .and_then(|root| root.read(cx).ok())
+                .and_then(|root| {
+                    root.view()
+                        .clone()
+                        .downcast::<crate::ui::window_root::WindowRoot>()
+                        .ok()
+                })
+                .map(|view| view.read(cx).runner.entity_id());
             if let Some(runner) = runner {
                 cx.notify(runner);
             }
@@ -724,6 +731,57 @@ fn millis(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
+/// Move through the real catalog without running a command or indexing files.
+async fn commands(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+    this.update(cx, |app, cx| {
+        app.quick_open.open = true;
+        app.quick_open_input
+            .update(cx, |input, cx| input.set_text(">", cx));
+        cx.notify();
+    })?;
+    settle(cx).await?;
+    let mut samples = Vec::with_capacity(frames());
+    for _ in 0..frames() {
+        let moved = this.update(cx, |app, cx| {
+            let before = app.quick_open.active;
+            app.quick_open_key("down", cx);
+            app.quick_open.active != before
+        })?;
+        anyhow::ensure!(moved, "command selection did not move");
+        samples.push(draw(cx)?);
+    }
+    print_frames("Command palette arrow navigation", samples);
+    Ok(())
+}
+
+/// Exercise the real status line without starting a harness.
+async fn shimmer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
+    this.update(cx, |app, cx| {
+        let id = app.create_session_row(&app.current_cwd.clone(), cx);
+        let session = app.sessions.iter_mut().find(|s| s.id == id)?;
+        session
+            .blocks
+            .push(Arc::new(crate::db::Block::new("1", "user", "Check status")));
+        app.open_session(id, cx);
+        stage_runs(app, cx);
+        cx.notify();
+        Some(())
+    })?
+    .ok_or_else(|| anyhow::anyhow!("missing benchmark thread"))?;
+    settle(cx).await?;
+    anyhow::ensure!(
+        crate::ui::marks::has_animated_label(),
+        "no animated label in view"
+    );
+    let mut took = Vec::with_capacity(frames());
+    for _ in 0..frames() {
+        this.update(cx, |app, cx| app.step_marks(cx))?;
+        took.push(draw(cx)?);
+    }
+    print_frames("Running thread with ShimmerText", took);
+    Ok(())
+}
+
 /// A repeatable conversation without importing history or starting an agent.
 async fn transcript(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
     use crate::db::Block;
@@ -842,11 +900,98 @@ async fn markdown(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) ->
     Ok(())
 }
 
+/// Exercise both Explorer panes without listing a real repository.
+async fn explorer(
+    this: &WeakEntity<BenCodeApp>,
+    editing: bool,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    use crate::project_search::{SearchMatch, SearchResult};
+    use crate::ui::file_tree::FsEntry;
+    let root = std::env::temp_dir()
+        .join("bencode-synthetic-explorer")
+        .to_string_lossy()
+        .into_owned();
+    let scroll = this.update(cx, |app, cx| {
+        app.current_cwd = root.clone();
+        app.file_tree.root = root;
+        app.file_tree.dir_cache.insert(
+            String::new(),
+            (0..if editing { 1500 } else { 20000 })
+                .map(|i| {
+                    let name = format!("module_{i}.rs");
+                    FsEntry {
+                        rel_path: name.clone(),
+                        name,
+                        is_dir: false,
+                        ignored: false,
+                    }
+                })
+                .collect(),
+        );
+        app.show_inspector(InspectorMode::Files, cx);
+        if editing {
+            app.file_tree.edit = Some(crate::ui::file_tree::TreeEdit::Rename {
+                path: "module_0.rs".into(),
+                is_dir: false,
+            });
+            app.file_tree.op_error = Some("Synthetic operation failed. ".repeat(6));
+        }
+        cx.notify();
+        app.file_tree.scroll.clone()
+    })?;
+    if editing {
+        return measure_explorer_scroll("Explorer (1500 files, rename and error)", scroll, cx)
+            .await;
+    }
+    measure_explorer_scroll("Explorer (20000 files)", scroll, cx).await?;
+    let scroll = this.update(cx, |app, cx| {
+        let search = &mut app.project_search;
+        search.open = true;
+        search.searched.query = "needle".into();
+        search.set_result(SearchResult {
+            matches: (0..500)
+                .map(|i| SearchMatch {
+                    relative: format!("src/module_{}.rs", i / 3),
+                    line: i + 1,
+                    column: 1,
+                    preview: "needle in a haystack".into(),
+                })
+                .collect(),
+            truncated: true,
+        });
+        let scroll = search.scroll.clone();
+        cx.notify();
+        scroll
+    })?;
+    measure_explorer_scroll("Project search (500 matches)", scroll, cx).await
+}
+
+async fn measure_explorer_scroll(
+    name: &str,
+    scroll: gpui::ScrollHandle,
+    cx: &mut AsyncWindowContext,
+) -> Result<()> {
+    settle(cx).await?;
+    anyhow::ensure!(scroll.bounds().size.width > px(0.), "{name} missing");
+    let mut samples = Vec::new();
+    for _ in 0..frames() {
+        samples.push(scroll_frame(cx, scroll.bounds().center(), 64.)?);
+    }
+    anyhow::ensure!(scroll.offset().y < px(0.), "{name} did not scroll");
+    print_frames(name, samples);
+    Ok(())
+}
+
 async fn run(this: WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> Result<()> {
     cx.update(|window, _| window.resize(size(px(WINDOW.0), px(WINDOW.1))))?;
     cx.background_executor().timer(SETTLE).await;
     match std::env::var("BENCODE_FRAME_BENCH_CASE").as_deref() {
+        Ok("explorer") => return explorer(&this, false, cx).await,
+        Ok("explorer-edit") => return explorer(&this, true, cx).await,
         Ok("markdown") => return markdown(&this, cx).await,
+        Ok("commands") => return commands(&this, cx).await,
+        Ok("shimmer") => return shimmer(&this, cx).await,
         Ok("transcript") => return transcript(&this, cx).await,
         _ => {}
     }

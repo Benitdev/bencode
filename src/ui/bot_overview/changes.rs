@@ -105,7 +105,10 @@ impl BenCodeApp {
                 .p_4()
                 .text_size(Text::Base.px())
                 .text_color(fg.ink(Ink::Muted))
-                .child("Loading…")
+                .child(gpui::component::live_region::LiveRegion::new(
+                    "bot-changes-loading",
+                    "Loading…",
+                ))
                 .into_any_element(),
             Some(project) if !project.repo => empty_state(
                 OverviewTab::Changes,
@@ -114,17 +117,21 @@ impl BenCodeApp {
             ),
             Some(project) => self.render_bot_project_commit(project, cx),
         };
-        let notice = changes
-            .error
-            .clone()
-            .map(|err| (err, colors.danger))
-            .or_else(|| {
-                changes
-                    .status
-                    .clone()
-                    .map(|text| (text, fg.ink(Ink::Secondary)))
-            })
-            .map(|(text, color)| {
+        let notice = if let Some(err) = changes.error.clone() {
+            Some(
+                div()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(fg.opacity(STROKE))
+                    .px_4()
+                    .py_2()
+                    .child(gpui::component::alert::Alert::error(
+                        "bot-changes-error",
+                        err,
+                    )),
+            )
+        } else {
+            changes.status.clone().map(|text| {
                 div()
                     .flex_none()
                     .border_t_1()
@@ -132,12 +139,14 @@ impl BenCodeApp {
                     .px_4()
                     .py_2()
                     .text_size(Text::Base.px())
-                    .text_color(color)
-                    .child(text)
-            });
-        div()
-            .flex()
-            .flex_col()
+                    .text_color(fg.ink(Ink::Secondary))
+                    .child(gpui::component::live_region::LiveRegion::new(
+                        "bot-changes-status",
+                        text,
+                    ))
+            })
+        };
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(tabs)
@@ -158,18 +167,18 @@ impl BenCodeApp {
         let busy = changes.busy.is_some();
         let staged = &project.status.staged;
         let unstaged = &project.status.unstaged;
-        let has_message = !changes.message.read(cx).text().trim().is_empty();
+        let has_message = !changes.message.read(cx).value().trim().is_empty();
         let can_commit = !staged.is_empty() && has_message && !busy;
         let sync = &project.sync;
         let branch = sync
             .branch
             .clone()
             .unwrap_or_else(|| project.status.branch.clone());
-        let mut actions = div().flex().items_center().gap_2().mt_2().child(
+        let mut actions = gpui::component::h_flex().gap_2().mt_2().child(
             Button::new("bot-commit", "Commit")
                 .size(ControlSize::Sm)
                 .disabled(!can_commit)
-                .on_click(cx.listener(|this, _, _, cx| this.bot_commit(false, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.bot_commit(false, window, cx))),
         );
         if can_push(sync) {
             actions = actions.child(
@@ -177,7 +186,7 @@ impl BenCodeApp {
                     .size(ControlSize::Sm)
                     .variant(ButtonVariant::Outline)
                     .disabled(!can_commit)
-                    .on_click(cx.listener(|this, _, _, cx| this.bot_commit(true, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.bot_commit(true, window, cx))),
             );
         }
         let push_label = if can_sync(sync) {
@@ -211,9 +220,7 @@ impl BenCodeApp {
             .border_b_1()
             .border_color(fg.opacity(STROKE))
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1p5()
                     .mb_2()
                     .text_size(Text::Sm.px())
@@ -234,7 +241,12 @@ impl BenCodeApp {
                     .text_size(Text::Md.px())
                     .line_height(px(20.0))
                     .text_color(fg)
-                    .child(changes.message.clone()),
+                    .child(
+                        gpui::component::input::Textarea::new(&changes.message)
+                            .appearance(false)
+                            .accessibility_id("bot-commit-message")
+                            .aria_label("Commit message"),
+                    ),
             )
             .child(actions);
         let list = if staged.is_empty() && unstaged.is_empty() {
@@ -263,9 +275,7 @@ impl BenCodeApp {
             .overflow_y_scroll()
             .py_1()
             .child(list);
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(commit_box)

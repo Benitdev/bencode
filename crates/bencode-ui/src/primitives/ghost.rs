@@ -1,6 +1,6 @@
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, SharedString, Styled,
-    Window, div, prelude::*,
+    Window, prelude::*,
 };
 
 use super::{Icon, IconName};
@@ -21,9 +21,7 @@ impl DragGhost {
 impl Render for DragGhost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .px_2()
             .py_1()

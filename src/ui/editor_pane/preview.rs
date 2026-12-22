@@ -221,6 +221,7 @@ impl BenCodeApp {
             .id(SharedString::from(format!(
                 "file-preview-properties:{path}"
             )))
+            .aria_expanded(open)
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -249,7 +250,8 @@ impl BenCodeApp {
                     this.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
                 });
             });
-        div()
+        gpui::component::collapsible::Collapsible::new()
+            .open(open)
             .mb(px(24.0))
             .rounded(px(8.0))
             .border_1()
@@ -257,7 +259,7 @@ impl BenCodeApp {
             .bg(fg.fill(Fill::Faint))
             .child(summary)
             .when(open, |el| {
-                el.child(
+                el.content(
                     div()
                         .border_t_1()
                         .border_color(theme.colors.border)

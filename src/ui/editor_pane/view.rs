@@ -25,17 +25,13 @@ use crate::ui::tokens::Text;
 impl BenCodeApp {
     /// The pane's active file: toolbar, disk conflict and editor.
     pub(crate) fn render_editor_file(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(self.render_editor_toolbar(cx))
             .children(self.render_disk_conflict(cx))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
@@ -171,13 +167,10 @@ impl BenCodeApp {
                             .size(IconSize::Xs),
                         ),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(active_path.clone().unwrap_or_else(|| "No file".into())),
-                    ),
+                    .child(crate::ui::breadcrumbs::file_path(
+                        "editor-path",
+                        active_path.clone().unwrap_or_else(|| "No file".into()),
+                    )),
             )
             .when_some(active_path.zip(cursor), |el, (path, (line, col, lines))| {
                 el.child(

@@ -19,6 +19,9 @@ pub struct WorkspaceMenu {
 }
 
 pub struct MenuState {
+    pub(super) branch_list: super::search_popover::PickerList,
+    pub(super) folder_list: super::search_popover::PickerList,
+    pub(super) mcp_list: super::search_popover::PickerList,
     /// Focused while a keyboard-driven menu (access, model) is open.
     pub focus: FocusHandle,
     /// Highlighted row of the access picker.
@@ -69,6 +72,9 @@ impl MenuState {
     pub fn new(focus: FocusHandle) -> Self {
         Self {
             focus,
+            branch_list: Default::default(),
+            folder_list: Default::default(),
+            mcp_list: Default::default(),
             access_index: 0,
             access_automation: false,
             model_tab: ModelTab::default(),

@@ -51,6 +51,8 @@ pub(super) fn bar_color(used_percent: f64, colors: &Palette) -> Hsla {
 }
 
 /// A rounded track filled to `used_percent`.
+/// Kit `Progress` tints its track with the bar's color, so the track would
+/// turn warning or danger past 80%; BenCode keeps it neutral.
 pub(super) fn usage_bar(used_percent: f64, height: f32, colors: &Palette) -> gpui::Div {
     let used = clamp_used_percent(used_percent);
     div()
@@ -502,13 +504,16 @@ impl BenCodeApp {
                         .text_size(Text::Sm.px())
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(fg.opacity(0.65))
-                        .child(if limits.is_loading() {
-                            "Loading usage…"
-                        } else if limits.status == RateLimitStatus::Unavailable {
-                            "Not connected"
-                        } else {
-                            "Usage unavailable"
-                        }),
+                        .child(gpui::component::live_region::LiveRegion::new(
+                            "usage-chip-status",
+                            if limits.is_loading() {
+                                "Loading usage…"
+                            } else if limits.status == RateLimitStatus::Unavailable {
+                                "Not connected"
+                            } else {
+                                "Usage unavailable"
+                            },
+                        )),
                 )
                 .when_some(limits.error.clone(), |el, error| {
                     el.child(
@@ -526,9 +531,7 @@ impl BenCodeApp {
             // Each model group has its own limits; the thread's comes first.
             let mut groups = antigravity::GROUPS;
             groups.sort_by_key(|group| *group != chip.active_id);
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap(px(6.0))
                 .children(groups.into_iter().flat_map(|group| {
                     let limits = self.usage_data.read(cx).limits(provider, group);
@@ -560,7 +563,7 @@ impl BenCodeApp {
                         .collect::<Vec<_>>()
                 }))
         } else {
-            div().flex().flex_col().gap(px(6.0)).children(
+            gpui::component::v_flex().gap(px(6.0)).children(
                 windows
                     .iter()
                     .map(|(kind, window)| card(usage_window_card(*kind, window, now, colors))),
@@ -638,9 +641,7 @@ impl BenCodeApp {
         let tz = TimeZone::system();
 
         let header = (!grants.is_empty()).then(|| {
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .justify_between()
                 .px_1()
                 .pb(px(6.0))
@@ -713,15 +714,11 @@ impl BenCodeApp {
                             .border_1()
                             .border_color(fg.fill(Fill::Hover))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
+                                gpui::component::h_flex()
                                     .justify_between()
                                     .gap_2()
                                     .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
+                                        gpui::component::h_flex()
                                             .gap(px(5.0))
                                             .min_w_0()
                                             .child(
@@ -804,7 +801,7 @@ impl BenCodeApp {
                     )
                 })
                 .when(!cards.is_empty(), |el| {
-                    el.child(div().flex().flex_col().gap(px(6.0)).children(cards))
+                    el.child(gpui::component::v_flex().gap(px(6.0)).children(cards))
                 })
                 .into_any_element(),
         )

@@ -14,6 +14,7 @@ use gpui::{
 };
 
 use crate::ui::scale::px;
+use gpui::component::{alert::Alert, chart::BarChart};
 
 use super::ci_repair::{Evidence, build_request};
 use crate::app::{BenCodeApp, TurnInput};
@@ -47,12 +48,20 @@ pub struct RepairForm {
 }
 
 /// MonoCode `checkDuration`: "45s", "3m 2s", "1h 4m".
-fn duration(started: Option<&str>, completed: Option<&str>) -> String {
+fn elapsed_seconds(started: Option<&str>, completed: Option<&str>) -> Option<i64> {
     let parse = |t: Option<&str>| t?.parse::<jiff::Timestamp>().ok();
-    let (Some(start), Some(end)) = (parse(started), parse(completed)) else {
+    Some((parse(completed)?.as_second() - parse(started)?.as_second()).max(0))
+}
+
+fn duration(started: Option<&str>, completed: Option<&str>) -> String {
+    compact_duration(elapsed_seconds(started, completed))
+}
+
+fn compact_duration(seconds: Option<i64>) -> String {
+    let Some(secs) = seconds else {
         return String::new();
     };
-    let secs = (end.as_second() - start.as_second()).max(0);
+
     match secs {
         0..60 => format!("{secs}s"),
         60..3600 => format!("{}m {}s", secs / 60, secs % 60),
@@ -333,7 +342,10 @@ impl BenCodeApp {
                         .truncate()
                         .text_size(Text::Base.px())
                         .text_color(fg.ink(Ink::Secondary))
-                        .child(summary),
+                        .child(gpui::component::live_region::LiveRegion::new(
+                            "checks-status",
+                            summary,
+                        )),
                 )
                 .when(!failed.is_empty(), |el| {
                     el.child(
@@ -370,12 +382,10 @@ impl BenCodeApp {
             Some(Err(err)) => {
                 return section
                     .child(header(String::new(), Vec::new()))
-                    .child(
-                        div()
-                            .text_size(Text::Base.px())
-                            .text_color(colors.danger.opacity(0.9))
-                            .child(SharedString::from(err.clone())),
-                    )
+                    .child(Alert::error(
+                        SharedString::from(format!("checks-error-{key}")),
+                        err.clone(),
+                    ))
                     .into_any_element();
             }
             Some(Ok(checks)) => checks,
@@ -480,6 +490,7 @@ impl BenCodeApp {
             .child(
                 div()
                     .id(("check-name", ix))
+                    .aria_expanded(expanded)
                     .flex_1()
                     .min_w_0()
                     .flex()
@@ -550,12 +561,13 @@ impl BenCodeApp {
                     .into_any_element(),
                 None => div().size(px(28.0)).flex_none().into_any_element(),
             });
-        div()
+        gpui::component::collapsible::Collapsible::new()
+            .open(expanded)
             .relative()
             .child(row)
             .when(form_open, |el| el.child(self.render_repair_form(item, cx)))
             .when(expanded, |el| {
-                el.child(self.render_check_details(job.as_deref(), cx))
+                el.content(self.render_check_details(job.as_deref(), cx))
             })
             .into_any_element()
     }
@@ -578,25 +590,22 @@ impl BenCodeApp {
         let details = match self.inbox(cx).jobs.get(job) {
             None => {
                 return wrap
-                    .child(
-                        div()
-                            .text_color(fg.ink(Ink::Secondary))
-                            .child("Loading steps…"),
-                    )
+                    .child(div().text_color(fg.ink(Ink::Secondary)).child(
+                        gpui::component::live_region::LiveRegion::new(
+                            SharedString::from(format!("steps-status-{job}")),
+                            "Loading steps…",
+                        ),
+                    ))
                     .into_any_element();
             }
             Some(Err(err)) => {
                 return wrap
                     .child(
-                        div()
-                            .text_color(fg.ink(Ink::Secondary))
-                            .child("Could not load job details."),
-                    )
-                    .child(
-                        div()
-                            .text_size(Text::Sm.px())
-                            .text_color(fg.ink(Ink::Secondary))
-                            .child(SharedString::from(err.clone())),
+                        Alert::error(
+                            SharedString::from(format!("check-job-error-{job}")),
+                            err.clone(),
+                        )
+                        .title("Could not load job details."),
                     )
                     .into_any_element();
             }
@@ -608,9 +617,7 @@ impl BenCodeApp {
             } else {
                 colors.warning
             };
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_0p5()
                 .px_2()
                 .py_1()
@@ -629,36 +636,41 @@ impl BenCodeApp {
                         .child(SharedString::from(a.message.clone())),
                 )
         });
-        let steps = details.steps.iter().map(|step| {
+        // Steps keep their own rows: Kit Table adds a background, row borders,
+        // cell padding and 14px text that the glass detail block never had.
+        let mut timings = Vec::new();
+        let mut steps = Vec::with_capacity(details.steps.len());
+        for (ix, step) in details.steps.iter().enumerate() {
             let (icon, tint) = check_mark(step.state, cx);
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .rounded(px(4.0))
-                .when(step.state == CheckState::Fail, |el| {
-                    el.bg(colors.danger.opacity(0.05))
-                })
-                .child(Icon::new(icon).size(IconSize::Sm).color(tint))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(fg.ink(Ink::Strong))
-                        .child(SharedString::from(step.name.clone())),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_color(fg.ink(Ink::Muted))
-                        .child(duration(
-                            step.started_at.as_deref(),
-                            step.completed_at.as_deref(),
-                        )),
-                )
-        });
+            let elapsed = elapsed_seconds(step.started_at.as_deref(), step.completed_at.as_deref());
+            if let Some(seconds) = elapsed {
+                timings.push((format!("{}. {}", ix + 1, step.name), seconds as f64, tint));
+            }
+            steps.push(
+                gpui::component::h_flex()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .when(step.state == CheckState::Fail, |el| {
+                        el.bg(colors.danger.opacity(0.05))
+                    })
+                    .child(Icon::new(icon).size(IconSize::Sm).color(tint))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(fg.ink(Ink::Strong))
+                            .child(SharedString::from(step.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(fg.ink(Ink::Muted))
+                            .child(compact_duration(elapsed)),
+                    ),
+            );
+        }
         wrap.children(annotations)
             .children(details.notice.clone().map(|notice| {
                 div()
@@ -672,6 +684,26 @@ impl BenCodeApp {
                         .text_size(Text::Sm.px())
                         .text_color(fg.ink(Ink::Secondary))
                         .child("Run steps"),
+                )
+                .when(
+                    timings.len() > 1 && timings.iter().any(|t| t.1 > 0.),
+                    |el| {
+                        el.child(
+                            div().w_full().h(px(64.)).child(
+                                BarChart::new(timings)
+                                    .id(SharedString::from(format!("step-times-{job}")))
+                                    .accessibility_label("Step durations in seconds")
+                                    .appear(false)
+                                    .label_axis(false)
+                                    .value_axis(false)
+                                    .grid(false)
+                                    .band(|step| step.0.clone())
+                                    .value(|step| step.1)
+                                    .fill(|step, _, _, _| step.2)
+                                    .tooltip_value(|_, seconds| format!("{seconds}s").into()),
+                            ),
+                        )
+                    },
                 )
                 .children(steps)
             })
@@ -816,6 +848,21 @@ mod tests {
             check(CheckState::Pass),
         ];
         assert_eq!(describe_counts(&checks), "1 failed, 2 passed");
+    }
+
+    #[test]
+    fn step_times_distinguish_missing_data_from_zero_seconds() {
+        let start = Some("2026-01-01T00:00:01Z");
+        assert_eq!(elapsed_seconds(start, None), None);
+        assert_eq!(elapsed_seconds(start, Some("bad timestamp")), None);
+        assert_eq!(
+            elapsed_seconds(start, Some("2026-01-01T00:00:00Z")),
+            Some(0)
+        );
+        assert_eq!(
+            elapsed_seconds(start, Some("2026-01-01T00:01:03Z")),
+            Some(62)
+        );
     }
 
     #[test]

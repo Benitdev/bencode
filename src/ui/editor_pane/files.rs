@@ -171,6 +171,20 @@ pub fn read_text_file(path: &Path, limit: u64) -> Result<String, ReadError> {
     read_encoded(path, limit).map(|(text, _)| text)
 }
 
+pub(super) fn read_existing_encoded(
+    path: &Path,
+    limit: u64,
+) -> Result<Option<(String, Encoding)>, ReadError> {
+    if path.to_str().is_none_or(|p| !crate::remote::is_remote(p)) {
+        match fs::metadata(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(ReadError::Io(err.to_string())),
+            Ok(_) => {}
+        }
+    }
+    read_encoded(path, limit).map(Some)
+}
+
 pub(super) fn read_encoded(path: &Path, limit: u64) -> Result<(String, Encoding), ReadError> {
     let lenient_encoding = super::csv_preview::is_csv_path(&path.to_string_lossy());
     if let Some(remote) = path.to_str().filter(|p| crate::remote::is_remote(p)) {
@@ -500,6 +514,11 @@ mod tests {
         assert_eq!(read_text_file(&file, 1024), Err(ReadError::NotUtf8));
         assert!(save_unless_changed(&file, "overwrite", content_hash("café,€20")).is_err());
         assert_eq!(fs::read(&file).unwrap(), mixed);
+
+        // Saving a buffer whose backing file was removed recreates it as UTF-8.
+        fs::remove_file(&file).unwrap();
+        assert!(save_unless_changed(&file, "recreated", content_hash("old")).is_ok());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "recreated");
         fs::remove_dir_all(dir).unwrap();
     }
 }

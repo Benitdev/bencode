@@ -309,14 +309,25 @@ impl RenderOnce for NumberInput {
             input.update(cx, |input, cx| input.set_text(shown, cx));
         }
         let now = state.read(cx).current(cx);
-        let nudge = |by: f64| {
+        let nudge = |action| {
             let state = state.clone();
             move |window: &mut Window, cx: &mut App| {
                 let from = state.read(cx).current(cx);
-                commit(&state, from + by, window, cx);
+                if let Some(next) =
+                    gpui::base::step_value(&from.to_string(), action, step, Some(min), Some(max))
+                        .and_then(|value| value.parse().ok())
+                {
+                    commit(&state, next, window, cx);
+                }
             }
         };
-        let (up, down, key_up, key_down) = (nudge(step), nudge(-step), nudge(step), nudge(-step));
+        use gpui::base::StepAction::{Decrement, Increment};
+        let (up, down, key_up, key_down) = (
+            nudge(Increment),
+            nudge(Decrement),
+            nudge(Increment),
+            nudge(Decrement),
+        );
         let label = self.scrub_label.take().map(|label| {
             let theme = cx.theme();
             let face = div()
@@ -349,8 +360,10 @@ impl RenderOnce for NumberInput {
         let theme = cx.theme();
         let colors = &theme.colors;
         let half = |id: &'static str, icon: IconName, enabled: bool, act: Nudge| {
-            div()
-                .id((self.id.clone(), id))
+            gpui::base::Button::new((self.id.clone(), id))
+                .disabled(!enabled)
+                .focusable(false)
+                .accessibility_label(id)
                 .flex()
                 .flex_1()
                 .items_center()
@@ -371,9 +384,7 @@ impl RenderOnce for NumberInput {
                 })
                 .child(Icon::new(icon).size(IconSize::Xs).color(colors.fg_muted))
         };
-        let stepper = div()
-            .flex()
-            .flex_col()
+        let stepper = gpui::component::v_flex()
             .h_full()
             .border_l_1()
             .border_color(colors.border)
@@ -391,9 +402,7 @@ impl RenderOnce for NumberInput {
             .size(self.size)
             .when_some(widest.filter(|_| ranged), Input::least)
             .prefix(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .child(grip)
                     .when_some(self.prefix, |prefix, symbol| {
@@ -401,9 +410,7 @@ impl RenderOnce for NumberInput {
                     }),
             )
             .suffix(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .children(self.suffix)
                     .child(stepper),

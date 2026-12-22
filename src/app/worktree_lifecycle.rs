@@ -447,7 +447,7 @@ impl BenCodeApp {
             return;
         }
         self.worktree_branch_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         self.worktree_creation = Some(WorktreeCreation {
             base: "HEAD".into(),
             ..Default::default()
@@ -472,7 +472,7 @@ impl BenCodeApp {
         creation.existing = existing;
         creation.existing_branch.clear();
         self.worktree_branch_input
-            .update(cx, |input, cx| input.set_text("", cx));
+            .update(cx, |input, cx| input.clear(cx));
         cx.notify();
     }
 
@@ -497,7 +497,7 @@ impl BenCodeApp {
             Some(_) => self
                 .worktree_branch_input
                 .read(cx)
-                .text()
+                .value(cx)
                 .trim()
                 .to_string(),
             None => String::new(),

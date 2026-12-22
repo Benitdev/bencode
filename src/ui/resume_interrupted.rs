@@ -36,9 +36,7 @@ impl BenCodeApp {
                 this.toggle_resume_pick(&id, on, cx)
             }))
         });
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .text_size(Text::Md.px())
             .line_height(relative(1.5))
@@ -47,7 +45,7 @@ impl BenCodeApp {
                  to check its last step before carrying on. Your own prompt is not sent again.",
                 if count == 1 { "this chat" } else { "these chats" },
             )))
-            .child(div().flex().flex_col().gap_2().children(rows))
+            .child(gpui::component::v_flex().gap_2().children(rows))
             .child(
                 div().pt_1().child(
                     Checkbox::new("resume-interrupted-auto", self.resume_interrupted_auto)

@@ -3,14 +3,14 @@
 //! commit's message, its change to that line, and ways to open the commit
 //! or the file's history.
 
-use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
+use bencode_ui::buttons::{Button, ButtonVariant};
 use bencode_ui::data_display::Avatar;
-use bencode_ui::overlays::HoverCard;
+use bencode_ui::overlays::hover_card;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, AvatarSize, ControlSize, IconSize};
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, FontWeight, IntoElement, ParentElement, SharedString,
-    Styled, WeakEntity, div, prelude::*,
+    AnyElement, App, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    WeakEntity, div, prelude::*,
 };
 
 use crate::app::BenCodeApp;
@@ -76,9 +76,12 @@ impl BenCodeApp {
         let weak = cx.entity().downgrade();
         let path = path.to_string();
         Some(
-            HoverCard::new("editor-blame-card", trigger, move |_, cx| {
-                blame_card(&blame, &path, weak.clone(), cx)
-            })
+            hover_card(
+                "editor-blame-card",
+                trigger,
+                move |_, cx| blame_card(&blame, &path, weak.clone(), cx),
+                cx,
+            )
             .into_any_element(),
         )
     }
@@ -120,9 +123,7 @@ fn blame_card(
             full_date(commit.time)
         )
     };
-    let header = div()
-        .flex()
-        .items_center()
+    let header = gpui::component::h_flex()
         .gap_2()
         .child(
             Avatar::new(
@@ -139,9 +140,7 @@ fn blame_card(
         )
         .when(!when.is_empty(), |el| {
             el.child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .text_color(fg.ink(Ink::Muted))
                     .child(Icon::new(IconName::History).size(IconSize::Xs))
@@ -152,9 +151,7 @@ fn blame_card(
         let (copy_sha, open_sha) = (commit.sha.clone(), commit.sha.clone());
         let (cwd, subject) = (blame.cwd.clone(), commit.summary.clone());
         let open_app = app.clone();
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1()
             .child(
                 Button::new("editor-blame-open", commit.short_sha().to_string())
@@ -176,13 +173,8 @@ fn blame_card(
                     }),
             )
             .child(
-                IconButton::new("editor-blame-copy", IconName::Copy)
-                    .size(ControlSize::Sm)
-                    .variant(ButtonVariant::Ghost)
-                    .tooltip("Copy commit id")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy_sha.clone()))
-                    }),
+                crate::ui::buttons::copy_button("editor-blame-copy", "Copy commit ID")
+                    .value(copy_sha),
             )
     });
     let history_path = path.to_string();
@@ -239,9 +231,7 @@ fn blame_card(
                 .child(message),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .justify_between()
                 .children(actions)
                 .child(history),

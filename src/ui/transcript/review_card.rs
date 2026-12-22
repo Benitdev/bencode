@@ -121,9 +121,7 @@ impl BenCodeApp {
                             )),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1p5()
                             .text_size(Text::Sm.px())
                             .font_weight(FontWeight::SEMIBOLD)
@@ -204,6 +202,7 @@ impl BenCodeApp {
                         el.child(
                             div()
                                 .id(SharedString::from(format!("review-more-{session_id}")))
+                                .aria_expanded(review.expanded)
                                 .flex()
                                 .items_center()
                                 .gap_1p5()

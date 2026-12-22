@@ -1,9 +1,10 @@
+use gpui::component::input::{Input, InputState};
 use std::rc::Rc;
 
 use gpui::{App, Div, ElementId, Entity, ParentElement, SharedString, Styled, Window, div};
 
 use super::{
-    super::{Choice, Input, ScrubInput, Select, TextInput},
+    super::{Choice, ScrubInput, Select},
     Hsva,
 };
 use crate::theme::{ActiveTheme, ControlSize};
@@ -69,11 +70,11 @@ pub(crate) fn typed_fields(
     id: &ElementId,
     format: Format,
     color: Hsva,
-    hex_field: &Entity<TextInput>,
+    hex_field: &Entity<InputState>,
     commit: Commit,
     cx: &App,
 ) -> Div {
-    let stack = div().flex().flex_col().gap_1();
+    let stack = gpui::component::v_flex().gap_1();
     match format {
         Format::Hex => stack.child(
             div()

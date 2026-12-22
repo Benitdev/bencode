@@ -6,4 +6,4 @@ mod tests;
 
 pub use dialog::{Close, Dialog};
 pub use dialogs::{ConfirmDialog, PromptDialog};
-pub use hover::HoverCard;
+pub use hover::hover_card;

@@ -50,9 +50,7 @@ impl RenderOnce for ReadOnlyBanner {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = &theme.colors;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_2()
             .px_3()
             .py_1p5()

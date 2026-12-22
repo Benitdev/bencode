@@ -107,8 +107,9 @@ impl RenderOnce for DropdownMenu {
         let state = state(&self.id, window, cx);
         let click = toggle(&state, &self.menu, cx);
         let trigger = match self.trigger {
-            Some(trigger) => div()
-                .id((self.id.clone(), "trigger"))
+            Some(trigger) => gpui::base::Button::new((self.id.clone(), "trigger"))
+                .accessibility_label(self.label)
+                .aria_expanded(state.read(cx).is_open())
                 .cursor_pointer()
                 .on_click(move |event, window, cx| click(event, window, cx))
                 .child(trigger)

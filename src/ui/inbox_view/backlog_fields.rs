@@ -244,9 +244,7 @@ impl BenCodeApp {
     fn hours_inputs(&self, cx: &Context<Self>) -> AnyElement {
         property(
             "Est. / Act.",
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_1()
                 .child(self.hours(&self.backlog_estimate_input))
                 .child(

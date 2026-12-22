@@ -4,13 +4,14 @@
 //! `app/remote.rs`.
 
 use bencode_ui::buttons::{Button, ButtonVariant};
-use bencode_ui::forms::{Choice, Input, Select};
+use bencode_ui::forms::{Choice, Select};
 use bencode_ui::overlays::Dialog;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, IconSize};
+use gpui::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui::{
-    AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, relative, rgb,
+    AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, div, relative, rgb, uniform_list,
 };
 
 use crate::app::BenCodeApp;
@@ -19,6 +20,8 @@ use crate::ui::scale::px;
 use crate::ui::settings_modal::SettingsTab;
 use crate::ui::tokens::RED_400;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
+
+use super::breadcrumbs::ancestors;
 
 impl BenCodeApp {
     pub fn render_remote_folder_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -91,89 +94,121 @@ impl BenCodeApp {
                 .into_any_element()
         };
 
-        let row = |id: SharedString, name: SharedString, path: String| {
-            let machine_id = machine.id.clone();
-            let open = app_callback(cx, move |this, cx| {
-                this.browse_remote_folder(&machine_id, Some(path.clone()), cx)
-            });
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .py(px(6.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .text_size(Text::Base.px())
-                .text_color(fg.opacity(0.75))
-                .hover(move |s| s.bg(fg.fill(Fill::Selected)).text_color(fg))
-                .on_click(move |_, window, cx| open(window, cx))
-                .child(
-                    Icon::new(IconName::Folder)
-                        .size(IconSize::Xs)
-                        .color(fg.ink(Ink::Muted)),
+        let crumbs = dialog.listing.as_ref().map(|listing| {
+            Breadcrumb::new()
+                .id("remote-folder-ancestors")
+                .w_full()
+                .min_w_0()
+                .overflow_hidden()
+                .children(
+                    ancestors(&listing.path)
+                        .into_iter()
+                        .map(|(name, path)| {
+                            let item = BreadcrumbItem::new(name.to_owned()).min_w_0().truncate();
+                            if path == listing.path.trim_end_matches('/') || listing.path == "/" {
+                                return item;
+                            }
+                            let machine_id = machine.id.clone();
+                            let path = path.to_owned();
+                            item.on_click(cx.listener(move |this, _, _, cx| {
+                                this.browse_remote_folder(&machine_id, Some(path.clone()), cx);
+                            }))
+                        })
+                        .collect::<Vec<_>>(),
                 )
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(IconSize::Xs)
-                        .color(fg.ink(Ink::Faint)),
-                )
-        };
-        let quiet = |text: &'static str| {
-            div()
+        });
+        let quiet = move |text: &'static str| {
+            gpui::component::h_flex()
                 .px_2()
-                .py(px(6.0))
+                .h(px(32.0))
                 .text_size(Text::Base.px())
                 .text_color(fg.ink(Ink::Muted))
-                .child(text)
+                .child(gpui::component::live_region::LiveRegion::new(
+                    "remote-folder-status",
+                    text,
+                ))
+                .into_any_element()
         };
-        let mut folders = div().p_1();
-        if let Some(listing) = &dialog.listing {
-            if let Some(parent) = &listing.parent {
-                folders =
-                    folders.child(row("remote-folder-up".into(), "..".into(), parent.clone()));
-            }
-            for (ix, name) in listing.folders.iter().enumerate() {
-                let path = format!("{}/{name}", listing.path.trim_end_matches('/'));
-                folders = folders.child(row(
-                    SharedString::from(format!("remote-folder-{ix}")),
-                    name.clone().into(),
-                    path,
-                ));
-            }
-            if listing.folders.is_empty() {
-                folders = folders.child(quiet("No subfolders"));
-            }
-        } else if dialog.loading {
-            folders = folders.child(quiet("Loading folders…"));
-        }
-        let list = div()
-            .id("remote-folder-list")
+        let mut list = div()
             .min_h(px(96.0))
-            .max_h(px(320.0))
-            .overflow_y_scroll()
             .rounded(px(6.0))
             .border_1()
-            .border_color(fg.fill(Fill::Strong))
-            .child(folders);
+            .border_color(fg.fill(Fill::Strong));
+        if let Some(listing) = &dialog.listing {
+            let count = listing.row_count();
+            let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let Some(listing) = this.remote.folder.as_ref().and_then(|d| d.listing.as_ref())
+                else {
+                    return Vec::new();
+                };
+                range
+                    .map(|ix| {
+                        let Some((name, path)) = listing.row(ix) else {
+                            return quiet("No subfolders");
+                        };
+                        let machine_id = machine.id.clone();
+                        let path = gpui::SharedString::from(path);
+                        let target = path.clone();
+                        let open = app_callback(cx, move |this, cx| {
+                            this.browse_remote_folder(&machine_id, Some(target.to_string()), cx)
+                        });
+                        gpui::component::h_flex()
+                            .id(("remote-folder", ix))
+                            .tooltip(bencode_ui::primitives::Tooltip::text(path))
+                            .gap_2()
+                            .px_2()
+                            .h(px(32.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .text_size(Text::Base.px())
+                            .text_color(fg.opacity(0.75))
+                            .hover(move |s| s.bg(fg.fill(Fill::Selected)).text_color(fg))
+                            .on_click(move |_, window, cx| open(window, cx))
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .size(IconSize::Xs)
+                                    .color(fg.ink(Ink::Muted)),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().child(name.to_owned()))
+                            .child(
+                                Icon::new(IconName::ChevronRight)
+                                    .size(IconSize::Xs)
+                                    .color(fg.ink(Ink::Faint)),
+                            )
+                            .into_any_element()
+                    })
+                    .collect()
+            });
+            let scroll = &dialog.scroll;
+            list = list
+                .h(px((count as f32 * 32.0 + 10.0).clamp(96.0, 320.0)))
+                .child(crate::ui::scrollbar::framed(
+                    "remote-folder-scrollbar",
+                    scroll,
+                    uniform_list("remote-folder-list", count, rows)
+                        .track_scroll(scroll)
+                        .size_full()
+                        .p(px(4.0))
+                        .pr(px(4.0) + crate::ui::scrollbar::gutter(scroll)),
+                ));
+        } else if dialog.loading {
+            list = list.child(quiet("Loading folders…"));
+        }
         let red_400: Hsla = rgb(RED_400).into();
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .child(picker)
-            .child(Input::new(&self.remote.path_input))
+            .child(self.remote.path_input.clone())
+            .children(crumbs)
             .child(list)
             .children(dialog.error.clone().map(|error| {
-                div()
+                gpui::component::live_region::LiveRegion::new("remote-folder-error", error)
+                    .assertive()
                     .text_size(Text::Base.px())
                     .line_height(relative(1.375))
                     .text_color(red_400.opacity(0.9))
-                    .child(error)
             }));
-        let typed = !self.remote.path_input.read(cx).text().trim().is_empty();
+        let typed = !self.remote.path_input.read(cx).value(cx).trim().is_empty();
         let opening = dialog.opening;
         let open = app_callback(cx, |this, cx| this.open_remote_folder(cx));
         Some(

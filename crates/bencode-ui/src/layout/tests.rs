@@ -157,3 +157,102 @@ fn a_double_click_on_the_divider_evens_out_its_panes(cx: &mut TestAppContext) {
     let second = cx.debug_bounds("second").expect("second").size.width;
     assert!((first - second).abs() < px(1.0), "{first:?} vs {second:?}");
 }
+
+struct Stacked;
+
+impl Render for Stacked {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let pane = |name: &'static str| div().debug_selector(move || name.into()).size_full();
+        div().w(px(180.)).h(px(300.)).child(
+            SplitPane::new("stacked", Axis::Vertical, px(20.))
+                .gap(px(8.))
+                .pane(pane("top"))
+                .pane(pane("bottom")),
+        )
+    }
+}
+
+#[gpui::test]
+fn vertical_handle_drags_from_the_center_of_the_gap(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let (_, cx) = cx.add_window_view(|_, _| Stacked);
+    cx.run_until_parked();
+    let top = cx.debug_bounds("top").expect("top");
+    let bottom = cx.debug_bounds("bottom").expect("bottom");
+    assert_eq!(bottom.top() - top.bottom(), px(8.));
+    let grab = point(px(90.), (top.bottom() + bottom.top()) / 2.);
+    cx.simulate_mouse_move(grab, None, Modifiers::none());
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    for dy in [8., 8., 48.] {
+        cx.simulate_mouse_move(
+            grab + point(px(0.), px(dy)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(
+        grab + point(px(0.), px(48.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("top").expect("top").size.height > top.size.height);
+}
+
+struct EchoingPair {
+    shares: [f32; 2],
+}
+
+impl Render for EchoingPair {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let pane = |name: &'static str| div().debug_selector(move || name.into()).size_full();
+        div().w(px(300.)).h(px(120.)).child(
+            SplitPane::new("echo-pair", Axis::Horizontal, px(20.))
+                .gap(px(8.))
+                .sizes(&self.shares)
+                .on_resize(move |shares, _, cx| {
+                    if let [a, b] = shares {
+                        let _ = view.update(cx, |this, cx| {
+                            this.shares = [*a, *b];
+                            cx.notify();
+                        });
+                    }
+                })
+                .pane(pane("left"))
+                .pane(pane("right")),
+        )
+    }
+}
+
+#[gpui::test]
+fn echoing_pair_shares_does_not_shift_after_drag(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let (view, cx) = cx.add_window_view(|_, _| EchoingPair { shares: [0.5, 0.5] });
+    cx.run_until_parked();
+    let left = cx.debug_bounds("left").expect("left");
+    let right = cx.debug_bounds("right").expect("right");
+    let grab = point((left.right() + right.left()) / 2., px(60.));
+    cx.simulate_mouse_move(grab, None, Modifiers::none());
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    for dx in [12., 48.] {
+        cx.simulate_mouse_move(
+            grab + point(px(dx), px(0.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.run_until_parked();
+    }
+    cx.simulate_mouse_up(
+        grab + point(px(48.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    let settled = cx.debug_bounds("left").expect("left").size.width;
+    view.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let after = cx.debug_bounds("left").expect("left").size.width;
+    assert_eq!(settled, after);
+}

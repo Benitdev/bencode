@@ -169,6 +169,7 @@ impl BenCodeApp {
                 .into_any_element();
             div()
                 .id(SharedString::from(format!("folder-row-{}", folder.id)))
+                .aria_expanded(open)
                 .group(group.clone())
                 .relative()
                 .flex()
@@ -235,50 +236,59 @@ impl BenCodeApp {
             .on_drop(cx.listener(move |this, dragged: &DraggedSession, _, cx| {
                 this.drop_on_list(&dragged.session_id, ListDrop::Folder(drop_id.clone()), cx);
             }))
-            .child(header)
-            .when_some(cards, |el, cards| {
-                el.child(div().flex().flex_col().gap(px(1.0)).p_1().children(cards))
-                    .child(
-                        div()
-                            .border_t_1()
-                            .border_color(fg.fill(Fill::Line))
-                            .p_1()
-                            // MonoCode: `border border-transparent px-2.5
-                            // py-1.5 rounded-md`, `content/45` until hovered.
-                            .child(
-                                div()
-                                    .id(new_group.clone())
-                                    .group(new_group.clone())
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(gpui::transparent_black())
-                                    .text_color(fg.ink(Ink::Muted))
-                                    .hover(move |s| s.bg(fg.fill(Fill::Strong)).text_color(fg))
-                                    .tooltip(Tooltip::text("New session"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.new_session_in_folder(&new_in, cx)
-                                    }))
-                                    .child(
-                                        Icon::new(IconName::Plus)
-                                            .size(IconSize::Xs)
-                                            .color(fg.ink(Ink::Muted))
-                                            .group_hover_color(new_group, fg),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(Text::Md.px())
-                                            .line_height(px(NAME_LINE_HEIGHT))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child("New session"),
-                                    ),
-                            ),
-                    )
-            })
+            .child(
+                gpui::component::collapsible::Collapsible::new()
+                    .open(open)
+                    .child(header)
+                    .when_some(cards, |el, cards| {
+                        el.content(
+                            gpui::component::v_flex()
+                                .child(gpui::component::v_flex().gap(px(1.0)).p_1().children(cards))
+                                .child(
+                                    div()
+                                        .border_t_1()
+                                        .border_color(fg.fill(Fill::Line))
+                                        .p_1()
+                                        // MonoCode: `border border-transparent px-2.5
+                                        // py-1.5 rounded-md`, `content/45` until hovered.
+                                        .child(
+                                            div()
+                                                .id(new_group.clone())
+                                                .group(new_group.clone())
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .px(px(10.0))
+                                                .py(px(6.0))
+                                                .rounded(px(6.0))
+                                                .border_1()
+                                                .border_color(gpui::transparent_black())
+                                                .text_color(fg.ink(Ink::Muted))
+                                                .hover(move |s| {
+                                                    s.bg(fg.fill(Fill::Strong)).text_color(fg)
+                                                })
+                                                .tooltip(Tooltip::text("New session"))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.new_session_in_folder(&new_in, cx)
+                                                }))
+                                                .child(
+                                                    Icon::new(IconName::Plus)
+                                                        .size(IconSize::Xs)
+                                                        .color(fg.ink(Ink::Muted))
+                                                        .group_hover_color(new_group, fg),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(Text::Md.px())
+                                                        .line_height(px(NAME_LINE_HEIGHT))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .child("New session"),
+                                                ),
+                                        ),
+                                ),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -315,6 +325,7 @@ impl BenCodeApp {
             .into_any_element();
         let header = div()
             .id(SharedString::from(format!("{key}-row")))
+            .aria_expanded(open)
             .group(group.clone())
             .flex()
             .items_center()
@@ -344,14 +355,15 @@ impl BenCodeApp {
                     .child(name),
             )
             .child(self.folder_count(sessions.len(), open, folder_state(sessions, states), cx));
-        div()
+        gpui::component::collapsible::Collapsible::new()
+            .open(open)
             .overflow_hidden()
             .rounded(px(6.0))
             .bg(tint.map_or(fg.fill(Fill::Hover), |tint| tint.opacity(0.18)))
             .when(open || before_loose, |el| el.mb(px(6.0)))
             .child(header)
             .when_some(cards, |el, cards| {
-                el.child(div().flex().flex_col().gap(px(1.0)).p_1().children(cards))
+                el.content(gpui::component::v_flex().gap(px(1.0)).p_1().children(cards))
             })
             .into_any_element()
     }
@@ -359,9 +371,7 @@ impl BenCodeApp {
     /// MonoCode `FolderRenameRow`: the name field, the count kept.
     fn render_folder_rename_row(&self, count: usize, cx: &Context<Self>) -> AnyElement {
         let colors = &cx.theme().colors;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .px_2()
             .py(px(6.0))

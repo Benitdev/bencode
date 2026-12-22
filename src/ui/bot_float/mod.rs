@@ -83,8 +83,6 @@ const WINDOW_RADIUS: f32 = 16.0;
 const SIZE_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 /// From the window going off screen to its removal; see [`BotFloat::close`].
 const CLOSE_DELAY: std::time::Duration = std::time::Duration::from_millis(100);
-/// How long Copy shows its check.
-const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 const RAIL_WIDTH: f32 = 56.0;
 /// MonoCode `CARD`: `my-1.5 mr-1.5 rounded-[10px]`, the conversation inset
 /// from the window by this gap.
@@ -146,8 +144,8 @@ struct Shown {
     blocks: u64,
     /// What the running turn waits on.
     live: Option<Live>,
-    /// The clock's frame while a busy mark moves (the ticker's shimmer, a
-    /// working figure, a pulsing dot).
+    /// The clock's frame while a busy mark moves (a working figure or
+    /// a pulsing dot).
     tick: u64,
     /// The question form's state, and whether its "Other" field shows.
     question: Option<(QuestionUi, bool)>,
@@ -210,8 +208,6 @@ pub struct BotFloat {
     hovered_message: Option<usize>,
     /// Messages opened past their four lines, by [`transcript::bubble_key`].
     expanded: HashSet<(usize, usize)>,
-    /// What was last copied, while its button shows the check.
-    copied: Option<(SharedString, Instant)>,
     /// The question form's "Other" field (BenCode's own is in its window).
     question_input: Entity<TextInput>,
     /// The "Other" field just opened: it takes the keyboard.
@@ -372,7 +368,6 @@ impl BotFloat {
             hovered_turn: None,
             hovered_message: None,
             expanded: HashSet::new(),
-            copied: None,
             question_input,
             focus_question: false,
             listed: None,
@@ -900,36 +895,6 @@ impl BotFloat {
         }
     }
 
-    /// Writes `text` to the clipboard and shows the check on `key`'s button
-    /// for a moment (MonoCode `CopyTurnButton`).
-    fn copy(&mut self, key: SharedString, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.app.read(cx).play_cue(crate::sounds::Cue::Copy);
-        let at = Instant::now();
-        self.copied = Some((key, at));
-        cx.notify();
-        let timer = cx.background_executor().timer(COPIED_FOR);
-        cx.spawn(async move |this, cx| {
-            timer.await;
-            let cleared = this.update(cx, |this, cx| {
-                if this.copied.as_ref().is_some_and(|(_, when)| *when == at) {
-                    this.copied = None;
-                    cx.notify();
-                }
-            });
-            if let Err(err) = cleared {
-                log::debug!("copy check after the floating chat closed: {err:#}");
-            }
-        })
-        .detach();
-    }
-
-    fn is_copied(&self, key: &str) -> bool {
-        self.copied
-            .as_ref()
-            .is_some_and(|(copied, _)| copied == key)
-    }
-
     /// Lays the list out for the conversation as it is now: only the rows
     /// that changed are measured again.
     fn sync_list(&mut self, session_id: Option<&str>, rows: Vec<FloatRow>) {
@@ -1125,9 +1090,7 @@ impl BotFloat {
             .border_color(fg.fill(Fill::Selected))
             .child(figure_view(bot.figure, 28.0, color, bot.look, cx))
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .justify_center()
                     .min_h(px(28.0))
                     .min_w_0()
@@ -1183,16 +1146,29 @@ impl BotFloat {
 
     /// The card while there is no conversation to show: the Bot's figure
     /// (BenCode's icon, once it is gone) over a line.
-    fn render_placeholder(&self, bot: Option<&BotFace>, line: String, cx: &App) -> AnyElement {
+    fn render_placeholder(
+        &self,
+        bot: Option<&BotFace>,
+        line: String,
+        live_id: Option<&'static str>,
+        cx: &App,
+    ) -> AnyElement {
         let fg = cx.theme().colors.fg;
         let mark = match bot {
             Some(bot) => figure_still(bot.figure, 48.0, bot.color),
             // MonoCode `/monocode.png` at `size-18`.
             None => crate::ui::rail::app_icon(72.0).into_any_element(),
         };
-        div()
-            .flex()
-            .flex_col()
+        let content: AnyElement = match live_id {
+            Some(id) => gpui::component::live_region::LiveRegion::new(id, line).into_any_element(),
+            None => line.into_any_element(),
+        };
+        let label = div()
+            .text_center()
+            .text_size(Text::Md.px())
+            .text_color(fg.ink(Ink::Secondary))
+            .child(content);
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .items_center()
@@ -1200,13 +1176,7 @@ impl BotFloat {
             .gap_4()
             .px_8()
             .child(mark)
-            .child(
-                div()
-                    .text_center()
-                    .text_size(Text::Md.px())
-                    .text_color(fg.ink(Ink::Secondary))
-                    .child(line),
-            )
+            .child(label)
             .into_any_element()
     }
 }
@@ -1253,9 +1223,7 @@ impl Render for BotFloat {
             .cloned();
         let session_id = self.shown.session.clone();
 
-        let card = div()
-            .flex()
-            .flex_col()
+        let card = gpui::component::v_flex()
             .flex_1()
             .min_w_0()
             .my(px(CARD_GAP))
@@ -1280,6 +1248,7 @@ impl Render for BotFloat {
                 .child(self.render_placeholder(
                     None,
                     "That bot is no longer available.".to_string(),
+                    Some("bot-float-status"),
                     cx,
                 )),
             (Some(bot), None) => {
@@ -1289,7 +1258,7 @@ impl Render for BotFloat {
                     .clone()
                     .unwrap_or_else(|| "Loading conversation…".to_string());
                 card.child(self.render_header(bot, true, cx))
-                    .child(self.render_placeholder(Some(bot), line, cx))
+                    .child(self.render_placeholder(Some(bot), line, Some("bot-float-status"), cx))
             }
             (Some(bot), Some(session_id)) => card
                 .child(self.render_header(bot, false, cx))
@@ -1432,6 +1401,27 @@ fn hide_button(cx: &mut Context<BotFloat>) -> impl IntoElement {
     .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
 }
 
+/// Typed access to the chat hosted inside Kit's window root.
+#[derive(Clone, Copy)]
+pub struct FloatWindow(WindowHandle<gpui::component::Root>);
+
+impl FloatWindow {
+    pub fn update<R>(
+        &self,
+        cx: &mut impl gpui::AppContext,
+        update: impl FnOnce(&mut BotFloat, &mut Window, &mut Context<BotFloat>) -> R,
+    ) -> anyhow::Result<R> {
+        self.0.update(cx, |root, window, cx| {
+            let view = root
+                .view()
+                .clone()
+                .downcast::<BotFloat>()
+                .map_err(|_| anyhow::anyhow!("floating window has no chat view"))?;
+            Ok(view.update(cx, |float, cx| update(float, window, cx)))
+        })?
+    }
+}
+
 /// Opens the floating chat on `bot_id`, above the other windows: at the
 /// top right of the screen the pointer is on, no taller than it leaves
 /// room for (MonoCode `mono_chat.rs` `build`).
@@ -1440,7 +1430,7 @@ pub fn open(
     main: AnyWindowHandle,
     bot_id: String,
     cx: &mut App,
-) -> anyhow::Result<WindowHandle<BotFloat>> {
+) -> gpui::Task<anyhow::Result<FloatWindow>> {
     let [width, height] = app
         .read(cx)
         .settings
@@ -1488,12 +1478,13 @@ pub fn open(
         focus: false,
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         crate::ui::native_window::make_floating_panel(window);
         let float = cx.new(|cx| BotFloat::new(app, main, bot_id, window, cx));
         crate::ui::native_window::present_floating_panel(window, cx);
-        float
-    })
+        cx.new(|cx| gpui::component::Root::new(float, window, cx))
+    });
+    cx.spawn(async move |_| opening.await.map(FloatWindow))
 }
 
 /// An app message waiting behind the turn (a completion report): the Bot

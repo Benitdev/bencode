@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use bencode_ui::buttons::{ButtonVariant, IconButton};
-use bencode_ui::layout::{SplitPane, resize_grip};
+use bencode_ui::layout::{SashLook, SplitPane, sash};
 use bencode_ui::primitives::{DragGhost, Icon, IconName};
 use bencode_ui::terminal::{Launch, Terminal, TerminalEvent};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
@@ -675,12 +675,10 @@ impl BenCodeApp {
             ))
             .child(
                 glass
-                    .card(div().flex().flex_col().flex_1().min_w_0().min_h_0(), cx)
+                    .card(gpui::component::v_flex().flex_1().min_w_0().min_h_0(), cx)
                     .child(self.render_terminal_tabs(layout.side, cx))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        gpui::component::v_flex()
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
@@ -800,9 +798,7 @@ impl BenCodeApp {
                 el.child(self.render_terminal_pane_header(ix, tab, active, cx))
             })
             .child(
-                div()
-                    .flex()
-                    .flex_col()
+                gpui::component::v_flex()
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
@@ -895,7 +891,6 @@ impl BenCodeApp {
     /// Invisible resize channel on the dock's inner edge: reveals a centered
     /// pill grip on hover or drag; a double click restores the side's default size.
     fn render_terminal_sash(&self, side: DockSide, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let dragging = self.terminals(cx).resizing;
         let end_drag =
             |this: &mut Self, _: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.terminals_state.as_mut(cx).resize_from = None;
@@ -904,50 +899,13 @@ impl BenCodeApp {
                     cx.notify();
                 }
             };
-        div()
-            .id("terminal-resize")
-            .group("terminal-resize")
-            .absolute()
-            .flex()
-            .items_center()
-            .justify_center()
-            .map(|el| match side {
-                DockSide::Bottom => el
-                    .left_0()
-                    .right_0()
-                    .top(px(-PANEL_GAP))
-                    .h(px(PANEL_GAP))
-                    .cursor_row_resize(),
-                DockSide::Top => el
-                    .left_0()
-                    .right_0()
-                    .bottom(px(-PANEL_GAP))
-                    .h(px(PANEL_GAP))
-                    .cursor_row_resize(),
-                DockSide::Left => el
-                    .top_0()
-                    .bottom_0()
-                    .right(px(-PANEL_GAP))
-                    .w(px(PANEL_GAP))
-                    .cursor_col_resize(),
-                DockSide::Right => el
-                    .top_0()
-                    .bottom_0()
-                    .left(px(-PANEL_GAP))
-                    .w(px(PANEL_GAP))
-                    .cursor_col_resize(),
-            })
-            .child(resize_grip(
-                "terminal-resize",
-                // A dock above or below is resized across a wide sash.
-                if side.is_vertical() {
-                    Axis::Vertical
-                } else {
-                    Axis::Horizontal
-                },
-                dragging,
-                cx,
-            ))
+        let axis = if side.is_vertical() {
+            Axis::Vertical
+        } else {
+            Axis::Horizontal
+        };
+        let held = self.terminals(cx).resizing;
+        let handle = sash("terminal-resize", axis, SashLook::Grip, held)
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -975,7 +933,19 @@ impl BenCodeApp {
             )
             .on_drag(TerminalResize, |drag, _, _, cx| cx.new(|_| *drag))
             .on_mouse_up(gpui::MouseButton::Left, cx.listener(end_drag))
-            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(end_drag))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(end_drag));
+        // A zero-thickness strip in the middle of the gap on the dock's inner
+        // edge: the band straddles it, outside the card, like the old channel.
+        let mid = px(-PANEL_GAP / 2.0);
+        div()
+            .absolute()
+            .map(|el| match side {
+                DockSide::Bottom => el.left_0().right_0().top(mid).h_0(),
+                DockSide::Top => el.left_0().right_0().bottom(mid).h_0(),
+                DockSide::Left => el.top_0().bottom_0().right(mid).w_0(),
+                DockSide::Right => el.top_0().bottom_0().left(mid).w_0(),
+            })
+            .child(handle)
     }
 
     fn render_terminal_tabs(&self, side: DockSide, cx: &Context<Self>) -> impl IntoElement + use<> {

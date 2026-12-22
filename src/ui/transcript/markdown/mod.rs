@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use bencode_ui::documents::Diagram;
 use bencode_ui::forms::code_highlights;
-use bencode_ui::primitives::{Icon, IconName, Tooltip};
+use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, IconSize, Syntax};
 use bencode_ui::typography::Latex;
 use gpui::prelude::*;
@@ -72,8 +72,6 @@ const BODY_LEADING: f32 = 24.0;
 /// The code shell's body: 12px on 20px lines.
 const CODE_SIZE: f32 = 12.0;
 const CODE_LEADING: f32 = 20.0;
-/// How long the code copy button shows its check (MonoCode: 1.5s).
-const COPIED_FOR: Duration = Duration::from_millis(1500);
 /// Graphemes a live reply reveals per second when it keeps up, and the
 /// longest a backlog takes to show (as bencode-ui's `StreamingMarkdown`).
 const PACE: f32 = 90.0;
@@ -1174,59 +1172,24 @@ impl Draw<'_> {
             .as_deref()
             .map(|path| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string())
             .or_else(|| (!fence.language.is_empty()).then(|| format!("code.{}", fence.language)));
-        let copied_at = window.use_keyed_state((key.clone(), "copied"), cx, |_, _| None::<Instant>);
-        let copied = copied_at
-            .read(cx)
-            .is_some_and(|at| at.elapsed() < COPIED_FOR);
-        let copy = {
-            let code = fence.code.clone();
-            let state = copied_at.clone();
-            let hover = look.fg.fill(Fill::Strong);
-            let ink = look.fg.ink(Ink::Muted);
-            div()
-                .id((key.clone(), "copy"))
-                .flex_none()
-                .size(px(24.0))
-                .rounded(px(6.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .owns_press()
-                .hover(move |s| s.bg(hover))
-                .tooltip(Tooltip::text(if copied { "Copied" } else { "Copy code" }))
-                .on_click(move |_: &ClickEvent, _, cx| {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
-                    state.update(cx, |at, cx| {
-                        *at = Some(Instant::now());
-                        cx.notify();
-                    });
-                    let state = state.clone();
-                    cx.spawn(async move |cx| {
-                        cx.background_executor().timer(COPIED_FOR).await;
-                        state.update(cx, |_, cx| cx.notify());
-                    })
-                    .detach();
-                })
-                .child(
-                    Icon::new(if copied {
-                        IconName::Check
-                    } else {
-                        IconName::Copy
-                    })
-                    .size(IconSize::Sm)
-                    .color(if copied {
-                        cx.theme().colors.success
-                    } else {
-                        ink
-                    }),
-                )
-        };
+        // MonoCode's code copy: 24px, muted ink, a green check for 1.5s.
+        let copy = crate::ui::buttons::CopyButton::new(
+            (key.clone(), "copy"),
+            "Copy code",
+            crate::ui::buttons::CopyLook::Quiet {
+                side: Some(24.0),
+                icon: IconSize::Sm,
+                ink: look.fg.ink(Ink::Muted),
+                hover_ink: None,
+                hover_bg: look.fg.fill(Fill::Strong),
+                check: cx.theme().colors.success,
+            },
+        )
+        .shown_for(Some(Duration::from_millis(1500)))
+        .value(fence.code.clone());
         let open = self.open.clone();
         let path_link = fence.path.clone().zip(open);
-        let header = div()
-            .flex()
-            .items_center()
+        let header = gpui::component::h_flex()
             .gap_2()
             .min_h(px(36.0))
             .pl(px(10.0))

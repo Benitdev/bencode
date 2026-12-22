@@ -83,8 +83,10 @@ pub struct BotsState {
     /// Why a Bot's conversation could not be read, by Bot; the floating
     /// chat shows it in place of "Loading conversation…".
     pub load_errors: HashMap<String, String>,
+    /// Last requested bot while GPUI is opening the single floating window.
+    opening_float: Option<String>,
     /// The floating chat, while its window is open.
-    float: Option<gpui::WindowHandle<crate::ui::bot_float::BotFloat>>,
+    float: Option<crate::ui::bot_float::FloatWindow>,
     /// The context a running turn carries, by conversation: recorded as
     /// handed over once the turn ends with a provider session to name.
     carrying: HashMap<String, Carried>,
@@ -126,6 +128,7 @@ impl BotsState {
             pending_defaults: None,
             reset_error: None,
             load_errors: HashMap::new(),
+            opening_float: None,
             float: None,
             carrying: HashMap::new(),
             unread: HashMap::new(),
@@ -525,27 +528,47 @@ impl BenCodeApp {
         }
         self.close_rail_menu(cx);
         self.prepare_bot_session(id, cx);
-        let (app, bot_id) = (cx.entity(), id.to_string());
-        let existing = self.bots.float.take();
-        // Opening a window updates the app it is drawn from: after this one.
+        if self.bots.opening_float.replace(id.to_owned()).is_some() {
+            return;
+        }
+        let app = cx.entity();
+        let existing = self.bots.float;
+        // The float reads the app while it opens, after this update finishes.
         cx.defer(move |cx| {
-            let shown = existing.and_then(|float| {
-                float
+            let Some(bot_id) = app.read(cx).bots.opening_float.clone() else {
+                return;
+            };
+            if let Some(float) = existing
+                && float
                     .update(cx, |float, window, cx| {
                         float.show(&bot_id, window, cx);
                         crate::ui::native_window::present_floating_panel(window, cx);
                     })
-                    .ok()
-                    .map(|()| float)
-            });
-            let float = match shown {
-                Some(float) => Some(float),
-                // Never opened, or closed since.
-                None => crate::ui::bot_float::open(app.clone(), main, bot_id, cx)
-                    .map_err(|err| log::error!("could not open the floating chat: {err:#}"))
-                    .ok(),
-            };
-            app.update(cx, |this, _| this.bots.float = float);
+                    .is_ok()
+            {
+                app.update(cx, |this, _| this.bots.opening_float = None);
+                return;
+            }
+            app.update(cx, |this, _| this.bots.float = None);
+            let opening = crate::ui::bot_float::open(app.clone(), main, bot_id.clone(), cx);
+            cx.spawn(async move |cx| {
+                let result = opening.await;
+                app.update(cx, |this, cx| {
+                    let latest = this.bots.opening_float.take();
+                    match result {
+                        Ok(float) => {
+                            this.bots.float = Some(float);
+                            if let Some(latest) = latest
+                                && latest != bot_id
+                            {
+                                this.open_bot_float_over(&latest, main, cx);
+                            }
+                        }
+                        Err(err) => log::error!("could not open the floating chat: {err:#}"),
+                    }
+                });
+            })
+            .detach();
         });
     }
 
@@ -910,9 +933,7 @@ impl BenCodeApp {
     }
 
     /// The floating chat's window, while it is open.
-    pub(crate) fn bot_float_window(
-        &self,
-    ) -> Option<gpui::WindowHandle<crate::ui::bot_float::BotFloat>> {
+    pub(crate) fn bot_float_window(&self) -> Option<crate::ui::bot_float::FloatWindow> {
         self.bots.float
     }
 

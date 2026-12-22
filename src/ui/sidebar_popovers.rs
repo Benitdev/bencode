@@ -228,9 +228,7 @@ impl BenCodeApp {
                         }),
                 )
         };
-        let mut row = div()
-            .flex()
-            .items_center()
+        let mut row = gpui::component::h_flex()
             .justify_between()
             .gap_1()
             .px(px(2.0));

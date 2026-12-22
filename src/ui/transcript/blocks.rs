@@ -34,8 +34,6 @@ const USER_BUBBLE_MAX_WIDTH: f32 = 576.0;
 const CLAMP_LINES: usize = 4;
 /// The user bubble's line height.
 const LINE_HEIGHT: f32 = 22.0;
-/// How long a copy button shows its check (MonoCode).
-const COPIED_FOR: Duration = Duration::from_secs(2);
 /// Rough characters per bubble line, to tell when a message needs the clamp.
 const CHARS_PER_LINE: usize = 72;
 
@@ -183,78 +181,18 @@ fn toggle_action_button(
         .child(Icon::new(icon).size(IconSize::Xs).color(tint))
 }
 
-/// MonoCode `CopyTurnButton`: copies, then shows a check for two seconds.
-fn copy_button(
-    id: String,
-    text: String,
-    copied: bool,
-    cx: &Context<BenCodeApp>,
-) -> impl IntoElement {
-    copy_action_button(id, copied, cx, move |_| Some(text.clone()))
-}
-
-fn copy_action_button(
-    id: String,
-    copied: bool,
-    cx: &Context<BenCodeApp>,
-    read_text: impl Fn(&BenCodeApp) -> Option<String> + 'static,
-) -> impl IntoElement {
+/// MonoCode `CopyTurnButton`: the size and ink of the action buttons beside
+/// it, a green check for two seconds.
+fn copy_look(cx: &App) -> crate::ui::buttons::CopyLook {
     let colors = &cx.theme().colors;
-    let hover_bg = muted(colors.fg, 0.08);
-    let key = id.clone();
-    div()
-        .id(SharedString::from(id))
-        .size(px(22.0))
-        .rounded(px(6.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .cursor_pointer()
-        .owns_press()
-        .hover(move |s| s.bg(hover_bg))
-        .tooltip(Tooltip::text(if copied { "Copied" } else { "Copy" }))
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let Some(text) = read_text(this) else {
-                return;
-            };
-            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-            this.play_cue(crate::sounds::Cue::Copy);
-            this.transcript_ui.copied.insert(key.clone());
-            let key = key.clone();
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(COPIED_FOR).await;
-                let reset = this.update(cx, |this, cx| {
-                    this.transcript_ui.copied.remove(&key);
-                    this.redraw_regions(
-                        &[
-                            crate::ui::region::Region::Chat,
-                            crate::ui::region::Region::Bot,
-                        ],
-                        cx,
-                    );
-                });
-                if let Err(err) = reset {
-                    log::debug!("copy reset after app drop: {err:#}");
-                }
-            })
-            .detach();
-            this.redraw_regions(
-                &[
-                    crate::ui::region::Region::Chat,
-                    crate::ui::region::Region::Bot,
-                ],
-                cx,
-            );
-        }))
-        .child(if copied {
-            Icon::new(IconName::Check)
-                .size(IconSize::Xs)
-                .color(colors.success)
-        } else {
-            Icon::new(IconName::Copy)
-                .size(IconSize::Xs)
-                .color(muted(colors.fg, 0.4))
-        })
+    crate::ui::buttons::CopyLook::Quiet {
+        side: Some(22.0),
+        icon: IconSize::Xs,
+        ink: muted(colors.fg, 0.4),
+        hover_ink: None,
+        hover_bg: muted(colors.fg, 0.08),
+        check: colors.success,
+    }
 }
 
 fn dot(cx: &App) -> impl IntoElement {
@@ -615,14 +553,10 @@ impl BenCodeApp {
                     ButtonVariant::Subtle
                 })
         };
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_1()
                     .text_size(Text::Sm.px())
                     .text_color(colors.fg.ink(Ink::Secondary))
@@ -696,17 +630,20 @@ impl BenCodeApp {
         let note_text = text.clone();
         let time = block.started_at.and_then(clock_time);
         let colors = &cx.theme().colors;
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_0p5()
             .h(px(24.0))
             .opacity(0.0)
             .group_hover(group.clone(), |s| s.opacity(1.0))
             .child({
                 let id = format!("{}-copy", block.id);
-                let copied = self.transcript_ui.copied.contains(&id);
-                copy_button(id, text, copied, cx)
+                crate::ui::buttons::CopyButton::new(
+                    SharedString::from(id),
+                    "Copy message",
+                    copy_look(cx),
+                )
+                .with_sound(&cx.entity())
+                .value(text)
             })
             .when(editable, |el| {
                 el.child(toggle_action_button(
@@ -879,13 +816,19 @@ impl BenCodeApp {
                             )
                         } else {
                             let key = format!("turn-copy-{id}");
-                            let copied = self.transcript_ui.copied.contains(&key);
-                            el.child(copy_action_button(key, copied, cx, move |this| {
-                                this.sessions
-                                    .iter()
-                                    .find(|s| s.id == copy_session)
-                                    .map(|s| turns::turn_copy_text(&s.blocks, copy_range.clone()))
-                            }))
+                            el.child(crate::ui::buttons::copy_on_demand(
+                                crate::ui::buttons::CopyButton::new(
+                                    SharedString::from(key),
+                                    "Copy response",
+                                    copy_look(cx),
+                                ),
+                                cx,
+                                move |app| {
+                                    app.sessions.iter().find(|s| s.id == copy_session).map(|s| {
+                                        turns::turn_copy_text(&s.blocks, copy_range.clone())
+                                    })
+                                },
+                            ))
                             .child(action_button(
                                 format!("turn-note-{id}"),
                                 IconName::FilePlus,

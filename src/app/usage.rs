@@ -239,10 +239,8 @@ impl BenCodeApp {
         self.usage.add_error = None;
         self.usage.reset_error = None;
         if view == UsageView::Add {
-            crate::ui::composer::menus::focus_later(
-                gpui::Focusable::focus_handle(self.account_name_input.read(cx), cx),
-                cx,
-            );
+            self.account_name_input
+                .update(cx, |input, cx| input.request_focus(cx));
         }
         cx.notify();
     }

@@ -63,9 +63,7 @@ impl BenCodeApp {
                     .pb_10()
                     .child(page),
             );
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(self.render_automation_header(&draft, stored, history, cx))
@@ -92,17 +90,13 @@ impl BenCodeApp {
         let enable = cx.listener(|this, on: &bool, _, cx| this.set_editor_enabled(*on, cx));
         // One line each, never wrapped: the switch with the project and
         // model, then when it runs.
-        let summary = div()
-            .flex()
-            .flex_col()
+        let summary = gpui::component::v_flex()
             .gap(px(6.0))
             .min_w_0()
             .text_size(Text::Base.px())
             .text_color(muted)
             .child(
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .min_w_0()
                     .child(
@@ -145,9 +139,7 @@ impl BenCodeApp {
             }))
         });
         div().flex_none().child(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap(px(10.0))
                 .mx_auto()
                 .w_full()
@@ -176,9 +168,7 @@ impl BenCodeApp {
                                 ),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
+                            gpui::component::v_flex()
                                 .gap(px(6.0))
                                 .flex_1()
                                 .min_w_0()
@@ -208,9 +198,7 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> Div {
         let fg = cx.theme().colors.fg;
-        let edits = div()
-            .flex()
-            .items_center()
+        let edits = gpui::component::h_flex()
             .gap_2()
             .when(!dirty, |el| el.invisible())
             .child(
@@ -359,9 +347,7 @@ impl BenCodeApp {
     fn render_automation_summary(&self, draft: &AutomationRow, cx: &Context<Self>) -> [Div; 3] {
         let fg = cx.theme().colors.fg;
         let item = |icon: AnyElement, text: String| {
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap(px(6.0))
                 .min_w_0()
                 .child(icon)
@@ -391,9 +377,7 @@ impl BenCodeApp {
                 let room = self.room_by_id(room_id);
                 let label =
                     room.map_or_else(|| "Bot Room".to_string(), |r| r.display_name().to_string());
-                let avatars = div()
-                    .flex()
-                    .items_center()
+                let avatars = gpui::component::h_flex()
                     .gap(px(2.0))
                     .children(room.into_iter().flat_map(|r| {
                         r.members.iter().take(3).filter_map(|m| {
@@ -430,7 +414,7 @@ impl BenCodeApp {
         let amber = Status::Attention.color(fg);
         let has_events = !schedule::event_triggers(draft).is_empty();
         let has_times = !schedule::time_triggers(draft).is_empty();
-        let line = div().flex().items_center().gap_2().min_w_0().child(
+        let line = gpui::component::h_flex().gap_2().min_w_0().child(
             Icon::new(if has_events && !has_times {
                 IconName::Zap
             } else {

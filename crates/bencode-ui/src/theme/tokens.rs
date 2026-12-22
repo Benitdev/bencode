@@ -1,6 +1,4 @@
-use gpui::{
-    BoxShadow, Div, Hsla, InteractiveElement, Pixels, Rems, Size, Stateful, Styled, px, rems, size,
-};
+use gpui::{BoxShadow, Hsla, InteractiveElement, Pixels, Rems, Size, Styled, px, rems, size};
 
 use super::{Mode, Theme};
 
@@ -77,7 +75,7 @@ impl Tone for Hsla {
     }
 }
 
-/// Shared rest / hover / active fills for interactive `Stateful<Div>` surfaces
+/// Shared rest / hover / active fills for interactive surfaces
 /// so controls across `bencode-ui` and the app share one translucent scale.
 pub trait InteractiveSurface: Sized {
     /// Transparent at rest → `Fill::Hover` on hover → `Fill::Selected` when active.
@@ -91,7 +89,7 @@ pub trait InteractiveSurface: Sized {
     fn tonal_surface(self, active: bool, fg: Hsla) -> Self;
 }
 
-impl InteractiveSurface for Stateful<Div> {
+impl<T: Styled + InteractiveElement> InteractiveSurface for T {
     fn ghost_surface(self, active: bool, fg: Hsla) -> Self {
         if active {
             self.bg(fg.fill(Fill::Selected))

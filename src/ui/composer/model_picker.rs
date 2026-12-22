@@ -12,6 +12,7 @@ use gpui::{
     AnimationExt as _, AnyElement, App, Context, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, SharedString, Styled, div, prelude::*,
 };
+use std::sync::Arc;
 
 use crate::ui::scale::px;
 use serde_json::{Map, Value};
@@ -227,44 +228,46 @@ pub fn filtered_models(
     query: &str,
     machine: Option<&crate::app::remote::MachineCatalog>,
     account_for: impl Fn(HarnessKind) -> Option<String>,
-) -> Vec<ModelOption> {
+) -> Arc<[ModelOption]> {
     let query = query.trim().to_lowercase();
-    let listed = |kind: HarnessKind| -> Vec<ModelOption> {
-        machine
+    let listed = |kind: HarnessKind| -> Arc<[ModelOption]> {
+        if let Some(models) = machine
             .and_then(|m| m.models.get(&kind))
-            .filter(|models| !models.is_empty())
-            .cloned()
-            .unwrap_or_else(|| {
-                let account = account_for(kind);
-                catalog::models_for_account(kind, account.as_deref()).to_vec()
-            })
+            .filter(|m| !m.is_empty())
+        {
+            return Arc::clone(models);
+        }
+        catalog::models_for_account(kind, account_for(kind).as_deref())
     };
-    let pool: Vec<ModelOption> = match tab {
+    let pool = match tab {
         ModelTab::Favorites => favorites
             .iter()
             .filter_map(|k| {
                 let kind = catalog::harness_of(k)?;
-                let account = account_for(kind);
                 listed(kind)
-                    .into_iter()
+                    .iter()
                     .find(|m| &m.key == k)
-                    .or_else(|| catalog::find_for_account(k, account.as_deref()))
+                    .cloned()
+                    .or_else(|| catalog::find_for_account(k, account_for(kind).as_deref()))
             })
             .collect(),
         ModelTab::Harness(kind) => listed(kind),
     };
-    pool.into_iter()
+    if query.is_empty() {
+        return pool;
+    }
+    pool.iter()
         .filter(|m| {
-            query.is_empty()
-                || format!(
-                    "{} {} {}",
-                    m.label,
-                    m.harness.label(),
-                    m.provider.as_deref().unwrap_or("")
-                )
-                .to_lowercase()
-                .contains(&query)
+            format!(
+                "{} {} {}",
+                m.label,
+                m.harness.label(),
+                m.provider.as_deref().unwrap_or("")
+            )
+            .to_lowercase()
+            .contains(&query)
         })
+        .cloned()
         .collect()
 }
 
@@ -344,14 +347,17 @@ impl BenCodeApp {
         }
     }
 
-    fn visible_models(&self, cx: &Context<Self>) -> Vec<ModelOption> {
+    fn visible_models(&self, cx: &Context<Self>) -> Arc<[ModelOption]> {
         // Favorites only offer installed harnesses (MonoCode `visibleHarnesses`).
-        let favorites: Vec<String> = self
-            .favorite_models
-            .iter()
-            .filter(|k| catalog::harness_of(k).is_some_and(|h| self.harness_available(h)))
-            .cloned()
-            .collect();
+        let favorites = if self.composer_menus.model_tab == ModelTab::Favorites {
+            self.favorite_models
+                .iter()
+                .filter(|k| catalog::harness_of(k).is_some_and(|h| self.harness_available(h)))
+                .cloned()
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         filtered_models(
             self.composer_menus.model_tab,
             &favorites,
@@ -409,6 +415,8 @@ impl BenCodeApp {
             .iter()
             .position(|m| m.key == current)
             .unwrap_or(0);
+        self.model_scroll
+            .scroll_to_item(self.model_picker_index, gpui::ScrollStrategy::Nearest);
     }
 
     /// Opens the menu on its first row with the current provider's tab, or
@@ -462,7 +470,6 @@ impl BenCodeApp {
         self.model_search_input
             .update(cx, |input, cx| input.set_text("", cx));
         self.highlight_current_model(cx);
-        self.picker_scroll.scroll_to_item(self.model_picker_index);
         self.focus_model_search(cx);
         cx.notify();
     }
@@ -593,7 +600,8 @@ impl BenCodeApp {
                 models.get(self.model_picker_index).map(|m| m.key.clone());
             self.composer_menus.model_gauge_hover = None;
             self.composer_menus.model_gauge_from = None;
-            self.picker_scroll.scroll_to_item(self.model_picker_index);
+            self.model_scroll
+                .scroll_to_item(self.model_picker_index, gpui::ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -632,7 +640,6 @@ impl BenCodeApp {
         self.model_search_input
             .update(cx, |input, cx| input.set_text("", cx));
         self.highlight_current_model(cx);
-        self.picker_scroll.scroll_to_item(self.model_picker_index);
         self.focus_model_search(cx);
         cx.notify();
     }
@@ -849,7 +856,7 @@ impl BenCodeApp {
             popover_card("composer-model-popover", MODEL_MENU_WIDTH, cx)
                 .flex()
                 .flex_col()
-                .child(self.model_picker_body(current_key, &models, list_h, cx))
+                .child(self.model_picker_body(current_key, models, list_h, cx))
                 .child(self.model_picker_footer(current_key, cx)),
             cx,
         );
@@ -870,9 +877,7 @@ impl BenCodeApp {
         let colors = &cx.theme().colors;
         let values = self.current_model_values();
         let (effort, rest) = self.footer_settings(current_key, values);
-        let heading = div()
-            .flex()
-            .items_center()
+        let heading = gpui::component::h_flex()
             .gap_2()
             .text_size(Text::Md.px())
             .text_color(colors.fg.ink(Ink::Secondary))
@@ -908,18 +913,14 @@ impl BenCodeApp {
             )
             .child(access_label)
             .child(chevron(cx));
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .border_t_1()
             .border_color(colors.border.opacity(0.7))
             // A model without an effort shows no name or slider, only
             // the bar.
             .when_some(slider, |el, slider| {
                 el.child(
-                    div()
-                        .flex()
-                        .flex_col()
+                    gpui::component::v_flex()
                         .gap_2p5()
                         .px(px(FOOTER_PADDING))
                         .pt(px(10.0))
@@ -997,9 +998,7 @@ impl BenCodeApp {
                 )
                 .child(label)
         });
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_1p5()
             .child(slider)
             .child(div().relative().h(px(16.0)).children(labels))
@@ -1297,14 +1296,14 @@ impl BenCodeApp {
         popover_card("model-flyout", MODEL_MENU_WIDTH, cx)
             .flex()
             .flex_col()
-            .child(self.model_picker_body(current_key, &models, list_height(), cx))
+            .child(self.model_picker_body(current_key, models, list_height(), cx))
     }
 
     /// The search bar, the provider tabs, and the scrolling models.
     fn model_picker_body(
         &self,
         current_key: &str,
-        models: &[ModelOption],
+        models: Arc<[ModelOption]>,
         list_h: f32,
         cx: &Context<Self>,
     ) -> gpui::Div {
@@ -1436,45 +1435,58 @@ impl BenCodeApp {
         // so below them, as the list may still change.
         let first_load = matches!(tab, ModelTab::Harness(kind)
             if !catalog::has_account_models(kind, Some(&self.catalog_account_id(kind))));
-        let still_loading = (loading && first_load && !models.is_empty()).then(|| {
-            div()
-                .px_2()
-                .py_2()
-                .text_size(Text::Sm.px())
-                .text_color(colors.fg.ink(Ink::Muted))
-                .child("Loading this account's models…")
-        });
-        let empty = models.is_empty().then(|| {
-            div()
-                .px_2()
-                .py_3()
-                .text_size(Text::Base.px())
-                .text_color(colors.fg.ink(Ink::Secondary))
-                .child(if tab == ModelTab::Favorites && query.trim().is_empty() {
-                    "No favorite models"
-                } else if loading {
-                    "Loading models…"
-                } else {
-                    "No matching models"
-                })
-        });
-        let rows = models.iter().enumerate().map(|(ix, model)| {
-            let highlighted = self.composer_menus.model_hovered.as_deref()
-                == Some(model.key.as_str())
-                || (show_cursor && ix == active);
-            self.model_row(model, current_key, highlighted, cx)
-        });
-        let list = div()
-            .id("model-flyout-list")
-            .flex_none()
-            .h(px(list_h))
-            .track_scroll(&self.picker_scroll)
-            .overflow_y_scroll()
-            .px(px(LIST_PADDING))
-            .py(px(LIST_PADDING))
-            .children(rows)
-            .children(still_loading)
-            .children(empty);
+        let list = div().flex_none().h(px(list_h));
+        let list = if models.is_empty() {
+            list.p(px(LIST_PADDING)).child(
+                div()
+                    .px_2()
+                    .py_3()
+                    .text_size(Text::Base.px())
+                    .text_color(colors.fg.ink(Ink::Secondary))
+                    .child(gpui::component::live_region::LiveRegion::new(
+                        "model-picker-status",
+                        if tab == ModelTab::Favorites && query.trim().is_empty() {
+                            "No favorite models"
+                        } else if loading {
+                            "Loading models…"
+                        } else {
+                            "No matching models"
+                        },
+                    )),
+            )
+        } else {
+            let key = current_key.to_owned();
+            let count = models.len() + usize::from(loading && first_load);
+            let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|ix| {
+                        let Some(model) = models.get(ix) else {
+                            return gpui::component::h_flex()
+                                .h(px(OPTION_HEIGHT))
+                                .px_2()
+                                .text_size(Text::Sm.px())
+                                .text_color(cx.theme().colors.fg.ink(Ink::Muted))
+                                .child(gpui::component::live_region::LiveRegion::new(
+                                    "model-picker-account-loading",
+                                    "Loading this account's models…",
+                                ))
+                                .into_any_element();
+                        };
+                        let highlighted = this.composer_menus.model_hovered.as_deref()
+                            == Some(model.key.as_str())
+                            || (show_cursor && ix == active);
+                        this.model_row(model, &key, highlighted, cx)
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            list.child(
+                gpui::uniform_list("model-flyout-list", count, rows)
+                    .track_scroll(&self.model_scroll)
+                    .size_full()
+                    .p(px(LIST_PADDING)),
+            )
+        };
         div()
             .w_full()
             .flex_none()

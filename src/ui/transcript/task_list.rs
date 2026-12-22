@@ -89,9 +89,7 @@ pub(super) fn card(
                 .min_w_0()
                 .flex_1()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .justify_between()
                         .gap_3()
                         .child(

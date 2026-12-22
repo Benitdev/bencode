@@ -1,4 +1,4 @@
-//! Native code editor: one `CodeEditor` per open file, background reads, atomic saves.
+//! Native code editor: one `FileEditor` per open file, background reads, atomic saves.
 
 mod blame;
 pub mod csv_preview;
@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bencode_ui::editor::{CodeEditor, EditorEvent, LineNumbers};
+use bencode_ui::editor::{EditorEvent, FileEditor};
 use gpui::{Context, Entity, SharedString, Subscription, Window, prelude::*};
 
 use crate::app::BenCodeApp;
@@ -29,7 +29,7 @@ pub use preview::FileViewMode;
 
 /// A live editor and the subscription that tracks its edits.
 pub struct EditorHandle {
-    pub entity: Entity<CodeEditor>,
+    pub entity: Entity<FileEditor>,
     /// Where the file is, fixed when it opened: its tab keeps the path
     /// relative to the project it opened in, which may no longer be the
     /// workspace's.
@@ -88,8 +88,6 @@ pub struct EditorState {
     pub pending_close: Option<String>,
     /// Dirty files whose disk copy changed underneath, with the disk text.
     pub disk_conflicts: HashMap<String, String>,
-    /// Files whose next `Changed` event is a reload, not an edit.
-    reloading: HashSet<String>,
     /// The active file's selected lines, if any.
     pub selection: Option<EditorSelection>,
     /// Where to put the cursor once this file is open (search results).
@@ -157,11 +155,17 @@ enum SaveError {
 /// Writes `text` unless the disk copy changed since it was last seen
 /// (`known` hash); returns the hash of what was written.
 fn save_unless_changed(path: &std::path::Path, text: &str, known: u64) -> Result<u64, SaveError> {
-    let (current, encoding) = files::read_encoded(path, MAX_EDITOR_FILE_BYTES)
-        .map_err(|err| SaveError::Io(err.to_string()))?;
-    if disk_sync::content_hash(&current) != known {
-        return Err(SaveError::ChangedOnDisk(current));
-    }
+    let encoding = match files::read_existing_encoded(path, MAX_EDITOR_FILE_BYTES)
+        .map_err(|err| SaveError::Io(err.to_string()))?
+    {
+        Some((current, encoding)) => {
+            if disk_sync::content_hash(&current) != known {
+                return Err(SaveError::ChangedOnDisk(current));
+            }
+            encoding
+        }
+        None => files::Encoding::Utf8,
+    };
     let bytes = encoding
         .encode(text)
         .map_err(|err| SaveError::Io(err.to_string()))?;
@@ -307,7 +311,7 @@ impl BenCodeApp {
         };
         entity.update(cx, |editor, cx| {
             let range = reveal_range(editor.text(), reveal.line, reveal.column, reveal.len);
-            editor.select([range], cx);
+            editor.reveal(range, cx);
         });
     }
 
@@ -440,26 +444,20 @@ impl BenCodeApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> EditorHandle {
-        let entity = cx.new(|cx| {
-            CodeEditor::new(text, window, cx)
-                .language(detect_language(path))
-                .line_numbers(LineNumbers::Absolute)
-                // No minimap: bencode-ui colours the whole file and paints a quad
-                // per token on every render (about 3ms a frame at 1,600
-                // lines), and the editor renders whenever the app does.
-                .sticky_scroll()
-                .rainbow_brackets()
-        });
+        let language = match detect_language(path) {
+            "TypeScript" if path.ends_with(".tsx") => "tsx".to_owned(),
+            "Shell" => "bash".to_owned(),
+            "Plain text" | "CSV" | "TSV" => "text".to_owned(),
+            name => name.to_ascii_lowercase(),
+        };
+        let entity = cx.new(|cx| FileEditor::new(text, language, window, cx));
         let key = path.to_string();
         let changes = cx.subscribe(&entity, move |this, editor, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Changed) {
                 if let Some(handle) = this.editor.files.get_handle_mut(&key) {
                     handle.csv_preview.get_mut().take();
                 }
-                if this.editor.reloading.remove(&key) {
-                    return;
-                }
-                let lines = count_lines(editor.read(cx).text());
+                let lines = editor.read(cx).line_count();
                 this.editor.files.mark_changed(&key, lines);
                 // The tab's unsaved mark and the line count are the file
                 // pane's alone.
@@ -468,27 +466,37 @@ impl BenCodeApp {
         });
         // Only a change in the selected lines redraws the app.
         let selection_key = path.to_string();
+        let mut last_state: Option<(usize, usize, bool)> = None;
         let selection = cx.observe_in(&entity, window, move |this, editor, window, cx| {
             let editor = editor.read(cx);
             let primary = editor.primary();
             let head = primary.head;
-            let next = selected_lines(editor.text(), primary.anchor, primary.head).map(
-                |(start_line, end_line)| EditorSelection {
-                    path: selection_key.clone(),
-                    start_line,
-                    end_line,
-                },
-            );
-            let mine = this
+            let dirty = this
                 .editor
-                .selection
-                .as_ref()
-                .is_none_or(|s| s.path == selection_key);
-            if mine && this.editor.selection != next {
-                this.editor.selection = next;
-                this.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
+                .files
+                .get(&selection_key)
+                .is_some_and(|file| file.is_dirty());
+            let state = (primary.anchor, head, dirty);
+            if last_state != Some(state) {
+                last_state = Some(state);
+                let next = selected_lines(editor.text(), primary.anchor, head).map(
+                    |(start_line, end_line)| EditorSelection {
+                        path: selection_key.clone(),
+                        start_line,
+                        end_line,
+                    },
+                );
+                let mine = this
+                    .editor
+                    .selection
+                    .as_ref()
+                    .is_none_or(|s| s.path == selection_key);
+                if mine && this.editor.selection != next {
+                    this.editor.selection = next;
+                    this.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
+                }
+                this.track_line_blame(&selection_key, cx);
             }
-            this.track_line_blame(&selection_key, cx);
             // A ⌘-click placed the caret on the name to go to.
             if this.definition.jump_on_click.as_deref() == Some(selection_key.as_str()) {
                 this.definition.jump_on_click = None;

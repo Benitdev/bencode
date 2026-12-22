@@ -19,8 +19,10 @@ pub use branches::{
     stash_changes, switch_branch,
 };
 pub use diffs::{
-    Blob, DiffSource, MAX_BLOB_BYTES, commit_files, file_blobs, file_diff, split_patch,
+    Blob, DiffSource, MAX_BLOB_BYTES, commit_files, commit_patch, file_blobs, file_diff,
+    split_patch,
 };
+pub(crate) use diffs::{MAX_PATCH_BYTES, patch};
 pub use rows::number_rows;
 
 pub mod worktrees;

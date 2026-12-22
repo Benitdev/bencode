@@ -57,9 +57,7 @@ impl BenCodeApp {
         let fg = cx.theme().colors.fg;
         let cli = self.settings.delete_cli_sessions;
         let option = self.cli_session_option(&ids, cx);
-        let body = div()
-            .flex()
-            .flex_col()
+        let body = gpui::component::v_flex()
             .gap_3()
             .text_size(Text::Md.px())
             .line_height(relative(1.5))
@@ -141,9 +139,7 @@ impl BenCodeApp {
             )
         };
         Some(
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_1()
                 .child(
                     Checkbox::new("delete-cli-sessions", self.settings.delete_cli_sessions)

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Bounds, Div, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Stateful, Styled, Window, canvas,
+    AnyElement, App, Bounds, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas,
     prelude::*,
 };
 use jiff::civil::Date;
@@ -79,7 +79,7 @@ pub(crate) fn picker_field(
     popup: impl FnOnce(Run, Bounds<Pixels>, &mut Window, &mut App) -> AnyElement,
     window: &mut Window,
     cx: &mut App,
-) -> Stateful<Div> {
+) -> gpui::base::DatePicker {
     let Face {
         icon,
         shown,
@@ -109,7 +109,15 @@ pub(crate) fn picker_field(
     let popup = open.then(|| popup(close, anchor, window, cx));
     let subtle = cx.theme().colors.fg_subtle;
     let (click, keys, measure, focus) = (state.clone(), state.clone(), state, trigger.clone());
-    field_button(id, &trigger, size, (disabled, quiet), window, cx)
+    let action_state = click.clone();
+    let action_focus = trigger.clone();
+    let picker = gpui::base::DatePicker::new(id, &trigger)
+        .open(open)
+        .disabled(disabled)
+        .on_open_change(move |next, window, cx| {
+            toggle(&action_state, next, &action_focus, window, cx)
+        });
+    field_button(picker, &trigger, size, (disabled, quiet), window, cx)
         .when(!disabled, |field| {
             let focus_keys = focus.clone();
             field

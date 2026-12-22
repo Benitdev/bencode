@@ -302,10 +302,23 @@ impl BenCodeApp {
         let (table, scroll) = match cache.as_ref().expect("csv preview cache populated") {
             CsvPreviewCache::Ready { table, scroll } => (table.clone(), scroll),
             CsvPreviewCache::Loading { .. } => {
-                return div().p_3().child("Loading table…").into_any_element();
+                return div()
+                    .p_3()
+                    .text_size(Text::Base.px())
+                    .text_color(cx.theme().colors.fg.ink(Ink::Secondary))
+                    .child(gpui::component::live_region::LiveRegion::new(
+                        "csv-preview-loading",
+                        "Loading table…",
+                    ))
+                    .into_any_element();
             }
             CsvPreviewCache::Limited(message) => {
-                return div().p_3().child(*message).into_any_element();
+                return div()
+                    .p_3()
+                    .text_size(Text::Base.px())
+                    .text_color(cx.theme().colors.fg.ink(Ink::Secondary))
+                    .child(*message)
+                    .into_any_element();
             }
         };
         if table.headers.is_empty() && table.rows.is_empty() {
@@ -444,9 +457,7 @@ impl BenCodeApp {
         .min_h_0()
         .w_full();
 
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -469,9 +480,7 @@ impl BenCodeApp {
                     .w_full()
                     .overflow_x_scroll()
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        gpui::component::v_flex()
                             .h_full()
                             .w(px(total_w))
                             .min_w_full()

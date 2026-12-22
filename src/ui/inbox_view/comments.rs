@@ -180,23 +180,22 @@ impl BenCodeApp {
         let thread = match self.inbox(cx).threads.get(&key) {
             Some(Ok(thread)) => thread,
             Some(Err(err)) => {
-                return section.pt_5().child(
-                    div()
-                        .text_size(Text::Base.px())
-                        .text_color(fg.ink(Ink::Muted))
-                        .child(SharedString::from(err.clone())),
-                );
+                return section.pt_5().child(gpui::component::alert::Alert::error(
+                    SharedString::from(format!("inbox-comments-error-{key}")),
+                    err.clone(),
+                ));
             }
             None => {
                 return section.pt_5().child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .text_size(Text::Base.px())
                         .text_color(fg.ink(Ink::Muted))
                         .child(super::loading_icon(fg.ink(Ink::Muted), cx))
-                        .child("Loading comments"),
+                        .child(gpui::component::live_region::LiveRegion::new(
+                            "inbox-comments-loading",
+                            "Loading comments",
+                        )),
                 );
             }
         };
@@ -211,9 +210,7 @@ impl BenCodeApp {
             format!("{count} comments")
         };
         section.pt_5().child(
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .gap_2()
                 .text_size(Text::Base.px())
                 .text_color(fg.ink(Ink::Secondary))
@@ -408,9 +405,10 @@ impl BenCodeApp {
         let error = translations.error(&translation_key).map(|err| {
             div()
                 .when(!nested, |el| el.px_3().pb_2())
-                .text_size(Text::Base.px())
-                .text_color(colors.danger.opacity(0.9))
-                .child(SharedString::from(err.to_string()))
+                .child(gpui::component::alert::Alert::error(
+                    SharedString::from(format!("inbox-comment-translate-error-{}", comment.id)),
+                    err.to_string(),
+                ))
         });
         let body = has_body.then(|| {
             div()
@@ -426,9 +424,7 @@ impl BenCodeApp {
                 )
         });
         let replies = (!nested && !comment.replies.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_3()
                 .px_3()
                 .py_2()
@@ -472,9 +468,7 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let fg = cx.theme().colors.fg;
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_1()
             .child(
                 div()
@@ -544,14 +538,10 @@ impl BenCodeApp {
         let posting = self.inbox(cx).comment_posting;
         let typed = !self.inbox_comment_input.read(cx).text().trim().is_empty();
         let reply = self.inbox(cx).reply_to.clone();
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_2()
             .children(reply.as_ref().map(|reply| {
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap_2()
                     .text_size(Text::Base.px())
                     .text_color(fg.ink(Ink::Secondary))
@@ -615,10 +605,7 @@ impl BenCodeApp {
                     ),
             )
             .children(self.inbox(cx).comment_error.clone().map(|error| {
-                div()
-                    .text_size(Text::Base.px())
-                    .text_color(colors.danger.opacity(0.9))
-                    .child(error)
+                gpui::component::alert::Alert::error("inbox-comment-post-error", error)
             }))
     }
 }

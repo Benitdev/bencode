@@ -6,16 +6,16 @@ use bencode_ui::data_display::Avatar;
 use bencode_ui::feedback::EmptyState;
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, AvatarSize, ControlSize, IconSize};
+use gpui::component::{Sizable as _, clipboard::Clipboard};
 use gpui::{
-    AnyElement, ClipboardItem, Context, IntoElement, ParentElement, SharedString, Styled, div,
-    uniform_list,
+    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, div, uniform_list,
 };
 
 use crate::app::BenCodeApp;
 use crate::app::blame::Load;
 use crate::app::file_pane::PaneTab;
 use crate::git::blame::FileCommit;
-use crate::ui::rows::{ListRow, row_button};
+use crate::ui::rows::ListRow;
 use crate::ui::scale::px;
 use crate::ui::tokens::{Ink, Text, Tone as _};
 
@@ -43,9 +43,7 @@ impl BenCodeApp {
                 empty("Reading history…", format!("git log --follow -- {path}"))
             }
         };
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .flex_1()
             .min_h_0()
             .child(self.render_history_header(
@@ -55,7 +53,7 @@ impl BenCodeApp {
                 matches!(load, Some(Load::Loading)),
                 cx,
             ))
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            .child(gpui::component::v_flex().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
@@ -82,9 +80,7 @@ impl BenCodeApp {
                 format!("{n} commits")
             }
         });
-        div()
-            .flex()
-            .items_center()
+        gpui::component::h_flex()
             .gap_1p5()
             .h(theme.control_height(ControlSize::Lg))
             .px_3()
@@ -93,9 +89,33 @@ impl BenCodeApp {
             .bg(colors.surface)
             .text_size(Text::Sm.px())
             .text_color(fg.ink(Ink::Muted))
-            .child(Icon::new(IconName::History).size(IconSize::Xs))
-            .child(div().flex_1().min_w_0().truncate().child(shown_path))
-            .children(counted.map(|text| div().flex_none().child(text)))
+            .child(bencode_ui::overlays::hover_card(
+                "history-path",
+                Icon::new(IconName::History).size(IconSize::Xs),
+                {
+                    let path = SharedString::from(full.clone());
+                    move |_, _| {
+                        gpui::component::v_flex()
+                            .max_w(px(420.))
+                            .gap_2()
+                            .child(div().text_size(Text::Sm.px()).child(path.clone()))
+                            .child(
+                                Clipboard::new("copy-history-path")
+                                    .small()
+                                    .label("Copy file path")
+                                    .value(path.clone()),
+                            )
+                    }
+                },
+                cx,
+            ))
+            .child(crate::ui::breadcrumbs::file_path(
+                "history-file",
+                shown_path,
+            ))
+            .children(counted.map(|text| {
+                gpui::component::live_region::LiveRegion::new("history-count", text).flex_none()
+            }))
             .child(
                 self.refresh_control(
                     format!("file-history-reload-{full}"),
@@ -112,11 +132,11 @@ impl BenCodeApp {
     fn render_history_list(
         &self,
         cwd: &str,
-        commits: &[FileCommit],
+        commits: &std::sync::Arc<[FileCommit]>,
         cx: &Context<Self>,
     ) -> AnyElement {
         let now = crate::app::now_ms();
-        let (cwd, commits) = (cwd.to_string(), commits.to_vec());
+        let (cwd, commits) = (cwd.to_string(), commits.clone());
         let len = commits.len();
         let rows = cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
             range
@@ -174,12 +194,11 @@ fn history_row(cwd: &str, commit: &FileCommit, now: i64, cx: &Context<BenCodeApp
         }
     })
     .action(
-        row_button(
-            format!("file-history-copy-{}", commit.sha),
-            IconName::Copy,
-            "Copy commit id",
+        crate::ui::buttons::copy_button(
+            SharedString::from(format!("file-history-copy-{sha}")),
+            "Copy commit ID",
         )
-        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()))),
+        .value(sha),
     )
     .into_any_element()
 }

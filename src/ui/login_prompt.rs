@@ -5,9 +5,7 @@
 use bencode_ui::buttons::{Button, ButtonVariant};
 use bencode_ui::primitives::IconName;
 use bencode_ui::theme::{ActiveTheme, ControlSize};
-use gpui::{
-    AnyElement, ClipboardItem, Context, IntoElement, ParentElement, Styled, div, prelude::*,
-};
+use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div, prelude::*};
 
 use crate::app::BenCodeApp;
 use crate::app::accounts::LoginOrigin;
@@ -42,7 +40,7 @@ impl BenCodeApp {
             "Browser didn't open? Open the link in a browser on this Mac."
         };
         let (open_url, copy_url) = (prompt.url.clone(), prompt.url.clone());
-        let named = !self.login_code_input.read(cx).text().trim().is_empty();
+        let named = !self.login_code_input.read(cx).value(cx).trim().is_empty();
         Some(
             div()
                 .mt_3()
@@ -67,21 +65,22 @@ impl BenCodeApp {
                                 }),
                         )
                         .child(
-                            Button::new("login-copy-link", "Copy link")
-                                .size(ControlSize::Sm)
-                                .icon(IconName::Copy)
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_url.clone(),
-                                    ))
-                                }),
+                            // Matches "Open link" beside it.
+                            crate::ui::buttons::CopyButton::new(
+                                "login-copy-link",
+                                "Copy link",
+                                crate::ui::buttons::CopyLook::Labeled {
+                                    size: Some(ControlSize::Sm),
+                                    variant: None,
+                                    copied: None,
+                                },
+                            )
+                            .value(copy_url),
                         ),
                 )
                 .when(prompt.accepts_code, |el| {
                     el.child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap_1()
                             .h(px(32.0))
                             .mt_2()

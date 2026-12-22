@@ -1,11 +1,15 @@
+use gpui::base::{Toggle, ToggleGroup};
 use std::rc::Rc;
 
 use gpui::{
     App, ElementId, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*,
+    RenderOnce, SharedString, Styled, Window, prelude::*,
 };
 
-use super::{button::label_size, segmented::segment_colors};
+use super::{
+    button::{claim, label_size},
+    segmented::segment_colors,
+};
 use crate::{
     primitives::{FocusRing, tab_stop},
     theme::{ActiveTheme, ControlSize, Elevation, Radius},
@@ -76,15 +80,20 @@ impl RenderOnce for Toggles {
         let dark = theme.is_dark();
         let (track_bg, thumb_bg, thumb_border) = segment_colors(theme);
         let (text, _) = label_size(self.size);
+        let base_id = self.id.clone();
         let options = self.options.into_iter().zip(focuses).enumerate().map(
             |(ix, ((value, label, on), focus))| {
-                let (click, keys) = (self.on_toggle.clone(), self.on_toggle.clone());
-                let key_value = value.clone();
-                div()
-                    .id(("toggle", ix))
-                    .role(Role::CheckBox)
-                    .aria_toggled(on.into())
-                    .aria_label(label.clone())
+                let click = self.on_toggle.clone();
+                let chip_bg = if on {
+                    thumb_bg
+                } else {
+                    gpui::transparent_black()
+                };
+                Toggle::new((base_id.clone(), format!("toggle-{ix}")))
+                    .pressed(on)
+                    .bg(chip_bg)
+                    .hover(|style| style.text_color(colors.fg))
+                    .accessibility_label(label.clone())
                     .flex()
                     .flex_none()
                     .items_center()
@@ -92,7 +101,7 @@ impl RenderOnce for Toggles {
                     .h(theme.control_height(self.size))
                     .min_w(theme.control_height(self.size))
                     .px(theme.control_padding(self.size))
-                    .rounded(theme.radius(Radius::Md))
+                    .map(|el| Styled::rounded(el, theme.radius(Radius::Md)))
                     .border_1()
                     .text_size(theme.text_size(text))
                     .cursor_pointer()
@@ -109,32 +118,19 @@ impl RenderOnce for Toggles {
                             chip.border_color(gpui::transparent_black())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(colors.fg_muted)
-                                .hover(|style| style.text_color(colors.fg))
                         }
                     })
-                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                        window.prevent_default();
-                        crate::selection::claim_press(cx);
-                    })
-                    .on_click(move |_, window, cx| {
-                        log::info!("toggles: {value} {}", !on);
+                    .on_mouse_down(MouseButton::Left, claim)
+                    .on_change(move |next, _, window, cx| {
+                        log::info!("toggles: {value} {next}");
                         if let Some(click) = &click {
-                            click(&value, !on, window, cx);
-                        }
-                    })
-                    .on_key_down(move |event, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "space" | "enter") {
-                            cx.stop_propagation();
-                            if let Some(keys) = &keys {
-                                keys(&key_value, !on, window, cx);
-                            }
+                            click(&value, next, window, cx);
                         }
                     })
                     .child(label)
             },
         );
-        div()
-            .id(self.id)
+        ToggleGroup::new(self.id)
             .flex()
             .flex_none()
             .gap_0p5()

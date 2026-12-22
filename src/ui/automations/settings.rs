@@ -96,9 +96,7 @@ impl BenCodeApp {
         draft: &AutomationRow,
         cx: &Context<Self>,
     ) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_8()
             .child(self.render_automation_triggers(draft, cx))
             .child(self.render_automation_instructions(draft, cx))
@@ -145,21 +143,17 @@ impl BenCodeApp {
                     .on_click(pick),
             )
         });
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_3()
             .child(section_title("Triggers", muted))
             .child(
                 panel(fg)
                     .when(!none, |el| {
-                        el.child(div().flex().flex_col().px_3().py(px(6.0)).children(rows))
+                        el.child(gpui::component::v_flex().px_3().py(px(6.0)).children(rows))
                             .child(rule(fg))
                     })
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
+                        gpui::component::h_flex()
                             .gap(px(10.0))
                             .h(px(48.0))
                             .px_1()
@@ -635,9 +629,7 @@ impl BenCodeApp {
             });
             let lock_on = room.is_some_and(|r| r.require_gate_before_external);
             let avatars =
-                div()
-                    .flex()
-                    .items_center()
+                gpui::component::h_flex()
                     .gap(px(3.0))
                     .children(room.into_iter().flat_map(|r| {
                         r.members.iter().filter_map(|m| {
@@ -650,16 +642,12 @@ impl BenCodeApp {
                         })
                     }));
 
-            div()
-                .flex()
-                .flex_col()
+            gpui::component::v_flex()
                 .gap_2()
                 .px_2()
                 .pb_2()
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .flex_wrap()
                         .gap_2()
                         .child(target_toggle)
@@ -677,9 +665,7 @@ impl BenCodeApp {
                             ),
                         )
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
+                            gpui::component::h_flex()
                                 .gap_1()
                                 .child(
                                     IconButton::new("auto-room-budget-dec", IconName::Minus)
@@ -720,9 +706,7 @@ impl BenCodeApp {
                         ),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
+                    gpui::component::h_flex()
                         .gap_2()
                         .px_1()
                         .child(avatars)
@@ -754,9 +738,7 @@ impl BenCodeApp {
                         }),
                 )
         } else {
-            div()
-                .flex()
-                .items_center()
+            gpui::component::h_flex()
                 .flex_wrap()
                 .gap_1p5()
                 .px_2()
@@ -766,9 +748,7 @@ impl BenCodeApp {
                 .child(self.render_automation_access(access_mode(draft), cx))
         };
 
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_3()
             .child(section_title("Instructions", muted))
             .child(
@@ -833,9 +813,7 @@ impl BenCodeApp {
                 .icon(IconName::Folder)
                 .note(pretty_path(&path))
         });
-        div()
-            .flex()
-            .flex_col()
+        gpui::component::v_flex()
             .gap_3()
             .child(section_title("Session", muted))
             .child(
@@ -962,10 +940,14 @@ impl BenCodeApp {
                 (!GRACE_OPTIONS.iter().any(|(minutes, _)| *minutes == grace))
                     .then(|| Choice::new(grace.to_string(), format!("{grace} minutes"))),
             );
-        panel(fg)
+        gpui::component::collapsible::Collapsible::new()
+            .open(open)
+            .rounded(px(10.0))
+            .bg(fg.fill(Fill::Faint))
             .child(
                 div()
                     .id("automation-advanced")
+                    .aria_expanded(open)
                     .flex()
                     .items_center()
                     .justify_between()
@@ -978,9 +960,7 @@ impl BenCodeApp {
                         this.redraw_regions(&[Region::Surface], cx);
                     }))
                     .child(
-                        div()
-                            .flex()
-                            .flex_col()
+                        gpui::component::v_flex()
                             .gap(px(2.0))
                             .child(
                                 div()
@@ -1007,23 +987,25 @@ impl BenCodeApp {
                     ),
             )
             .when(open, |el| {
-                el.child(rule(fg)).child(
-                    SettingsRow::new("Missed-run grace")
-                        .description("Catch up if a scheduled run was missed")
-                        .control_fill(SELECT_WIDTH)
-                        .control(
-                            Select::new("automation-grace", options)
-                                .label("Missed-run grace")
-                                .size(ControlSize::Sm)
-                                .selected(grace.to_string())
-                                .on_change(on_value(cx, |this, value, cx| {
-                                    let minutes =
-                                        value.parse::<i64>().unwrap_or(DEFAULT_GRACE_MINUTES);
-                                    this.edit_automation(cx, |draft| {
-                                        draft.missed_run_grace_minutes = Some(minutes)
-                                    });
-                                })),
-                        ),
+                el.content(
+                    gpui::component::v_flex().child(rule(fg)).child(
+                        SettingsRow::new("Missed-run grace")
+                            .description("Catch up if a scheduled run was missed")
+                            .control_fill(SELECT_WIDTH)
+                            .control(
+                                Select::new("automation-grace", options)
+                                    .label("Missed-run grace")
+                                    .size(ControlSize::Sm)
+                                    .selected(grace.to_string())
+                                    .on_change(on_value(cx, |this, value, cx| {
+                                        let minutes =
+                                            value.parse::<i64>().unwrap_or(DEFAULT_GRACE_MINUTES);
+                                        this.edit_automation(cx, |draft| {
+                                            draft.missed_run_grace_minutes = Some(minutes)
+                                        });
+                                    })),
+                            ),
+                    ),
                 )
             })
     }
