@@ -217,8 +217,8 @@ pub struct CodexParser {
     /// Tool items announced.
     tools: HashSet<String>,
     subagents: subagents::Subagents,
-    /// A `fileChange` item's changes, for its approval.
-    file_changes: HashMap<String, Value>,
+    /// A `fileChange` item's changes by thread and item, for its approval.
+    file_changes: HashMap<(String, String), Value>,
     /// Message, plan and reasoning items that streamed deltas.
     streamed: HashSet<String>,
     /// Reasoning items that streamed summary deltas, preferred over raw text.
@@ -483,7 +483,24 @@ impl CodexParser {
         }
     }
 
+    /// `item` in the thread `params` names (a subagent's, say), or the root.
+    fn file_change_key(&self, params: &Value, item: &str) -> (String, String) {
+        let thread = str_field(params, "threadId")
+            .or(self.thread_id.as_deref())
+            .unwrap_or_default();
+        (thread.to_owned(), item.to_owned())
+    }
+
     fn on_notification(&mut self, method: &str, params: &Value, events: &mut Vec<AgentEvent>) {
+        // Before routing: a subagent's edit asks for approval here too.
+        if method == "item/started"
+            && let Some(item) = params.get("item")
+            && str_field(item, "type") == Some("fileChange")
+            && let (Some(id), Some(changes)) = (str_field(item, "id"), item.get("changes"))
+        {
+            let key = self.file_change_key(params, id);
+            self.file_changes.insert(key, changes.clone());
+        }
         // The app server multiplexes child turns on the same connection.
         // Only the root may steer, account for usage or end this run.
         if method != "serverRequest/resolved"
@@ -501,12 +518,6 @@ impl CodexParser {
             }
             "item/started" => {
                 if let Some(item) = params.get("item") {
-                    if str_field(item, "type") == Some("fileChange")
-                        && let (Some(id), Some(changes)) =
-                            (str_field(item, "id"), item.get("changes"))
-                    {
-                        self.file_changes.insert(id.to_string(), changes.clone());
-                    }
                     self.start_tool(item, events);
                 }
             }
@@ -780,7 +791,7 @@ impl CodexParser {
             }
             "item/fileChange/requestApproval" => {
                 let changes = str_field(params, "itemId")
-                    .and_then(|item| self.file_changes.get(item))
+                    .and_then(|item| self.file_changes.get(&self.file_change_key(params, item)))
                     .map(change_summary)
                     .unwrap_or_default();
                 let input = json!({ "changes": changes });
@@ -1553,6 +1564,28 @@ mod tests {
             ]
         );
         assert!(parser.incomplete_eof_error().is_none());
+    }
+
+    #[test]
+    fn edit_approvals_name_the_files_of_their_own_thread() {
+        let (mut parser, _) = running(&request("delegate"));
+        let mut lines = vec![
+            json!({"method":"thread/started","params":{"thread":{"id":"a","parentThreadId":"th_1"}}}),
+        ];
+        for (thread, path) in [("th_1", "/x/root.rs"), ("a", "/x/child.rs")] {
+            lines.push(json!({"method":"item/started","params":{"threadId":thread,"item":{"id":"edit","type":"fileChange","changes":[{"path":path,"kind":{"type":"update"},"diff":"d"}]}}}));
+        }
+        for (id, thread) in [(8, "th_1"), (9, "a")] {
+            lines.push(json!({"id":id,"method":"item/fileChange/requestApproval","params":{"threadId":thread,"itemId":"edit"}}));
+        }
+        let asked: Vec<_> = feed(&mut parser, &lines)
+            .into_iter()
+            .filter_map(|event| match event {
+                AgentEvent::PermissionRequest(request) => Some(request.description),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(asked, ["/x/root.rs", "/x/child.rs"]);
     }
 
     #[test]

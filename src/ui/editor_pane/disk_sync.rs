@@ -157,6 +157,20 @@ mod tests {
     }
 
     #[test]
+    fn save_brings_back_a_deleted_file() {
+        use super::super::save_unless_changed;
+        let dir = std::env::temp_dir().join(format!("bencode-deleted-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        std::fs::write(&file, "original").unwrap();
+        std::fs::remove_file(&file).unwrap();
+
+        assert!(save_unless_changed(&file, "mine", content_hash("original")).is_ok());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn hash_tells_contents_apart() {
         assert_eq!(content_hash("a"), content_hash("a"));
         assert_ne!(content_hash("a"), content_hash("a\n"));

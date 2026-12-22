@@ -157,11 +157,15 @@ enum SaveError {
 /// Writes `text` unless the disk copy changed since it was last seen
 /// (`known` hash); returns the hash of what was written.
 fn save_unless_changed(path: &std::path::Path, text: &str, known: u64) -> Result<u64, SaveError> {
-    let (current, encoding) = files::read_encoded(path, MAX_EDITOR_FILE_BYTES)
-        .map_err(|err| SaveError::Io(err.to_string()))?;
-    if disk_sync::content_hash(&current) != known {
-        return Err(SaveError::ChangedOnDisk(current));
-    }
+    let encoding = match files::read_encoded(path, MAX_EDITOR_FILE_BYTES) {
+        Ok((current, _)) if disk_sync::content_hash(&current) != known => {
+            return Err(SaveError::ChangedOnDisk(current));
+        }
+        Ok((_, encoding)) => encoding,
+        // Deleted or moved since it was opened: saving brings it back.
+        Err(files::ReadError::NotFound(_)) => files::Encoding::Utf8,
+        Err(err) => return Err(SaveError::Io(err.to_string())),
+    };
     let bytes = encoding
         .encode(text)
         .map_err(|err| SaveError::Io(err.to_string()))?;

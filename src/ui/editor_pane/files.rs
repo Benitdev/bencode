@@ -20,7 +20,18 @@ pub enum ReadError {
     TooLarge { bytes: u64, limit: u64 },
     Binary,
     NotUtf8,
+    NotFound(String),
     Io(String),
+}
+
+impl From<io::Error> for ReadError {
+    fn from(err: io::Error) -> Self {
+        if err.kind() == io::ErrorKind::NotFound {
+            Self::NotFound(err.to_string())
+        } else {
+            Self::Io(err.to_string())
+        }
+    }
 }
 
 impl fmt::Display for ReadError {
@@ -35,7 +46,7 @@ impl fmt::Display for ReadError {
             ),
             Self::Binary => write!(f, "Binary files cannot be edited."),
             Self::NotUtf8 => write!(f, "File is not valid UTF-8 text."),
-            Self::Io(err) => write!(f, "{err}"),
+            Self::NotFound(err) | Self::Io(err) => write!(f, "{err}"),
         }
     }
 }
@@ -174,8 +185,7 @@ pub fn read_text_file(path: &Path, limit: u64) -> Result<String, ReadError> {
 pub(super) fn read_encoded(path: &Path, limit: u64) -> Result<(String, Encoding), ReadError> {
     let lenient_encoding = super::csv_preview::is_csv_path(&path.to_string_lossy());
     if let Some(remote) = path.to_str().filter(|p| crate::remote::is_remote(p)) {
-        let file = crate::remote::files::read(remote, limit + 1)
-            .map_err(|e| ReadError::Io(e.to_string()))?;
+        let file = crate::remote::files::read(remote, limit + 1).map_err(ReadError::from)?;
         if file.meta.kind != bencode_core::remote::protocol::EntryKind::File {
             return Err(ReadError::NotAFile);
         }
@@ -183,12 +193,12 @@ pub(super) fn read_encoded(path: &Path, limit: u64) -> Result<(String, Encoding)
         check_size(file.bytes.0.len() as u64, limit)?;
         return decode_for_path(file.bytes.0, lenient_encoding);
     }
-    let meta = fs::metadata(path).map_err(|e| ReadError::Io(e.to_string()))?;
+    let meta = fs::metadata(path).map_err(ReadError::from)?;
     if !meta.is_file() {
         return Err(ReadError::NotAFile);
     }
     check_size(meta.len(), limit)?;
-    let bytes = fs::read(path).map_err(|e| ReadError::Io(e.to_string()))?;
+    let bytes = fs::read(path).map_err(ReadError::from)?;
     check_size(bytes.len() as u64, limit)?;
     decode_for_path(bytes, lenient_encoding)
 }
@@ -371,7 +381,7 @@ mod tests {
         assert_eq!(read_text_file(&dir, 64), Err(ReadError::NotAFile));
         assert!(matches!(
             read_text_file(&dir.join("missing"), 64),
-            Err(ReadError::Io(_))
+            Err(ReadError::NotFound(_))
         ));
         let bin = dir.join("x.bin");
         fs::write(&bin, [1u8, 0, 2]).unwrap();
