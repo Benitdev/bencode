@@ -466,27 +466,37 @@ impl BenCodeApp {
         });
         // Only a change in the selected lines redraws the app.
         let selection_key = path.to_string();
+        let mut last_state: Option<(usize, usize, bool)> = None;
         let selection = cx.observe_in(&entity, window, move |this, editor, window, cx| {
             let editor = editor.read(cx);
             let primary = editor.primary();
             let head = primary.head;
-            let next = selected_lines(editor.text(), primary.anchor, primary.head).map(
-                |(start_line, end_line)| EditorSelection {
-                    path: selection_key.clone(),
-                    start_line,
-                    end_line,
-                },
-            );
-            let mine = this
+            let dirty = this
                 .editor
-                .selection
-                .as_ref()
-                .is_none_or(|s| s.path == selection_key);
-            if mine && this.editor.selection != next {
-                this.editor.selection = next;
-                this.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
+                .files
+                .get(&selection_key)
+                .is_some_and(|file| file.is_dirty());
+            let state = (primary.anchor, head, dirty);
+            if last_state != Some(state) {
+                last_state = Some(state);
+                let next = selected_lines(editor.text(), primary.anchor, head).map(
+                    |(start_line, end_line)| EditorSelection {
+                        path: selection_key.clone(),
+                        start_line,
+                        end_line,
+                    },
+                );
+                let mine = this
+                    .editor
+                    .selection
+                    .as_ref()
+                    .is_none_or(|s| s.path == selection_key);
+                if mine && this.editor.selection != next {
+                    this.editor.selection = next;
+                    this.redraw_regions(&[crate::ui::region::Region::FilePane], cx);
+                }
+                this.track_line_blame(&selection_key, cx);
             }
-            this.track_line_blame(&selection_key, cx);
             // A ⌘-click placed the caret on the name to go to.
             if this.definition.jump_on_click.as_deref() == Some(selection_key.as_str()) {
                 this.definition.jump_on_click = None;

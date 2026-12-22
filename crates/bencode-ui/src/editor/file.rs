@@ -3,7 +3,7 @@
 use super::{Buffer, EditorEvent, InlayHint, Selection, keys, layout, syntax};
 use crate::theme::{ActiveTheme, TextSize};
 use gpui::component::input::{
-    Editor, EditorState, InputEvent, TextDecoration, TextDecorationCollection,
+    Editor, EditorState, GutterStyle, InputEvent, TextDecoration, TextDecorationCollection,
 };
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -138,18 +138,26 @@ impl FileEditor {
     }
 
     fn select_next(&mut self, _: &keys::SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        if self.reload {
+            return;
+        }
         self.state.update(cx, |state, cx| {
             if state.is_composing() {
                 return;
             }
             let range = state.selected_range();
+            let text = self.text();
+            if !text.is_char_boundary(range.start) || !text.is_char_boundary(range.end) {
+                return;
+            }
             if range.is_empty() {
                 state.set_selected_range(self.buffer.word_at(range.start), cx);
                 return;
             }
+            let Some(needle) = text.get(range.clone()) else {
+                return;
+            };
             let selections = state.selections();
-            let text = self.text();
-            let needle = &text[range.clone()];
             let next = text[range.end..]
                 .match_indices(needle)
                 .map(|(i, _)| range.end + i)
@@ -167,6 +175,9 @@ impl FileEditor {
     }
 
     fn fold(&mut self, folded: bool, cx: &mut Context<Self>) {
+        if self.reload {
+            return;
+        }
         self.state.update(cx, |state, cx| {
             let line = self.buffer.line_of(self.primary.head);
             if let Some(row) = state
@@ -183,6 +194,9 @@ impl FileEditor {
 
     fn comment(&mut self, _: &keys::ToggleComment, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::EntityInputHandler as _;
+        if self.reload {
+            return;
+        }
         let state = self.state.read(cx);
         if state.is_composing() || !state.is_editable() {
             return;
@@ -194,6 +208,12 @@ impl FileEditor {
         };
         let mut selections = state.selections();
         let buffer = &self.buffer;
+        let text = buffer.text();
+        if selections.iter().any(|(s, _)| {
+            s.start > s.end || !text.is_char_boundary(s.start) || !text.is_char_boundary(s.end)
+        }) {
+            return;
+        }
         let lines = selections
             .iter()
             .flat_map(|(s, _)| {
@@ -210,7 +230,6 @@ impl FileEditor {
             .all(|&i| buffer.line(i).trim_start().starts_with(marker));
         let start = buffer.line_range(*lines.first().unwrap()).start;
         let end = buffer.line_range(*lines.last().unwrap()).end;
-        let text = buffer.text();
         let mut edited = String::new();
         let mut last = start;
         let mut changes = Vec::new();
@@ -273,6 +292,8 @@ impl FileEditor {
         self.primary = Selection::caret(0);
         self.hint = None;
         self.coloring = None;
+        self.folds.clear();
+        self.decorations.set(vec![], cx);
         cx.notify();
     }
 
@@ -297,16 +318,21 @@ impl FileEditor {
 
 impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.reload) {
+        if self.reload {
+            let text = self.text().to_owned();
+            let range = self.primary.range();
             self.state.update(cx, |state, cx| {
-                state.set_value(self.text().to_owned(), window, cx);
-                state.set_selected_range(self.primary.range(), cx);
+                state.set_value(text, window, cx);
+                state.set_selected_range(range, cx);
             });
+            self.reload = false;
             self.highlight(cx);
         }
         let state = self.state.read(cx);
         let origin = self.origin.clone();
+        let this = cx.weak_entity();
         let colors = &cx.theme().colors;
+        let code_size = cx.theme().text_size(TextSize::Sm);
         let line_height = state.line_height().unwrap_or(px(20.));
         let note = self.hint.as_ref().and_then(|hint| {
             let rect = state.range_to_bounds(&(hint.offset..hint.offset))?;
@@ -325,8 +351,11 @@ impl Render for FileEditor {
         });
         let top = state.visible_row_range().map_or(0, |r| r.start);
         let headers = layout::around(&self.folds, top, 3);
+        let has_overlay = self.hint.is_some() || !headers.is_empty();
         let sticky = (!headers.is_empty()).then(|| {
-            let inset = state.text_origin_offset().unwrap_or(px(40.));
+            // Kit measures the text origin inside the padded editor frame.
+            let inset = state.input_bounds().origin.x - origin.get().x
+                + state.text_origin_offset().unwrap_or_default();
             div()
                 .absolute()
                 .top_0()
@@ -342,6 +371,9 @@ impl Render for FileEditor {
                         .id(("header", line))
                         .h(line_height)
                         .pl(inset)
+                        .pr_2()
+                        .text_color(colors.fg_muted)
+                        .text_ellipsis()
                         .line_height(line_height)
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -366,17 +398,34 @@ impl Render for FileEditor {
             .relative()
             .size_full()
             .overflow_hidden()
+            .rounded(px(6.))
+            .bg(colors.surface)
+            .text_size(code_size)
+            .text_color(colors.fg)
+            .font_weight(gpui::FontWeight::NORMAL)
             .font_family(cx.theme().mono_family.clone())
             .child(
                 Editor::new(&self.state)
                     .appearance(false)
+                    .text_size(code_size)
+                    .gutter_style(
+                        GutterStyle::default()
+                            .with_gap(gpui::rems(0.625))
+                            .with_line_number_color(colors.fg_subtle)
+                            .with_line_number_font_size(cx.theme().text_size(TextSize::Xs)),
+                    )
                     .h(relative(1.))
                     .aria_label("Source code")
                     .accessibility_id("file-editor"),
             )
             .child(
                 gpui::canvas(
-                    move |bounds, _, _| origin.set(bounds.origin),
+                    move |bounds, window, cx| {
+                        if origin.replace(bounds.origin) != bounds.origin && has_overlay {
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                            window.request_animation_frame();
+                        }
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -517,5 +566,28 @@ mod tests {
         cx.simulate_keystrokes("x");
         cx.run_until_parked();
         file.read_with(cx, |file, _| assert_eq!(file.text(), "ax\nbx"));
+    }
+
+    #[gpui::test]
+    fn shortcuts_during_pending_reload_do_not_panic_or_corrupt(cx: &mut TestAppContext) {
+        let (file, _, cx) = open("longer line with text\nsecond line", cx);
+        file.update(cx, |file, cx| file.reveal(17..21, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            file.update(cx, |file, cx| {
+                // Reload shrinks the buffer before the next frame syncs EditorState.
+                file.set_text("short".into(), cx);
+                file.select_next(&keys::SelectNext, window, cx);
+                file.comment(&keys::ToggleComment, window, cx);
+                file.fold(true, cx);
+                file.fold(false, cx);
+            });
+        });
+        cx.run_until_parked();
+        file.read_with(cx, |file, _| {
+            assert_eq!(file.text(), "short");
+            assert!(!file.reload);
+            assert!(file.folds.is_empty());
+        });
     }
 }
