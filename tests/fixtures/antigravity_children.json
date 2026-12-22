@@ -1,0 +1,212 @@
+{
+  "calls": [
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_311838686070662482",
+      "name": "invoke_subagent",
+      "args": {
+        "Prompt": "Read /tmp/demo/a.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of a.txt.",
+        "Role": "Alpha",
+        "TypeName": "research"
+      },
+      "status": "in_progress",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "rawInput": {
+        "Prompt": "Read /tmp/demo/a.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of a.txt.",
+        "Role": "Alpha",
+        "TypeName": "research"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_311838686070662482",
+      "name": "invoke_subagent",
+      "args": {
+        "Prompt": "Read /tmp/demo/a.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of a.txt.",
+        "Role": "Alpha",
+        "TypeName": "research"
+      },
+      "status": "completed",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "rawInput": {
+        "Prompt": "Read /tmp/demo/a.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of a.txt.",
+        "Role": "Alpha",
+        "TypeName": "research"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "call_311838686070663357",
+      "name": "invoke_subagent",
+      "args": {
+        "Prompt": "Read /tmp/demo/b.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of b.txt.",
+        "Role": "Beta",
+        "TypeName": "research"
+      },
+      "status": "in_progress",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "rawInput": {
+        "Prompt": "Read /tmp/demo/b.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of b.txt.",
+        "Role": "Beta",
+        "TypeName": "research"
+      }
+    },
+    {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call_311838686070663357",
+      "name": "invoke_subagent",
+      "args": {
+        "Prompt": "Read /tmp/demo/b.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of b.txt.",
+        "Role": "Beta",
+        "TypeName": "research"
+      },
+      "status": "completed",
+      "kind": "other",
+      "title": "Run invoke_subagent",
+      "rawInput": {
+        "Prompt": "Read /tmp/demo/b.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of b.txt.",
+        "Role": "Beta",
+        "TypeName": "research"
+      }
+    }
+  ],
+  "children": [
+    {
+      "meta": {
+        "conversationId": "beta",
+        "subagentDescriptor": {
+          "typeName": "research",
+          "role": "Beta"
+        },
+        "state": "SUBAGENT_STATE_ALIVE",
+        "spawnStepIndex": 3
+      },
+      "rows": [
+        {
+          "step_index": 0,
+          "type": "SYSTEM_MESSAGE",
+          "status": "DONE",
+          "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-22T03:10:34Z sender=ses-1 priority=MESSAGE_PRIORITY_HIGH content=Read /tmp/demo/b.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of b.txt.\n</SYSTEM_MESSAGE>"
+        },
+        {
+          "step_index": 1,
+          "type": "PLANNER_RESPONSE",
+          "status": "DONE",
+          "model": "gemini-4-neon-high",
+          "tool_calls": [
+            {
+              "name": "read_file",
+              "args": {
+                "Path": "\"/tmp/demo/b.txt\""
+              }
+            }
+          ]
+        },
+        {
+          "step_index": 2,
+          "type": "GENERIC",
+          "status": "DONE",
+          "content": "Created At: 2026-12-22T10:10:38+07:00\nCompleted At: 2026-12-22T10:10:39+07:00\nShowing lines 1-1 of 1\npear"
+        },
+        {
+          "step_index": 3,
+          "type": "PLANNER_RESPONSE",
+          "status": "DONE",
+          "model": "gemini-4-neon-high",
+          "tool_calls": [
+            {
+              "name": "send_message",
+              "args": {
+                "Message": "\"pear\"",
+                "Recipient": "\"ses-1\""
+              }
+            }
+          ]
+        },
+        {
+          "step_index": 4,
+          "type": "GENERIC",
+          "status": "DONE",
+          "content": "Created At: 2026-12-22T10:10:47+07:00\nCompleted At: 2026-12-22T10:10:48+07:00\nMessage sent to \"ses-1\"."
+        },
+        {
+          "step_index": 5,
+          "type": "PLANNER_RESPONSE",
+          "status": "DONE",
+          "model": "gemini-4-neon-high",
+          "content": "Sent the contents of `b.txt` (`pear`) to the parent agent."
+        }
+      ]
+    },
+    {
+      "meta": {
+        "conversationId": "alpha",
+        "subagentDescriptor": {
+          "typeName": "research",
+          "role": "Alpha"
+        },
+        "state": "SUBAGENT_STATE_ALIVE",
+        "spawnStepIndex": 3
+      },
+      "rows": [
+        {
+          "step_index": 0,
+          "type": "SYSTEM_MESSAGE",
+          "status": "DONE",
+          "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-22T03:10:33Z sender=ses-1 priority=MESSAGE_PRIORITY_HIGH content=Read /tmp/demo/a.txt using only the read_file tool. Do not use shell commands, edits, or read any other files. Return only the exact contents of a.txt.\n</SYSTEM_MESSAGE>"
+        },
+        {
+          "step_index": 1,
+          "type": "PLANNER_RESPONSE",
+          "status": "DONE",
+          "model": "gemini-4-neon-high",
+          "tool_calls": [
+            {
+              "name": "read_file",
+              "args": {
+                "Path": "\"/tmp/demo/a.txt\""
+              }
+            }
+          ]
+        },
+        {
+          "step_index": 2,
+          "type": "GENERIC",
+          "status": "DONE",
+          "content": "Created At: 2026-12-22T10:10:38+07:00\nCompleted At: 2026-12-22T10:10:39+07:00\nShowing lines 1-1 of 1\nlime"
+        },
+        {
+          "step_index": 3,
+          "type": "PLANNER_RESPONSE",
+          "status": "DONE",
+          "model": "gemini-4-neon-high",
+          "tool_calls": [
+            {
+              "name": "send_message",
+              "args": {
+                "Message": "\"lime\"",
+                "Recipient": "\"ses-1\""
+              }
+            }
+          ]
+        },
+        {
+          "step_index": 4,
+          "type": "GENERIC",
+          "status": "DONE",
+          "content": "Created At: 2026-12-22T10:10:42+07:00\nCompleted At: 2026-12-22T10:10:43+07:00\nMessage sent to \"ses-1\"."
+        },
+        {
+          "step_index": 5,
+          "type": "PLANNER_RESPONSE",
+          "status": "DONE",
+          "model": "gemini-4-neon-high",
+          "content": "Sent the contents of `a.txt` to the parent agent."
+        }
+      ]
+    }
+  ]
+}

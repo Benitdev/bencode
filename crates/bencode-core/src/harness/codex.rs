@@ -25,6 +25,7 @@ use crate::harness::resolver::HarnessResolver;
 use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 
 pub mod session_files;
+mod subagents;
 
 pub(super) fn spawn(req: &SpawnRequest, launch: Launch) -> Result<()> {
     let program = HarnessResolver::resolve_codex().unwrap_or_else(|| "codex".into());
@@ -215,6 +216,7 @@ pub struct CodexParser {
     steer_outcomes: Vec<(u64, bool)>,
     /// Tool items announced.
     tools: HashSet<String>,
+    subagents: subagents::Subagents,
     /// A `fileChange` item's changes, for its approval.
     file_changes: HashMap<String, Value>,
     /// Message, plan and reasoning items that streamed deltas.
@@ -260,6 +262,7 @@ impl CodexParser {
             steers: HashMap::new(),
             steer_outcomes: Vec::new(),
             tools: HashSet::new(),
+            subagents: Default::default(),
             file_changes: HashMap::new(),
             streamed: HashSet::new(),
             summary_streamed: HashSet::new(),
@@ -481,6 +484,14 @@ impl CodexParser {
     }
 
     fn on_notification(&mut self, method: &str, params: &Value, events: &mut Vec<AgentEvent>) {
+        // The app server multiplexes child turns on the same connection.
+        // Only the root may steer, account for usage or end this run.
+        if method != "serverRequest/resolved"
+            && let Some(root) = self.thread_id.as_deref()
+            && self.subagents.route(root, method, params, events)
+        {
+            return;
+        }
         match method {
             "turn/started" => {
                 if let Some(id) = params.pointer("/turn/id").and_then(Value::as_str) {
@@ -726,11 +737,7 @@ impl CodexParser {
                     return;
                 }
                 let status = str_field(item, "status");
-                let failed = matches!(status, Some("failed" | "declined"))
-                    || item
-                        .get("exitCode")
-                        .and_then(Value::as_i64)
-                        .is_some_and(|code| code != 0);
+                let failed = tool_failed(item);
                 let mut output = tool_output(item);
                 if output.is_empty() && status == Some("declined") {
                     output = "Declined".into();
@@ -1243,6 +1250,14 @@ fn tool_start(item: &Value) -> Option<AgentEvent> {
     })
 }
 
+fn tool_failed(item: &Value) -> bool {
+    matches!(str_field(item, "status"), Some("failed" | "declined"))
+        || item
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .is_some_and(|code| code != 0)
+}
+
 fn tool_output(item: &Value) -> String {
     if let Some(output) = str_field(item, "aggregatedOutput") {
         return output.to_string();
@@ -1538,6 +1553,60 @@ mod tests {
             ]
         );
         assert!(parser.incomplete_eof_error().is_none());
+    }
+
+    #[test]
+    fn parallel_subagents_do_not_write_to_or_end_the_parent_turn() {
+        let (mut parser, _) = running(&request("delegate"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"method":"thread/started","params":{"thread":{"id":"a","parentThreadId":"th_1","agentNickname":"Scout"}}}),
+                json!({"method":"item/completed","params":{"threadId":"th_1","item":{"type":"subAgentActivity","kind":"started","agentThreadId":"a","agentPath":"/root/a","model":"test"}}}),
+                json!({"method":"item/completed","params":{"threadId":"th_1","item":{"type":"collabAgentToolCall","tool":"spawnAgent","receiverThreadIds":["b"],"prompt":"Review","status":"completed","agentsStates":{"b":{"status":"running"}}}}}),
+                json!({"method":"item/completed","params":{"threadId":"th_1","item":{"type":"subAgentActivity","kind":"started","agentThreadId":"c","agentPath":"/root/c"}}}),
+                json!({"method":"turn/started","params":{"threadId":"b","turn":{"id":"child"}}}),
+                json!({"method":"item/agentMessage/delta","params":{"threadId":"a","itemId":"msg","delta":"private"}}),
+                json!({"method":"item/started","params":{"threadId":"b","item":{"id":"cmd","type":"commandExecution","command":"pwd"}}}),
+                json!({"method":"item/completed","params":{"threadId":"a","item":{"id":"msg","type":"agentMessage","text":"private"}}}),
+                json!({"method":"turn/completed","params":{"threadId":"a","turn":{"status":"completed"}}}),
+                json!({"method":"error","params":{"threadId":"c","error":{"message":"child failed"}}}),
+                json!({"method":"turn/completed","params":{"threadId":"c","turn":{"status":"failed","error":{"message":"child failed"}}}}),
+                json!({"method":"item/completed","params":{"threadId":"b","item":{"id":"cmd","type":"commandExecution","command":"pwd","status":"completed"}}}),
+                json!({"method":"item/completed","params":{"threadId":"th_1","item":{"type":"collabAgentToolCall","tool":"wait","agentsStates":{"a":{"status":"completed"},"b":{"status":"completed","message":"reviewed"}}}}}),
+            ],
+        );
+        assert_eq!(parser.turn_id.as_deref(), Some("turn_1"));
+        assert!(!parser.finished);
+        assert!(
+            matches!(events.as_slice(), [
+            AgentEvent::ToolCallStart{id:a,name,..},
+            AgentEvent::AgentModel{call_id:model_id,..},
+            AgentEvent::ToolCallStart{id:b,..},
+            AgentEvent::ToolCallStart{id:c,..},
+            AgentEvent::AgentStep{call_id:cmd,..},
+            AgentEvent::AgentStep{call_id:msg,..},
+            AgentEvent::ToolCallFinish{id:first,success:true,output,..},
+            AgentEvent::ToolCallFinish{id:failed,success:false,..},
+            AgentEvent::AgentStep{call_id:cmd_end,..},
+            AgentEvent::ToolCallFinish{id:last,success:true,output:report,..},
+        ] if name=="Agent" && a==model_id && a==msg && a==first && b==cmd && b==cmd_end && b==last && c==failed && output=="private" && report=="reviewed"),
+            "{events:?}"
+        );
+        let parent = feed(
+            &mut parser,
+            &[
+                json!({"method":"item/completed","params":{"threadId":"th_1","item":{"id":"msg","type":"agentMessage","text":"summary"}}}),
+                json!({"method":"turn/completed","params":{"threadId":"th_1","turn":{"status":"completed"}}}),
+            ],
+        );
+        assert_eq!(
+            parent,
+            [
+                AgentEvent::TextDelta("summary".into()),
+                AgentEvent::Done(DoneStatus::Completed)
+            ]
+        );
     }
 
     #[test]

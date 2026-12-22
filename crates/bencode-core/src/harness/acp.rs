@@ -148,6 +148,7 @@ enum ToolStart {
 }
 
 pub struct AcpParser {
+    pub(super) agy_runs: Option<super::antigravity::subagents::Runs>,
     dialect: &'static Dialect,
     cwd: String,
     /// `mcp_servers(..)`, for whichever way the session is bound.
@@ -214,6 +215,7 @@ impl AcpParser {
     pub fn new(req: &SpawnRequest, dialect: &'static Dialect) -> Self {
         Self {
             dialect,
+            agy_runs: None,
             cwd: req.cwd.clone(),
             mcp_servers: mcp_servers(
                 &req.mcp_servers,
@@ -505,6 +507,9 @@ impl AcpParser {
         if self.prompt.is_empty() {
             events.push(AgentEvent::Done(DoneStatus::Completed));
             return;
+        }
+        if let (Some(runs), Some(id)) = (&mut self.agy_runs, &self.session_id) {
+            runs.begin(id);
         }
         self.metrics_reported = false;
         self.reply_tail.clear();
@@ -1040,6 +1045,9 @@ impl LineParser for AcpParser {
             }
             (None, None) => {}
         }
+        if let Some(runs) = &mut self.agy_runs {
+            runs.update(&mut events);
+        }
         events
     }
 
@@ -1123,19 +1131,31 @@ impl LineParser for AcpParser {
 
     /// Counted from the agent's last line, while the turn waits on tools.
     fn quiet_limit(&self) -> Option<Duration> {
-        self.awaiting_tools.then_some(OPEN_TOOLS_GRACE)
+        if self.awaiting_tools {
+            Some(OPEN_TOOLS_GRACE)
+        } else {
+            self.agy_runs.as_ref()?.interval()
+        }
     }
 
     /// The tools never reported back: the turn is let go.
     fn on_quiet(&mut self) -> Vec<AgentEvent> {
         if !std::mem::take(&mut self.awaiting_tools) {
-            return Vec::new();
+            return self
+                .agy_runs
+                .as_mut()
+                .map(|runs| runs.on_quiet())
+                .unwrap_or_default();
         }
         log::debug!(
             "{}: tool calls still open {OPEN_TOOLS_GRACE:?} after the prompt; ending the turn",
             self.dialect.log
         );
-        vec![AgentEvent::Done(DoneStatus::Completed)]
+        let mut events = vec![AgentEvent::Done(DoneStatus::Completed)];
+        if let Some(runs) = &mut self.agy_runs {
+            runs.update(&mut events);
+        }
+        events
     }
 }
 

@@ -29,6 +29,8 @@ use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::{HarnessResolver, cli_version};
 use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
 
+pub(super) mod subagents;
+
 const SUCCESS_STATUS: &str = "SUCCESS";
 /// `agy acp` came in 1.5.0; 1.5.1 stopped its turns hanging and its
 /// updates arriving after the prompt returned.
@@ -97,6 +99,11 @@ static AGY: Dialect = Dialect {
 
 fn spawn_acp(req: &SpawnRequest, program: PathBuf, launch: Launch) -> Result<()> {
     let mut parser = AcpParser::new(req, &AGY);
+    if let Some(home) = std::env::var_os("HOME") {
+        parser.agy_runs = Some(subagents::Runs::new(
+            PathBuf::from(home).join(".gemini/antigravity-cli/brain"),
+        ));
+    }
     let spec = ProcessSpec {
         program,
         args: acp_args(req),
@@ -881,6 +888,97 @@ mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/../../tests/fixtures/antigravity_acp_subagents.jsonl"
     ));
+
+    /// Trimmed from agy 1.6.1 ACP and the corresponding child transcripts.
+    #[test]
+    fn child_trails_outlive_spawn_and_stay_with_their_own_calls() {
+        use std::fs;
+        let fixture: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/antigravity_children.json"
+        )))
+        .unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "ben-agy-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("ses-1/.system_generated/subagents");
+        fs::create_dir_all(&dir).unwrap();
+        let (mut parser, requests) = opened(&acp_request(PermissionPolicy::Ask));
+        let mut runs = subagents::Runs::new(root.clone());
+        runs.begin("ses-1");
+        parser.agy_runs = Some(runs);
+        let calls = fixture["calls"].as_array().unwrap();
+        for call in calls {
+            let events = parser.parse_line(&update(call.clone()));
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, AgentEvent::ToolCallFinish { .. }))
+            );
+        }
+        assert!(parser.quiet_limit().is_some());
+        let mut tails = Vec::new();
+        for child in fixture["children"].as_array().unwrap() {
+            let id = child["meta"]["conversationId"].as_str().unwrap();
+            fs::write(dir.join(format!("{id}.json")), child["meta"].to_string()).unwrap();
+            let logs = root.join(id).join(".system_generated/logs");
+            fs::create_dir_all(&logs).unwrap();
+            let lines = child["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| format!("{row}\n"))
+                .collect::<String>();
+            let path = logs.join("transcript.jsonl");
+            let cut = lines.match_indices('\n').nth(1).unwrap().0 + 5;
+            fs::write(&path, &lines[..cut]).unwrap();
+            tails.push((path, lines));
+        }
+        let mut events = parser.on_quiet();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, AgentEvent::AgentStep { .. }))
+                .count(),
+            2
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, AgentEvent::ToolCallFinish { .. }))
+        );
+        assert!(parser.on_quiet().is_empty());
+        for (path, lines) in tails {
+            fs::write(path, lines).unwrap();
+        }
+        events.extend(parser.on_quiet());
+        assert!(parser.quiet_limit().is_none());
+        events.extend(parser.parse_line(&reply(
+            &requests.last().unwrap()["id"],
+            json!({"stopReason":"end_turn"}),
+        )));
+        fs::remove_dir_all(root).unwrap();
+        for (call, answer, path) in [(&calls[0], "lime", "a.txt"), (&calls[2], "pear", "b.txt")] {
+            let key = call["toolCallId"].as_str().unwrap();
+            assert!(
+                events
+                    .iter()
+                    .any(|e| matches!(e,AgentEvent::AgentModel{call_id,..} if call_id==key))
+            );
+            assert!(events.iter().any(|e|matches!(e,AgentEvent::AgentStep{call_id,step} if call_id==key && step.text.ends_with(path) && step.status.as_deref()==Some("completed"))),"{events:?}");
+            assert!(events.iter().any(|e|matches!(e,AgentEvent::ToolCallFinish{id,output,success:true,..} if id==key && output==answer)));
+        }
+        assert!(matches!(
+            events.last(),
+            Some(AgentEvent::Done(DoneStatus::Completed))
+        ));
+        assert!(parser.quiet_limit().is_none());
+    }
 
     /// `agy` 1.5.14 starting three subagents (`invoke_subagent`) and
     /// polling them (`manage_subagents`) before it answers.
