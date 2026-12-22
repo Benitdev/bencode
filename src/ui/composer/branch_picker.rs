@@ -21,7 +21,7 @@ use crate::git;
 use crate::ui::app_callback::app_callback;
 use crate::ui::composer::ComposerPopover;
 use crate::ui::frost::{POPOVER_RADIUS, frost};
-use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
 /// MonoCode `MENU_WIDTH`, `MENU_MIN_HEIGHT`, `MENU_MAX_HEIGHT`.
 const MENU_WIDTH: f32 = 280.0;
@@ -203,13 +203,6 @@ impl BenCodeApp {
             input.set_text("", cx);
             input.set_placeholder(placeholder, cx);
         });
-        // Opens on the checked-out (or chosen base) branch, scrolled to it.
-        let selected = self
-            .picker_rows(kind, cx)
-            .iter()
-            .position(|row| row.selected);
-        self.branch_picker.active = selected.unwrap_or(0);
-        self.picker_scroll.scroll_to_item(self.branch_picker.active);
         focus_later(
             gpui::Focusable::focus_handle(self.branch_search_input.read(cx), cx),
             cx,
@@ -217,10 +210,20 @@ impl BenCodeApp {
         self.redraw_composer(cx);
     }
 
-    /// The search changed: back to the top, the error cleared.
+    /// Opening the picker also emits Changed when it clears the search.
     pub fn on_branch_query_changed(&mut self, cx: &mut Context<Self>) {
-        self.branch_picker.active = 0;
-        self.picker_scroll.scroll_to_item(0);
+        let Some(kind) = self.open_picker_kind() else {
+            return;
+        };
+        self.branch_picker.active = if self.branch_search_input.read(cx).text().is_empty() {
+            self.picker_rows(kind, cx)
+                .iter()
+                .position(|row| row.selected)
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        self.picker_scroll.scroll_to_item(self.branch_picker.active);
         self.branch_picker.error = None;
         self.redraw_composer(cx);
     }
@@ -384,7 +387,7 @@ impl BenCodeApp {
         });
         let busy = ui.busy;
         let list = rows.into_iter().enumerate().map(|(ix, row)| {
-            let highlighted = ix == ui.active || row.selected;
+            let highlighted = ix == ui.active;
             let picked = row.clone();
             let badge = row
                 .remote
@@ -400,10 +403,16 @@ impl BenCodeApp {
                 .rounded(px(8.0))
                 .text_size(Text::Md.px())
                 .text_color(fg)
-                .ghost_surface(highlighted, fg)
+                .when(highlighted, |el| el.bg(fg.fill(Fill::Selected)))
                 .when(busy, |el| el.opacity(0.6))
                 .when(!busy, |el| {
                     el.cursor_pointer()
+                        .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                            if this.branch_picker.active != ix {
+                                this.branch_picker.active = ix;
+                                this.redraw_composer(cx);
+                            }
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.pick_branch_row(kind, picked.clone(), cx)
                         }))
