@@ -4,6 +4,21 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.33] - 2026-12-25
+
+- **Safer keyboard focus in Computer Use.** Typing and key presses can target a
+  specific window, and typing stops right away if the foreground window changes
+  mid-input.
+- **Faster UI waits and incremental outlines in Computer Use.** Agents can wait
+  for a control to become enabled, focused, visible, match a value, or
+  disappear, and request only the changes since the previous Accessibility
+  outline. Window captures also reuse filters and honor deadlines throughout.
+- **Clearer Computer Use batch failures.** Desktop batches run sequentially and
+  report which steps finished (along with the last screenshot) when a later
+  step fails.
+- The branch picker now highlights only the active row as you move through the
+  list instead of leaving the checked-out branch highlighted too.
+
 ## [0.2.32] - 2026-12-22
 
 - **Follow Codex and Antigravity subagents.** Each subagent has its own row
