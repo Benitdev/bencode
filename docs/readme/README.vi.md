@@ -158,7 +158,10 @@ Agent của riêng bạn, có soul và bộ nhớ, trông coi các project. Giao
 - **Computer Use trên macOS.** Bật trong Settings → Integrations, cấp quyền
   Screen Recording và Accessibility, rồi cho phép một lượt chạy local. Agent
   có thể quản lý cửa sổ, chụp riêng cửa sổ, dùng các điều khiển Accessibility,
-  giữ và nhả phím hoặc nút chuột và kéo giữa các màn hình. Dừng bằng ⌘⌥. khi
+  giữ và nhả phím hoặc nút chuột và kéo giữa các màn hình. Agent có thể chờ
+  đến khi nút bấm dùng được và chỉ đọc phần giao diện đã thay đổi. BenCode
+  dừng gõ khi phát hiện bạn chuyển cửa sổ. Nếu một chuỗi thao tác gặp lỗi,
+  agent sẽ biết những bước nào đã hoàn tất. Dừng bằng ⌘⌥. khi
   phím tắt toàn hệ thống đang hoạt động, hoặc dùng nút Stop trên thanh tiêu đề.
 - **Máy từ xa:** chạy agent trên máy Mac hoặc Linux khác qua SSH, thread, file, git và terminal của máy đó nằm ngay trong cùng cửa sổ. Lượt chạy vẫn tiếp tục khi mất kết nối hay khi thoát BenCode (`crates/bencode-host`, `src/remote/`).
 - **Thêm cho Inbox:** checks, bình luận, merge và nhờ agent sửa CI trên GitHub, mỗi project dùng tài khoản `gh` riêng; sửa trường, trạng thái và bình luận ngay tại chỗ trên Backlog; chuyển trạng thái, bình luận và chuyển đổi ADF ↔ Markdown trên Jira Cloud; kèm sẵn MCP server `bencode-backlog` và `bencode-jira` khi kết nối.

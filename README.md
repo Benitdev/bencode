@@ -160,8 +160,11 @@ Agents of your own that keep a soul and a memory and look after your projects. H
   Claude Code, Codex, Grok Build, OpenCode and Antigravity (agy 1.5.1 or later)
   can open apps, capture displays or windows, drag between displays, scroll,
   type, and hold and release mouse buttons and keys. They can also manage windows
-  and act on native controls exposed through Accessibility. One turn holds access
-  at a time. Press ⌘⌥. to revoke access from any app while the shortcut is
+  and act on native controls exposed through Accessibility. Agents can wait for
+  controls to become ready and request just the changes to a window's outline.
+  Typing stops if BenCode detects a change of window. Failed batches report
+  which steps finished. One turn holds access at a time.
+  Press ⌘⌥. to revoke access from any app while the shortcut is
   registered. The title bar and Settings also have a Stop button.
 - **Machines:** run agents on another Mac or Linux machine over SSH, with its threads, files, git and terminal in the same window. A turn goes on when the connection drops or BenCode quits (`crates/bencode-host`, `src/remote/`).
 - **Inbox extras:** checks, comments, merge and asking an agent to fix CI on GitHub, each project with its own `gh` account; fields, status and comments edited in place on Backlog; status transitions, comments and ADF ↔ Markdown on Jira Cloud; built-in `bencode-backlog` and `bencode-jira` MCP servers while connected.

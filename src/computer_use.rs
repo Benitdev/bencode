@@ -13,6 +13,7 @@ use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use bencode_core::mcp::{COMPUTER_SERVER, COMPUTER_TURN_ENV, McpLaunch};
@@ -65,12 +66,11 @@ impl Server for DesktopServer<'_> {
     fn instructions(&self) -> &'static str {
         "Use these tools for native macOS apps (use the in-app browser tools for web pages). \
          The user approves desktop access for this turn.\n\
-         Work fast and accurately:\n\
-         1. Prefer computer_ui (Accessibility outline + control) and keyboard shortcuts over pixel clicking. \
-            Call computer_ui with action='outline' (optionally query/interactiveOnly; windowId defaults to the frontmost external window) for compact lines like `e3* Button \"Save\" [x,y,w,h]` (`*` marks the focused control), then control via element='e3' (or directly via query='Save' when unique) and verb='press'/'setText'/'focus'/'click'/'doubleClick'.\n\
-         2. Batch predictable steps with computer_batch (e.g. open_app -> wait_ui -> ui -> type -> key Return -> wait_ui -> outline/screenshot). Prefer `wait_ui` ({query/app, timeoutMs}) over blind fixed `wait` delays.\n\
-         3. When you need visual inspection or pixel clicking, prefer computer_screenshot with windowId (and optional region=[x,y,w,h] in desktop points for sharp zoomed-in crops). Mouse coordinates are pixels in the referenced screenshot (origin top-left).\n\
-         4. computer_open_app opens/focuses by bundle ID and returns its windowId and bounds when available. Key presses and text go to the foreground window."
+         1. Prefer computer_ui Accessibility and keyboard shortcuts. action='outline' returns lines like `e3* Button \"Save\" [x,y,w,h]` (* focused). Filter with query/interactiveOnly. Pass since=last snapshotId with the same windowId and filters for changed rows and removed refs. Without a since marker the result replaces the previous outline.\n\
+         2. Use action='control' with element='e3' or unique query='Save' and verb='press'/'setText'/'focus'/'click'/'doubleClick'.\n\
+         3. computer_batch runs {tool,args} steps like open_app -> wait_ui -> ui -> type -> key -> wait_ui. wait_ui takes app/windowId/query and timeoutMs. It skips disabled controls by default. Optional query conditions are enabled, focused, visible (in window bounds), valueEquals, or disappeared. On failure check completed results and the failed step before retrying. Partial input may have landed.\n\
+         4. computer_open_app opens/focuses by bundle ID. Pass windowId to key/type to require that foreground window. Input stops if focus changes during typing. After a window change, wait_ui with app or windowId before more keys.\n\
+         5. For visual inspection use computer_screenshot with windowId and optional region=[x,y,w,h] in desktop points. Mouse coordinates use screenshot pixels from the top left."
     }
 
     fn tools(&self) -> Value {
@@ -120,10 +120,11 @@ impl Server for DesktopServer<'_> {
             },
             {
                 "name": "computer_key",
-                "description": "Key press/hold/release/repeat.",
+                "description": "Press/hold/release/repeat. windowId guards focus.",
                 "inputSchema": {
                     "type": "object", "required": ["key"],
                     "properties": {
+                        "windowId": { "type": "integer" },
                         "key": { "type": "string" },
                         "action": { "type": "string", "enum": ["press", "down", "up", "repeat"] }
                     }
@@ -131,10 +132,10 @@ impl Server for DesktopServer<'_> {
             },
             {
                 "name": "computer_type",
-                "description": "Type text into focused control.",
+                "description": "Type into focused control. windowId guards focus.",
                 "inputSchema": {
                     "type": "object", "required": ["text"],
-                    "properties": { "text": { "type": "string" } }
+                    "properties": { "text": { "type": "string" }, "windowId": { "type": "integer" } }
                 }
             },
             {
@@ -164,7 +165,7 @@ impl Server for DesktopServer<'_> {
             },
             {
                 "name": "computer_ui",
-                "description": "Accessibility outline or control element ref.",
+                "description": "Accessibility outline (since=snapshotId for changes) or control.",
                 "inputSchema": {
                     "type": "object", "required": ["action"],
                     "properties": {
@@ -173,6 +174,7 @@ impl Server for DesktopServer<'_> {
                         "query": { "type": "string" },
                         "interactiveOnly": { "type": "boolean" },
                         "limit": { "type": "integer" },
+                        "since": { "type": "integer" },
                         "element": { "type": "string" },
                         "verb": { "type": "string", "enum": ["press", "focus", "increment", "decrement", "setText", "click", "doubleClick"] },
                         "text": { "type": "string" }
@@ -189,7 +191,7 @@ impl Server for DesktopServer<'_> {
             },
             {
                 "name": "computer_batch",
-                "description": "Run 1-20 desktop steps.",
+                "description": "Run 1-20 steps, including wait_ui. Stops on first error.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["steps"],
@@ -225,20 +227,13 @@ impl Server for DesktopServer<'_> {
             args: args.clone(),
         };
         match bridge::call(self.socket, &request) {
-            Ok(ToolReply {
-                ok: true,
-                text,
-                image: Some(image),
-                image_mime,
-            }) => Reply::text_with_image(
-                text,
-                image,
-                image_mime.unwrap_or_else(|| "image/png".into()),
-            ),
-            Ok(ToolReply { ok: true, text, .. }) => Reply::text(text),
-            Ok(ToolReply {
-                ok: false, text, ..
-            }) => Reply::error(text),
+            // A failed batch can still include the last successful screenshot.
+            Ok(reply) => Reply {
+                ok: reply.ok,
+                text: reply.text,
+                image: reply.image,
+                image_mime: reply.image_mime,
+            },
             Err(err) => Reply::error(format!("Could not reach BenCode for Computer Use: {err:#}")),
         }
     }
@@ -268,14 +263,18 @@ struct OpenApp {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Key {
+    window_id: Option<u32>,
     key: String,
     #[serde(default)]
     action: input::KeyAction,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Text {
+    window_id: Option<u32>,
     text: String,
 }
 
@@ -315,8 +314,8 @@ pub enum Action {
     Ui(windows::UiAction),
     WaitUi(windows::WaitUi),
     Mouse(input::Mouse),
-    Key(input::Chord),
-    Type(String),
+    Key(input::Chord, Option<u32>),
+    Type(String, Option<u32>),
     OpenApp(String),
     Wait(std::time::Duration),
     Batch(Vec<BatchStep>),
@@ -327,7 +326,7 @@ impl Action {
     /// pointer) rather than to a display, window or element it names.
     pub fn follows_focus(&self) -> bool {
         match self {
-            Self::Mouse(_) | Self::Key(_) | Self::Type(_) => true,
+            Self::Mouse(_) | Self::Key(..) | Self::Type(..) => true,
             Self::Ui(ui) => ui.follows_focus(),
             Self::Batch(steps) => steps.iter().any(|step| step.action.follows_focus()),
             _ => false,
@@ -384,11 +383,15 @@ impl Action {
             "computer_ui" => Self::Ui(windows::UiAction::parse(args)?),
             "computer_mouse" => Self::Mouse(input::Mouse::parse(args)?),
             "computer_key" => {
-                let Key { key, action } = serde_json::from_value(args)?;
-                Self::Key(input::Chord::parse(&key, action)?)
+                let Key {
+                    key,
+                    action,
+                    window_id,
+                } = serde_json::from_value(args)?;
+                Self::Key(input::Chord::parse(&key, action)?, window_id)
             }
             "computer_type" => {
-                let Text { text } = serde_json::from_value::<Text>(args)?;
+                let Text { text, window_id } = serde_json::from_value::<Text>(args)?;
                 if text.chars().count() > 4000
                     || text
                         .chars()
@@ -398,7 +401,7 @@ impl Action {
                         "Enter up to 4000 characters of text. Only tab and newline control characters are supported."
                     );
                 }
-                Self::Type(text)
+                Self::Type(text, window_id)
             }
             "computer_open_app" => {
                 let OpenApp { bundle_id } = serde_json::from_value::<OpenApp>(args)?;
@@ -524,19 +527,6 @@ impl Grant {
         held.release_all();
     }
 
-    fn input<T>(&self, action: impl FnOnce(&mut input::Held) -> Result<T>) -> Result<T> {
-        let mut held = self
-            .held
-            .lock()
-            .map_err(|_| anyhow::anyhow!("Computer Use input worker failed."))?;
-        let result = self.check().and_then(|()| action(&mut held));
-        drop(held);
-        if self.revoked.load(Ordering::Acquire) {
-            self.release_input();
-        }
-        result
-    }
-
     fn check(&self) -> Result<()> {
         if self.revoked.load(Ordering::Acquire) {
             bail!("This turn's desktop access has ended.");
@@ -551,13 +541,62 @@ impl Drop for Grant {
     }
 }
 
+/// A deadline belongs to one call, never to the entire desktop grant.
+/// All steps and the loops within a step share this cancellation check.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    grant: &'a Grant,
+    deadline: Instant,
+}
+
+impl Call<'_> {
+    fn limited(self, max: Duration) -> Self {
+        Self {
+            deadline: self.deadline.min(Instant::now() + max),
+            ..self
+        }
+    }
+
+    fn check(self) -> Result<()> {
+        self.grant.check()?;
+        if Instant::now() >= self.deadline {
+            bail!("Computer Use call timed out.");
+        }
+        Ok(())
+    }
+
+    fn sleep(self, duration: Duration) -> Result<()> {
+        let until = self.deadline.min(Instant::now() + duration);
+        loop {
+            self.check()?;
+            let remaining = until.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return self.check();
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(50)));
+        }
+    }
+
+    fn input<T>(self, action: impl FnOnce(&mut input::Held) -> Result<T>) -> Result<T> {
+        let mut held = self
+            .grant
+            .held
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Computer Use input worker failed."))?;
+        let result = self.check().and_then(|()| action(&mut held));
+        drop(held);
+        // A concurrent revoke may have missed the lock just before drop.
+        if self.grant.revoked.load(Ordering::Acquire) {
+            self.grant.release_input();
+        }
+        result
+    }
+}
+
 impl Desktop {
     #[cfg(test)]
-    pub fn perform(&self, turn: u64, grant: &Grant, action: Action) -> ToolReply {
-        match self.execute_with_deadline(turn, grant, action, None) {
-            Ok(reply) => reply,
-            Err(err) => ToolReply::error(format!("{err:#}")),
-        }
+    fn perform(&self, turn: u64, grant: &Grant, action: Action) -> ToolReply {
+        self.perform_before(turn, grant, action, Instant::now() + MAX_BATCH_DURATION)
     }
 
     pub fn perform_before(
@@ -565,184 +604,162 @@ impl Desktop {
         turn: u64,
         grant: &Grant,
         action: Action,
-        deadline: std::time::Instant,
+        deadline: Instant,
     ) -> ToolReply {
-        match self.execute_with_deadline(turn, grant, action, Some(deadline)) {
+        let mut call = Call { grant, deadline };
+        if matches!(action, Action::Batch(_)) {
+            call = call.limited(MAX_BATCH_DURATION);
+        }
+        let result = self.execute(turn, call, action);
+        // Never forward partial results or images after access was revoked.
+        match grant.check().and(result) {
             Ok(reply) => reply,
             Err(err) => ToolReply::error(format!("{err:#}")),
         }
     }
 
-    fn execute_with_deadline(
-        &self,
-        turn: u64,
-        grant: &Grant,
-        action: Action,
-        deadline: Option<std::time::Instant>,
-    ) -> Result<ToolReply> {
-        if deadline.is_some_and(|cap| std::time::Instant::now() >= cap) {
-            bail!("Tool call timed out before completing all steps.");
+    fn execute(&self, turn: u64, call: Call<'_>, action: Action) -> Result<ToolReply> {
+        // A focus change or held key from a second call must not land between
+        // the steps of a batch. Cancellation stays independent of this lock.
+        let mut state = loop {
+            call.check()?;
+            match self.state.try_lock() {
+                Ok(state) => break state,
+                Err(std::sync::TryLockError::Poisoned(_)) => bail!("Computer Use worker failed."),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    call.sleep(Duration::from_millis(10))?
+                }
+            }
+        };
+        let mut focus = windows::KeyboardFocus::default();
+        let result = match action {
+            Action::Batch(steps) => state.execute_batch(turn, call, steps, &mut focus),
+            other => state.execute_step(turn, call, other, &mut focus),
+        };
+        if !matches!(&result, Ok(reply) if reply.ok) {
+            call.grant.release_input();
         }
-        match action {
-            // Opening an app and waiting touch no frame and send no input: run outside the lock.
+        result
+    }
+}
+
+impl DesktopState {
+    fn execute_step(
+        &mut self,
+        turn: u64,
+        call: Call<'_>,
+        action: Action,
+        focus: &mut windows::KeyboardFocus,
+    ) -> Result<ToolReply> {
+        call.check()?;
+        let reply = match action {
             Action::OpenApp(bundle_id) => {
-                grant.check()?;
-                let window = open_app(&bundle_id, grant)?;
-                grant.check()?;
-                Ok(ToolReply::text(match window {
+                let window = open_app(&bundle_id, call)?;
+                focus.set_target(window.as_ref());
+                ToolReply::text(match window {
                     Some(win) => {
                         let mut meta = win.summary_json();
-                        if let Some(obj) = meta.as_object_mut() {
-                            obj.insert("bundleId".into(), json!(bundle_id));
-                        }
+                        meta["bundleId"] = json!(bundle_id);
                         meta.to_string()
                     }
                     None => json!({
                         "bundleId": bundle_id,
-                        "note": "Opened app; no on-screen window yet. Use computer_ui (outline) or computer_windows."
+                        "note": "Opened app. No on-screen window yet. Wait for its window before typing."
                     })
                     .to_string(),
-                }))
+                })
             }
             Action::Wait(duration) => {
-                sleep_checked(duration, deadline, grant)?;
-                Ok(ToolReply::text(format!(
-                    "Waited {}ms.",
-                    duration.as_millis()
-                )))
+                call.sleep(duration)?;
+                ToolReply::text(format!("Waited {}ms.", duration.as_millis()))
             }
-            Action::Batch(steps) => self.execute_batch(turn, grant, steps, deadline),
-            other => {
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("Computer Use worker failed."))?;
-                grant.check()?;
-                if deadline.is_some_and(|cap| std::time::Instant::now() >= cap) {
-                    bail!("Tool call timed out before completing all steps.");
-                }
-                let reply = match other {
-                    Action::Displays => screen::displays()?,
-                    Action::Screenshot {
-                        window: Some(window),
-                        region,
-                        max_size,
-                        format,
-                        ..
-                    } => state
-                        .frames
-                        .capture_window(turn, window, region, max_size, format)?,
-                    Action::Screenshot {
-                        display,
-                        region,
-                        max_size,
-                        format,
-                        ..
-                    } => state
-                        .frames
-                        .capture(turn, display, region, max_size, format)?,
-                    Action::Windows(request) => windows::list(request.include_hidden, request.pid)?,
-                    Action::Window(request) => request.perform(turn, &mut state.ui, grant)?,
-                    Action::Ui(request) => request.perform(turn, &mut state.ui, grant)?,
-                    Action::WaitUi(request) => {
-                        request.perform(turn, &mut state.ui, grant, deadline)?
-                    }
-                    Action::Mouse(mouse) => {
-                        grant.input(|held| mouse.perform(turn, &state.frames, held, grant))?;
-                        ToolReply::text("Mouse action completed.")
-                    }
-                    Action::Key(chord) => {
-                        grant.input(|held| chord.perform(held, grant))?;
-                        ToolReply::text("Keyboard action completed.")
-                    }
-                    Action::Type(text) => {
-                        grant.input(|held| input::type_text(&text, held, grant))?;
-                        ToolReply::text("Text typed.")
-                    }
-                    Action::OpenApp(_) | Action::Wait(_) | Action::Batch(_) => {
-                        unreachable!("handled before locking state")
-                    }
-                };
-                grant.check()?;
-                Ok(reply)
+            Action::Displays => screen::displays()?,
+            Action::Screenshot {
+                window: Some(window),
+                region,
+                max_size,
+                format,
+                ..
+            } => self
+                .frames
+                .capture_window(turn, window, region, max_size, format, call)?,
+            Action::Screenshot {
+                display,
+                region,
+                max_size,
+                format,
+                ..
+            } => self
+                .frames
+                .capture(turn, display, region, max_size, format, call)?,
+            Action::Windows(request) => windows::list(request.include_hidden, request.pid)?,
+            Action::Window(request) => request.perform(turn, &mut self.ui, call, focus)?,
+            Action::Ui(request) => request.perform(turn, &mut self.ui, call, focus)?,
+            Action::WaitUi(request) => request.perform(turn, &mut self.ui, call, focus)?,
+            Action::Mouse(mouse) => {
+                call.input(|held| mouse.perform(turn, &self.frames, held, call))?;
+                ToolReply::text("Mouse action completed.")
             }
-        }
+            Action::Key(chord, window_id) => {
+                call.input(|held| chord.perform(held, call, focus, window_id))?;
+                ToolReply::text("Keyboard action completed.")
+            }
+            Action::Type(text, window_id) => {
+                call.input(|held| input::type_text(&text, held, call, focus, window_id))?;
+                ToolReply::text("Text typed.")
+            }
+            Action::Batch(_) => unreachable!("nested batches rejected when parsing"),
+        };
+        call.check()?;
+        Ok(reply)
     }
 
     fn execute_batch(
-        &self,
+        &mut self,
         turn: u64,
-        grant: &Grant,
+        call: Call<'_>,
         steps: Vec<BatchStep>,
-        call_deadline: Option<std::time::Instant>,
+        focus: &mut windows::KeyboardFocus,
     ) -> Result<ToolReply> {
-        let total = steps.len();
-        let mut results = Vec::with_capacity(total);
-        let mut last_image: Option<(String, Option<String>)> = None;
-        // Stop before both MAX_BATCH_DURATION and the MCP bridge's CALL_TIMEOUT
-        // (even after a long approval wait) so a timed-out batch never keeps acting.
-        let own_deadline = std::time::Instant::now() + MAX_BATCH_DURATION;
-        let batch_deadline = call_deadline.map_or(own_deadline, |cap| own_deadline.min(cap));
+        let mut results = Vec::with_capacity(steps.len());
+        let mut reply = ToolReply::text("");
+        let mut failed = None;
         for (idx, step) in steps.into_iter().enumerate() {
-            let reply =
-                match self.execute_with_deadline(turn, grant, step.action, Some(batch_deadline)) {
-                    Ok(reply) => reply,
-                    Err(err) => {
-                        // Never leave a modifier or mouse button stuck down when a batch aborts mid-sequence.
-                        grant.release_input();
-                        return Err(err).with_context(|| {
-                            format!("Step {}/{total} ({}) failed", idx + 1, step.tool)
-                        });
-                    }
-                };
-            if let Some(image) = reply.image {
-                last_image = Some((image, reply.image_mime));
+            let step_reply = match self.execute_step(turn, call, step.action, focus) {
+                Ok(reply) => reply,
+                Err(err) => {
+                    call.grant.check()?;
+                    reply.ok = false;
+                    failed = Some(json!({
+                        "step": idx + 1,
+                        "tool": step.tool,
+                        "error": format!("{err:#}"),
+                    }));
+                    break;
+                }
+            };
+            if step_reply.image.is_some() {
+                reply.image = step_reply.image;
+                reply.image_mime = step_reply.image_mime;
             }
-            let value = serde_json::from_str::<Value>(&reply.text)
-                .unwrap_or_else(|_| Value::String(reply.text));
+            let value = serde_json::from_str::<Value>(&step_reply.text)
+                .unwrap_or_else(|_| Value::String(step_reply.text));
             results.push(json!({
                 "step": idx + 1,
                 "tool": step.tool,
                 "result": value,
             }));
         }
-        let summary = json!({
-            "completed": total,
-            "results": results,
-        })
-        .to_string();
-        Ok(match last_image {
-            Some((image, mime)) => {
-                ToolReply::image(summary, image, mime.unwrap_or_else(|| "image/jpeg".into()))
-            }
-            None => ToolReply::text(summary),
-        })
-    }
-}
-
-/// Hard wall-clock cap for a single `computer_batch` call (safely below
-/// `mcp::bridge::CALL_TIMEOUT` of 90s).
-const MAX_BATCH_DURATION: std::time::Duration = std::time::Duration::from_secs(60);
-
-fn sleep_checked(
-    duration: std::time::Duration,
-    batch_deadline: Option<std::time::Instant>,
-    grant: &Grant,
-) -> Result<()> {
-    let target = std::time::Instant::now() + duration;
-    let deadline = batch_deadline.map_or(target, |cap| target.min(cap));
-    loop {
-        grant.check()?;
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            if batch_deadline.is_some_and(|cap| now >= cap && cap < target) {
-                bail!("Batch timed out during wait.");
-            }
-            return Ok(());
+        let mut summary = json!({ "completed": results.len(), "results": results });
+        if let Some(failed) = failed {
+            summary["failed"] = failed;
         }
-        std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(50)));
+        reply.text = summary.to_string();
+        Ok(reply)
     }
 }
+
+const MAX_BATCH_DURATION: Duration = Duration::from_secs(60);
 
 /// How long `open -b` may take before the call gives up on it.
 const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -765,7 +782,7 @@ fn running_app_pid(bundle_id: &str) -> Option<i32> {
 
 /// Fast path: activate an already-running app that has a window via AppKit
 /// (~2–5 ms) instead of spawning `/usr/bin/open -b`.
-fn try_activate_running(bundle_id: &str) -> Option<i32> {
+fn try_activate_running(bundle_id: &str, call: Call<'_>) -> Option<i32> {
     objc::rc::autoreleasepool(|| unsafe {
         let cls = Class::get("NSRunningApplication")?;
         let c_bid = std::ffi::CString::new(bundle_id).ok()?;
@@ -780,17 +797,20 @@ fn try_activate_running(bundle_id: &str) -> Option<i32> {
         if pid <= 0 || !windows::has_any_window(pid) {
             return None;
         }
+        call.check().ok()?;
         let _: BOOL = msg_send![app, unhide];
+        call.check().ok()?;
         // NSApplicationActivateIgnoringOtherApps = 1 << 1
         let ok: BOOL = msg_send![app, activateWithOptions: 2usize];
         (ok != NO).then_some(pid)
     })
 }
 
-fn open_app(bundle_id: &str, grant: &Grant) -> Result<Option<windows::Window>> {
-    let pid = if let Some(pid) = try_activate_running(bundle_id) {
+fn open_app(bundle_id: &str, call: Call<'_>) -> Result<Option<windows::Window>> {
+    let pid = if let Some(pid) = try_activate_running(bundle_id, call) {
         Some(pid)
     } else {
+        call.check()?;
         let mut child = std::process::Command::new("/usr/bin/open")
             .args(["-b", bundle_id])
             .stdout(std::process::Stdio::null())
@@ -810,7 +830,7 @@ fn open_app(bundle_id: &str, grant: &Grant) -> Result<Option<windows::Window>> {
             if let Some(status) = child.try_wait().context("Could not open the app.")? {
                 break status;
             }
-            if let Err(err) = grant.check() {
+            if let Err(err) = call.check() {
                 stop_child(&mut child);
                 return Err(err);
             }
@@ -820,7 +840,11 @@ fn open_app(bundle_id: &str, grant: &Grant) -> Result<Option<windows::Window>> {
                     "macOS did not open {bundle_id} in time. Take a screenshot: it may be asking for confirmation."
                 );
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::thread::sleep(
+                call.deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(20)),
+            );
         };
         if !status.success() {
             bail!(
@@ -834,7 +858,7 @@ fn open_app(bundle_id: &str, grant: &Grant) -> Result<Option<windows::Window>> {
     // directly without an extra computer_windows turn.
     let window_deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
     loop {
-        grant.check()?;
+        call.check()?;
         let pid = pid.or_else(|| running_app_pid(bundle_id));
         if let Some(pid) = pid
             && let Some(win) = windows::frontmost_for_pid(pid)
@@ -844,7 +868,7 @@ fn open_app(bundle_id: &str, grant: &Grant) -> Result<Option<windows::Window>> {
         if std::time::Instant::now() >= window_deadline {
             return Ok(None);
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        call.sleep(Duration::from_millis(25))?;
     }
 }
 
@@ -1059,6 +1083,97 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn failed_batch_keeps_completed_steps_and_stops_before_later_steps() {
+        let grant = Grant::default();
+        let desktop = Desktop::default();
+        // Use a wait that cannot finish within the remaining budget.
+        let action = Action::Batch(vec![
+            BatchStep {
+                tool: "wait".into(),
+                action: Action::Wait(Duration::ZERO),
+            },
+            BatchStep {
+                tool: "wait".into(),
+                action: Action::Wait(Duration::from_secs(5)),
+            },
+            BatchStep {
+                tool: "wait".into(),
+                action: Action::Wait(Duration::ZERO),
+            },
+        ]);
+        let reply = desktop.perform_before(
+            1,
+            &grant,
+            action,
+            Instant::now() + Duration::from_millis(50),
+        );
+        assert!(!reply.ok);
+        let result: Value = serde_json::from_str(&reply.text).unwrap();
+        assert_eq!(result["completed"], 1);
+        assert_eq!(
+            result["results"],
+            json!([{"step":1,"tool":"wait","result":"Waited 0ms."}])
+        );
+        assert_eq!(result["failed"]["step"], 2);
+        assert_eq!(result["failed"]["tool"], "wait");
+        assert!(
+            result["failed"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("timed out")
+        );
+        assert!(desktop.perform(1, &grant, Action::Wait(Duration::ZERO)).ok);
+    }
+
+    #[test]
+    fn action_waiting_for_the_desktop_respects_its_own_deadline() {
+        let grant = Grant::default();
+        let desktop = Desktop::default();
+        let _guard = desktop.state.lock().unwrap();
+        let reply = desktop.perform_before(
+            1,
+            &grant,
+            Action::Wait(Duration::ZERO),
+            Instant::now() + Duration::from_millis(10),
+        );
+        assert!(!reply.ok);
+        assert!(reply.text.contains("timed out"));
+    }
+
+    #[test]
+    fn desktop_tools_accept_focus_and_snapshot_guards() {
+        assert!(matches!(
+            Action::parse("computer_key", json!({"key":"Return","windowId":41})),
+            Ok(Action::Key(_, Some(41)))
+        ));
+        assert!(matches!(
+            Action::parse("computer_type", json!({"text":"hello","windowId":41})),
+            Ok(Action::Type(_, Some(41)))
+        ));
+        assert!(Action::parse("computer_ui", json!({"action":"outline","since":4})).is_ok());
+        assert!(Action::parse("computer_ui", json!({"action":"outline","since":-1})).is_err());
+        let server = DesktopServer {
+            socket: Path::new("/unused.sock"),
+            turn: "",
+        };
+        let tools = server.tools();
+        assert_eq!(tools.as_array().unwrap().len(), 10);
+        for (name, field) in [
+            ("computer_ui", "since"),
+            ("computer_key", "windowId"),
+            ("computer_type", "windowId"),
+        ] {
+            let tool = tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap();
+            assert_eq!(tool["inputSchema"]["properties"][field]["type"], "integer");
+        }
     }
 
     #[test]

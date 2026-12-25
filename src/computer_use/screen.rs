@@ -22,6 +22,7 @@ use objc::{class, msg_send, sel, sel_impl};
 use serde::Deserialize;
 use serde_json::json;
 
+use super::Call;
 use crate::mcp::bridge::ToolReply;
 
 type Id = *mut Object;
@@ -78,7 +79,7 @@ pub fn request_permission() {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FrameTarget {
     Display(u32),
-    Window(u32),
+    Window { id: u32, owner: i32 },
 }
 
 #[derive(Debug)]
@@ -106,11 +107,12 @@ impl Frame {
                     );
                 }
             }
-            FrameTarget::Window(id) => {
+            FrameTarget::Window { id, owner } => {
                 let window = super::windows::find(id).map_err(|_| {
                     anyhow::anyhow!("The window is no longer available. Take a new screenshot.")
                 })?;
-                if !window.on_screen
+                if window.pid != owner
+                    || !window.on_screen
                     || !super::windows::close_bounds(window.bounds, self.target_bounds)
                 {
                     bail!(
@@ -155,28 +157,22 @@ pub fn displays() -> Result<ToolReply> {
     Ok(ToolReply::text(json!({ "displays": displays }).to_string()))
 }
 
-/// Retained `SCContentFilter` for a display so repeated display screenshots
-/// skip `SCShareableContent getShareableContent…` (~100–250 ms per capture).
-struct CachedDisplayFilter {
-    display_id: u32,
+/// The filter describes a source, never the pixels of an earlier capture.
+/// Resolution, crop, and encoding are always taken from the current request.
+struct CachedFilter {
+    source: Source,
     bounds: CGRect,
-    filter: Id,
+    filter: OwnedFilter,
 }
 
-// SAFETY: `SCContentFilter` is immutable once initialized and access is
-// serialized by the `Mutex<Frames>` in `Desktop`.
-unsafe impl Send for CachedDisplayFilter {}
-
-impl Drop for CachedDisplayFilter {
-    fn drop(&mut self) {
-        if !self.filter.is_null() {
-            // SAFETY: owned Objective-C object retained on creation.
-            unsafe {
-                let _: () = msg_send![self.filter, release];
-            }
-        }
-    }
+#[derive(Clone, Copy)]
+struct CaptureSettings {
+    size: (usize, usize),
+    source_rect: Option<CGRect>,
+    format: ImageFormat,
 }
+
+const MAX_FILTERS: usize = 12;
 
 /// Keep the most recent screenshot for each display and recent windows in the current turn.
 #[derive(Default)]
@@ -184,13 +180,14 @@ pub struct Frames {
     owner: Option<u64>,
     next: u64,
     entries: Vec<Frame>,
-    display_filters: Vec<CachedDisplayFilter>,
+    filters: Vec<CachedFilter>,
 }
 
 impl Frames {
     fn reset_if_new_turn(&mut self, turn: u64) {
         if self.owner != Some(turn) {
             self.entries.clear();
+            self.filters.clear();
             self.owner = Some(turn);
         }
     }
@@ -204,19 +201,19 @@ impl Frames {
             }
             match old.target {
                 FrameTarget::Display(id) => CGDisplay::new(id).is_active(),
-                FrameTarget::Window(_) => true,
+                FrameTarget::Window { .. } => true,
             }
         });
         self.entries.push(frame);
         let window_count = self
             .entries
             .iter()
-            .filter(|f| matches!(f.target, FrameTarget::Window(_)))
+            .filter(|f| matches!(f.target, FrameTarget::Window { .. }))
             .count();
         if window_count > MAX_WINDOW_FRAMES {
             let mut drop_count = window_count - MAX_WINDOW_FRAMES;
             self.entries.retain(|f| {
-                if drop_count > 0 && matches!(f.target, FrameTarget::Window(_)) {
+                if drop_count > 0 && matches!(f.target, FrameTarget::Window { .. }) {
                     drop_count -= 1;
                     false
                 } else {
@@ -226,54 +223,102 @@ impl Frames {
         }
     }
 
-    fn cached_display_filter(&self, display_id: u32, bounds: CGRect) -> Option<Id> {
-        self.display_filters
-            .iter()
-            .find(|c| c.display_id == display_id && same_bounds(c.bounds, bounds))
-            .map(|c| c.filter)
+    fn invalidate(&mut self, source: Source) {
+        self.filters
+            .retain(|cached| !source.same_target(cached.source));
     }
 
-    fn cache_display_filter(&mut self, display_id: u32, bounds: CGRect, filter: Id) {
-        if filter.is_null() {
-            return;
+    fn cache_filter(&mut self, source: Source, bounds: CGRect, filter: OwnedFilter) {
+        self.invalidate(source);
+        if self.filters.len() == MAX_FILTERS {
+            self.filters.remove(0);
         }
-        self.display_filters.retain(|c| c.display_id != display_id);
-        self.display_filters.push(CachedDisplayFilter {
-            display_id,
+        self.filters.push(CachedFilter {
+            source,
             bounds,
             filter,
         });
     }
 
-    fn drop_display_filter(&mut self, display_id: u32) {
-        self.display_filters.retain(|c| c.display_id != display_id);
+    fn cached_filter(&self, source: Source, bounds: CGRect) -> Option<&OwnedFilter> {
+        self.filters
+            .iter()
+            .find(|entry| entry.source == source && same_bounds(entry.bounds, bounds))
+            .map(|entry| &entry.filter)
     }
 
-    pub fn capture(
+    fn capture_pixels(
+        &mut self,
+        source: Source,
+        bounds: CGRect,
+        settings: CaptureSettings,
+        max_size: u32,
+        call: Call<'_>,
+    ) -> Result<EncodedImage> {
+        call.check()?;
+        let Some(manager) = screenshot_manager() else {
+            return legacy_capture(
+                source,
+                bounds,
+                settings.source_rect,
+                max_size,
+                settings.format,
+                call,
+            );
+        };
+        let capture = |filter: &OwnedFilter| {
+            capture_with_filter(
+                manager,
+                filter.raw(),
+                settings,
+                matches!(source, Source::Window { .. }),
+                call,
+            )
+        };
+        if let Some(filter) = self.cached_filter(source, bounds)
+            && let Ok(image) = capture(filter)
+        {
+            return Ok(image);
+        }
+        // A stale or failed filter gets one fresh lookup within this call.
+        self.invalidate(source);
+        call.check()?;
+        let filter = load_filter(source, call)?;
+        let image = capture(&filter)?;
+        self.cache_filter(source, bounds, filter);
+        Ok(image)
+    }
+
+    pub(super) fn capture(
         &mut self,
         turn: u64,
         display: Option<u32>,
         region: Option<CGRect>,
         max_size: u32,
         format: ImageFormat,
+        call: Call<'_>,
     ) -> Result<ToolReply> {
+        self.reset_if_new_turn(turn);
         self.next += 1;
         let id = self.next;
-        let (frame, reply) = self.capture_display(id, display, region, max_size, format)?;
+        let (frame, reply) = self.capture_display(id, display, region, max_size, format, call)?;
         self.store(turn, frame);
         Ok(reply)
     }
 
-    pub fn capture_window(
+    pub(super) fn capture_window(
         &mut self,
         turn: u64,
         id: u32,
         region: Option<CGRect>,
         max_size: u32,
         format: ImageFormat,
+        call: Call<'_>,
     ) -> Result<ToolReply> {
+        self.reset_if_new_turn(turn);
         self.next += 1;
-        let (frame, reply) = capture_window_frame(self.next, id, region, max_size, format)?;
+        let (frame, reply) =
+            self.capture_window_frame(self.next, id, region, max_size, format, call)?;
         if let Some(frame) = frame {
             self.store(turn, frame);
         }
@@ -300,6 +345,7 @@ impl Frames {
         region: Option<CGRect>,
         max_size: u32,
         format: ImageFormat,
+        call: Call<'_>,
     ) -> Result<(Frame, ToolReply)> {
         check_permission()?;
         let display = display.map_or_else(CGDisplay::main, CGDisplay::new);
@@ -318,51 +364,20 @@ impl Frames {
             (capture_bounds.size.height * scale_y).round() as usize,
             max_size,
         );
-        let (bytes, width, height) = match screenshot_manager() {
-            Some(manager) => {
-                // Fast path: reuse cached display SCContentFilter without enumerating windows.
-                if let Some(filter) = self.cached_display_filter(display.id, target_bounds) {
-                    match capture_with_filter(manager, filter, size, source_rect, false, format) {
-                        Ok(img) => img,
-                        Err(_) => {
-                            self.drop_display_filter(display.id);
-                            let (img, fresh_filter) = modern_capture(
-                                manager,
-                                Source::Display(display.id),
-                                size,
-                                source_rect,
-                                format,
-                            )?;
-                            if let Some(f) = fresh_filter {
-                                self.cache_display_filter(display.id, target_bounds, f);
-                            }
-                            img
-                        }
-                    }
-                } else {
-                    let (img, fresh_filter) = modern_capture(
-                        manager,
-                        Source::Display(display.id),
-                        size,
-                        source_rect,
-                        format,
-                    )?;
-                    if let Some(f) = fresh_filter {
-                        self.cache_display_filter(display.id, target_bounds, f);
-                    }
-                    img
-                }
-            }
-            None => legacy_capture(
-                Source::Display(display.id),
-                target_bounds,
+        let source = Source::Display(display.id);
+        let (bytes, width, height) = self.capture_pixels(
+            source,
+            target_bounds,
+            CaptureSettings {
+                size,
                 source_rect,
-                max_size,
                 format,
-            )?,
-        };
+            },
+            max_size,
+            call,
+        )?;
         if !display.is_active() || !same_bounds(display.bounds(), target_bounds) {
-            self.drop_display_filter(display.id);
+            self.invalidate(source);
             bail!("The display changed during capture. Take another screenshot.");
         }
         let frame = Frame {
@@ -386,79 +401,98 @@ impl Frames {
         );
         Ok((frame, reply))
     }
-}
 
-fn capture_window_frame(
-    id: u64,
-    window_id: u32,
-    region: Option<CGRect>,
-    max_size: u32,
-    format: ImageFormat,
-) -> Result<(Option<Frame>, ToolReply)> {
-    check_permission()?;
-    let window = super::windows::find(window_id)?;
-    let source = Source::Window {
-        id: window.id,
-        owner: window.pid,
-        on_screen: window.on_screen,
-    };
-    let target_bounds = window.bounds;
-    let (capture_bounds, source_rect) = resolve_region(target_bounds, region)?;
-    // ScreenCaptureKit expects pixel dimensions; window metadata uses points.
-    // Request up to 2× and cap the longest side like display capture.
-    let size = output_size(
-        (capture_bounds.size.width * 2.0).ceil() as usize,
-        (capture_bounds.size.height * 2.0).ceil() as usize,
-        max_size,
-    );
-    let (bytes, width, height) = match screenshot_manager() {
-        Some(manager) => {
-            let (img, _) = modern_capture(manager, source, size, source_rect, format)?;
-            img
+    fn capture_window_frame(
+        &mut self,
+        id: u64,
+        window_id: u32,
+        region: Option<CGRect>,
+        max_size: u32,
+        format: ImageFormat,
+        call: Call<'_>,
+    ) -> Result<(Option<Frame>, ToolReply)> {
+        check_permission()?;
+        let window = super::windows::find(window_id)?;
+        let source = Source::Window {
+            id: window.id,
+            owner: window.pid,
+            on_screen: window.on_screen,
+        };
+        let target_bounds = window.bounds;
+        let (capture_bounds, source_rect) = resolve_region(target_bounds, region)?;
+        // ScreenCaptureKit expects pixel dimensions; window metadata uses points.
+        // Request up to 2× and cap the longest side like display capture.
+        let size = output_size(
+            (capture_bounds.size.width * 2.0).ceil() as usize,
+            (capture_bounds.size.height * 2.0).ceil() as usize,
+            max_size,
+        );
+        let (bytes, width, height) = self.capture_pixels(
+            source,
+            target_bounds,
+            CaptureSettings {
+                size,
+                source_rect,
+                format,
+            },
+            max_size,
+            call,
+        )?;
+        let after = super::windows::find(window_id).ok();
+        if after.as_ref().is_none_or(|w| {
+            w.pid != window.pid
+                || w.on_screen != window.on_screen
+                || !same_bounds(w.bounds, target_bounds)
+        }) {
+            self.invalidate(source);
         }
-        None => legacy_capture(source, target_bounds, source_rect, max_size, format)?,
-    };
-    let clickable = super::windows::find(window_id).is_ok_and(|after| {
-        after.on_screen && super::windows::close_bounds(after.bounds, target_bounds)
-    });
-    let (frame, meta) = if clickable {
-        (
-            Some(Frame {
-                id,
-                target: FrameTarget::Window(window_id),
-                target_bounds,
-                bounds: capture_bounds,
-                width,
-                height,
-            }),
-            json!({
-                "screenshotId": id,
-                "windowId": window_id,
-                "app": window.app,
-                "title": window.title,
-                "width": width,
-                "height": height
-            }),
-        )
-    } else {
-        (
-            None,
-            json!({
-                "windowId": window_id,
-                "app": window.app,
-                "title": window.title,
-                "width": width,
-                "height": height,
-                "note": "Window is not on screen or moved during capture; focus it before clicking."
-            }),
-        )
-    };
-    let reply = ToolReply::image(
-        meta.to_string(),
-        base64::engine::general_purpose::STANDARD.encode(bytes),
-        format.mime(),
-    );
-    Ok((frame, reply))
+        let clickable = after.is_some_and(|after| {
+            after.pid == window.pid
+                && after.on_screen
+                && super::windows::close_bounds(after.bounds, target_bounds)
+        });
+        let (frame, meta) = if clickable {
+            (
+                Some(Frame {
+                    id,
+                    target: FrameTarget::Window {
+                        id: window_id,
+                        owner: window.pid,
+                    },
+                    target_bounds,
+                    bounds: capture_bounds,
+                    width,
+                    height,
+                }),
+                json!({
+                    "screenshotId": id,
+                    "windowId": window_id,
+                    "app": window.app,
+                    "title": window.title,
+                    "width": width,
+                    "height": height
+                }),
+            )
+        } else {
+            (
+                None,
+                json!({
+                    "windowId": window_id,
+                    "app": window.app,
+                    "title": window.title,
+                    "width": width,
+                    "height": height,
+                    "note": "Window is not on screen or moved during capture; focus it before clicking."
+                }),
+            )
+        };
+        let reply = ToolReply::image(
+            meta.to_string(),
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+            format.mime(),
+        );
+        Ok((frame, reply))
+    }
 }
 
 /// Intersects an optional desktop-point `region` with `target_bounds` and
@@ -500,7 +534,7 @@ fn check_permission() -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Source {
     Display(u32),
     Window {
@@ -508,6 +542,16 @@ enum Source {
         owner: i32,
         on_screen: bool,
     },
+}
+
+impl Source {
+    fn same_target(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Display(a), Self::Display(b))
+            | (Self::Window { id: a, .. }, Self::Window { id: b, .. }) => a == b,
+            _ => false,
+        }
+    }
 }
 
 fn same_bounds(a: CGRect, b: CGRect) -> bool {
@@ -547,11 +591,16 @@ type EncodedImage = (Vec<u8>, usize, usize);
 fn capture_with_filter(
     manager: &'static Class,
     filter: Id,
-    (width, height): (usize, usize),
-    source_rect: Option<CGRect>,
+    settings: CaptureSettings,
     single_window: bool,
-    format: ImageFormat,
+    call: Call<'_>,
 ) -> Result<EncodedImage> {
+    call.check()?;
+    let CaptureSettings {
+        size: (width, height),
+        source_rect,
+        format,
+    } = settings;
     let (tx, rx) = mpsc::channel();
     let encode = ConcreteBlock::new(move |image: CGImageRef, error: Id| {
         let result = objc::rc::autoreleasepool(|| {
@@ -587,8 +636,27 @@ fn capture_with_filter(
             let _: () = msg_send![config, release];
         });
     }
-    rx.recv_timeout(Duration::from_secs(12))
-        .context("Timed out capturing the desktop")?
+    receive_capture(rx, call, "capturing the desktop")
+}
+
+fn receive_capture<T>(rx: mpsc::Receiver<Result<T>>, call: Call<'_>, operation: &str) -> Result<T> {
+    let wait = call.limited(Duration::from_secs(12));
+    loop {
+        wait.check().with_context(|| format!("While {operation}"))?;
+        let remaining = wait
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(result) => {
+                wait.check()?;
+                return result;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                bail!("ScreenCaptureKit stopped while {operation}.")
+            }
+        }
+    }
 }
 
 /// RAII owner for a retained `SCContentFilter` (`+1` from `alloc`/`init`).
@@ -604,12 +672,6 @@ impl OwnedFilter {
     fn raw(&self) -> Id {
         self.0
     }
-
-    fn into_raw(self) -> Id {
-        let raw = self.0;
-        std::mem::forget(self);
-        raw
-    }
 }
 
 impl Drop for OwnedFilter {
@@ -623,13 +685,8 @@ impl Drop for OwnedFilter {
     }
 }
 
-fn modern_capture(
-    manager: &'static Class,
-    source: Source,
-    size: (usize, usize),
-    source_rect: Option<CGRect>,
-    format: ImageFormat,
-) -> Result<(EncodedImage, Option<Id>)> {
+fn load_filter(source: Source, call: Call<'_>) -> Result<OwnedFilter> {
+    call.check()?;
     let (tx_filter, rx_filter) = mpsc::channel::<Result<OwnedFilter>>();
     unsafe {
         let content_class =
@@ -701,22 +758,7 @@ fn modern_capture(
         });
     }
 
-    let filter = rx_filter
-        .recv_timeout(Duration::from_secs(12))
-        .context("Timed out querying ScreenCaptureKit content")??;
-    let single_window = matches!(source, Source::Window { .. });
-    let img = capture_with_filter(
-        manager,
-        filter.raw(),
-        size,
-        source_rect,
-        single_window,
-        format,
-    )?;
-    match source {
-        Source::Display(_) => Ok((img, Some(filter.into_raw()))),
-        Source::Window { .. } => Ok((img, None)),
-    }
+    receive_capture(rx_filter, call, "querying ScreenCaptureKit content")
 }
 
 fn capture_error(error: Id) -> anyhow::Error {
@@ -793,6 +835,7 @@ fn legacy_capture(
     source_rect: Option<CGRect>,
     max_size: u32,
     format: ImageFormat,
+    call: Call<'_>,
 ) -> Result<EncodedImage> {
     // SAFETY: Quartz's display capture is used only when SCScreenshotManager
     // isn't available. CGDisplayCreateImage transfers ownership of a non-null image.
@@ -813,6 +856,7 @@ fn legacy_capture(
         CGImageRelease(image);
         encoded
     })?;
+    call.check()?;
     if source_rect.is_none() {
         let (w, h) = output_size(width, height, max_size);
         if (w, h) == (width, height) && format == ImageFormat::Png {
@@ -820,6 +864,7 @@ fn legacy_capture(
         }
     }
     let mut decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)?;
+    call.check()?;
     if let Some(local) = source_rect {
         let sx = width as f64 / target_bounds.size.width.max(1.0);
         let sy = height as f64 / target_bounds.size.height.max(1.0);
@@ -841,6 +886,7 @@ fn legacy_capture(
     } else {
         decoded.resize_exact(w as u32, h as u32, image::imageops::FilterType::Triangle)
     };
+    call.check()?;
     let mut out = std::io::Cursor::new(Vec::new());
     match format {
         ImageFormat::Png => resized.write_to(&mut out, image::ImageFormat::Png)?,
@@ -859,6 +905,69 @@ fn legacy_capture(
 mod tests {
     use super::*;
     use core_graphics::geometry::CGSize;
+
+    #[test]
+    fn window_filters_require_the_same_turn_pid_bounds_and_visibility() {
+        let mut frames = Frames::default();
+        frames.reset_if_new_turn(1);
+        let bounds = CGRect::new(&CGPoint::new(20.0, 0.0), &CGSize::new(800.0, 600.0));
+        let window = |id, owner, on_screen| Source::Window {
+            id,
+            owner,
+            on_screen,
+        };
+        let source = window(15, 100, true);
+        // Dummy owned handles exercise the cache without asking for screen access.
+        let dummy = || OwnedFilter(std::ptr::null_mut());
+        frames.cache_filter(source, bounds, dummy());
+        assert!(frames.cached_filter(source, bounds).is_some());
+        let mut moved = bounds;
+        moved.origin.x += 1.0;
+        assert!(frames.cached_filter(source, moved).is_none());
+        for mismatch in [
+            window(16, 100, true),
+            window(15, 101, true),
+            window(15, 100, false),
+            Source::Display(15),
+        ] {
+            assert!(frames.cached_filter(mismatch, bounds).is_none());
+        }
+        frames.cache_filter(window(15, 101, true), moved, dummy());
+        assert!(frames.cached_filter(source, bounds).is_none());
+        assert_eq!(frames.filters.len(), 1);
+        frames.cache_filter(Source::Display(15), bounds, dummy());
+        frames.invalidate(source);
+        assert!(frames.cached_filter(Source::Display(15), bounds).is_some());
+        for id in 0..MAX_FILTERS {
+            frames.cache_filter(window(id as u32, 100, true), bounds, dummy());
+        }
+        assert_eq!(frames.filters.len(), MAX_FILTERS);
+        assert!(frames.cached_filter(Source::Display(15), bounds).is_none());
+        frames.reset_if_new_turn(2);
+        assert!(frames.filters.is_empty());
+    }
+
+    #[test]
+    fn capture_waits_honor_call_deadlines_and_revocation_even_with_a_ready_result() {
+        let grant = crate::computer_use::Grant::default();
+        let (tx, rx) = mpsc::channel::<Result<()>>();
+        let call = Call {
+            grant: &grant,
+            deadline: std::time::Instant::now() + Duration::from_millis(10),
+        };
+        let err = receive_capture(rx, call, "testing").unwrap_err();
+        assert!(format!("{err:#}").contains("timed out"));
+        assert!(tx.send(Ok(())).is_err());
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(())).unwrap();
+        grant.revoke();
+        let call = Call {
+            grant: &grant,
+            deadline: std::time::Instant::now() + Duration::from_secs(5),
+        };
+        let err = receive_capture(rx, call, "testing").unwrap_err();
+        assert!(format!("{err:#}").contains("access has ended"));
+    }
 
     #[test]
     fn retina_thumbnail_coordinates_follow_display_origin_and_scale() {
@@ -924,7 +1033,7 @@ mod tests {
             owner: Some(12),
             next: 9,
             entries: vec![frame(8, -1000.0), frame(9, 0.0)],
-            display_filters: Vec::new(),
+            filters: Vec::new(),
         };
         let source = frames
             .find(12, 8)
@@ -949,7 +1058,10 @@ mod tests {
                 5,
                 Frame {
                     id: i,
-                    target: FrameTarget::Window(i as u32),
+                    target: FrameTarget::Window {
+                        id: i as u32,
+                        owner: 111,
+                    },
                     target_bounds: bounds,
                     bounds,
                     width: 1200,

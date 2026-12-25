@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use super::{Grant, screen::Frames};
+use super::{Call, screen::Frames, windows::KeyboardFocus};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -223,7 +223,13 @@ impl Mouse {
         Ok(mouse)
     }
 
-    pub fn perform(self, turn: u64, frames: &Frames, held: &mut Held, grant: &Grant) -> Result<()> {
+    pub(super) fn perform(
+        self,
+        turn: u64,
+        frames: &Frames,
+        held: &mut Held,
+        call: Call<'_>,
+    ) -> Result<()> {
         if matches!(&self.action, MouseAction::Up { button } if !held.buttons.contains(button)) {
             return Ok(());
         }
@@ -260,7 +266,7 @@ impl Mouse {
             _ => None,
         };
 
-        grant.check()?;
+        call.check()?;
         // Hover first when moving from elsewhere so tracking areas, menus and
         // web views register pointer entry; check the real system cursor so
         // physical mouse movement by the user never misdirects scrolls/clicks.
@@ -274,14 +280,15 @@ impl Mouse {
             )
         {
             post(&move_event(position)?);
-            std::thread::sleep(Duration::from_millis(15));
-            grant.check()?;
+            call.sleep(Duration::from_millis(15))?;
         }
+        call.check()?;
         match self.action {
             MouseAction::Move => post(&move_event(position)?),
             MouseAction::Down { button } => {
                 if !held.buttons.contains(&button) {
                     let event = mouse(button, button.events().1, position, 1)?;
+                    call.check()?;
                     held.buttons.push(button);
                     post(&event);
                 }
@@ -294,19 +301,20 @@ impl Mouse {
                 let (_, down, up, _) = button.events();
                 let count = count.unwrap_or(1);
                 for click in 1..=count {
-                    grant.check()?;
+                    call.check()?;
                     let press = mouse(button, down, position, click)?;
                     let release = mouse(button, up, position, click)?;
+                    call.check()?;
                     post(&press);
                     post(&release);
                     if click < count {
-                        std::thread::sleep(Duration::from_millis(55));
+                        call.sleep(Duration::from_millis(55))?;
                     }
                 }
             }
             MouseAction::Drag { button, .. } => {
                 let target = drag_target.expect("validated drag target");
-                drag(position, target, button, mouse, grant)?;
+                drag(position, target, button, mouse, call)?;
                 held.last_pointer = Some(target);
                 return Ok(());
             }
@@ -317,8 +325,7 @@ impl Mouse {
                 if !exact_there {
                     post(&move_event(position)?);
                     // Quartz puts the scroll event at the newly moved pointer.
-                    std::thread::sleep(Duration::from_millis(15));
-                    grant.check()?;
+                    call.sleep(Duration::from_millis(15))?;
                 }
                 let wheel = CGEvent::new_scroll_event(
                     source.clone(),
@@ -330,6 +337,7 @@ impl Mouse {
                 )
                 .map_err(|()| anyhow!("Could not create a macOS scroll event."))?;
                 wheel.set_flags(flags);
+                call.check()?;
                 post(&wheel);
             }
         }
@@ -338,14 +346,14 @@ impl Mouse {
     }
 }
 
-pub fn click_point(position: CGPoint, count: i64, held: &mut Held, grant: &Grant) -> Result<()> {
+pub fn click_point(position: CGPoint, count: i64, held: &mut Held, call: Call<'_>) -> Result<()> {
     if !(1..=3).contains(&count) {
         bail!("Click count must be between 1 and 3.");
     }
     check_button_free(&held.buttons, MouseButton::Left)?;
     let source = event_source()?;
     let flags = held.flags(None);
-    grant.check()?;
+    call.check()?;
     let already_there = pointer(&source)
         .ok()
         .is_some_and(|p| within_tolerance(p, position, 2.0));
@@ -358,18 +366,18 @@ pub fn click_point(position: CGPoint, count: i64, held: &mut Held, grant: &Grant
             0,
             flags,
         )?);
-        std::thread::sleep(Duration::from_millis(15));
-        grant.check()?;
+        call.sleep(Duration::from_millis(15))?;
     }
     let (_, down, up, _) = MouseButton::Left.events();
     for click in 1..=count {
-        grant.check()?;
+        call.check()?;
         let press = mouse_event(&source, MouseButton::Left, down, position, click, flags)?;
         let release = mouse_event(&source, MouseButton::Left, up, position, click, flags)?;
+        call.check()?;
         post(&press);
         post(&release);
         if click < count {
-            std::thread::sleep(Duration::from_millis(55));
+            call.sleep(Duration::from_millis(55))?;
         }
     }
     held.last_pointer = Some(position);
@@ -392,7 +400,7 @@ fn drag(
     target: CGPoint,
     button: MouseButton,
     mouse: impl Fn(MouseButton, EventType, CGPoint, i64) -> Result<CGEvent>,
-    grant: &Grant,
+    call: Call<'_>,
 ) -> Result<()> {
     let (_, down, up, dragged) = button.events();
     let press = mouse(button, down, origin, 1)?;
@@ -414,19 +422,21 @@ fn drag(
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    grant.check()?;
+    call.check()?;
     post(&press);
     let mut last_release = &release;
     for (movement, release) in &steps {
-        if grant.check().is_err() {
+        if call.check().is_err() {
             break;
         }
         post(movement);
         last_release = release;
-        std::thread::sleep(Duration::from_millis(10));
+        if call.sleep(Duration::from_millis(10)).is_err() {
+            break;
+        }
     }
     post(last_release);
-    grant.check()
+    call.check()
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -470,7 +480,13 @@ impl Chord {
         })
     }
 
-    pub fn perform(self, held: &mut Held, grant: &Grant) -> Result<()> {
+    pub(super) fn perform(
+        self,
+        held: &mut Held,
+        call: Call<'_>,
+        focus: &mut KeyboardFocus,
+        window_id: Option<u32>,
+    ) -> Result<()> {
         let pressed = held.keys.contains(&self.code);
         if (pressed && self.action == KeyAction::Down) || (!pressed && self.action == KeyAction::Up)
         {
@@ -484,11 +500,16 @@ impl Chord {
         }
         let source = event_source()?;
         let flags = held.flags(None) | self.flags;
-        grant.check()?;
+        // Always permit releasing our own held keys after a focus change.
+        if self.action != KeyAction::Up {
+            focus.check(window_id)?;
+        }
+        call.check()?;
         match self.action {
-            KeyAction::Press => key_press(&source, self.code, flags, None)?,
+            KeyAction::Press => key_press(&source, self.code, flags, None, call)?,
             KeyAction::Down => {
                 let event = keyboard_event(&source, self.code, true, flags, None)?;
+                call.check()?;
                 held.keys.push(self.code);
                 post(&event);
             }
@@ -505,6 +526,7 @@ impl Chord {
             KeyAction::Repeat => {
                 let event = keyboard_event(&source, self.code, true, flags, None)?;
                 event.set_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT, 1);
+                call.check()?;
                 post(&event);
             }
         }
@@ -639,25 +661,50 @@ fn keyboard_event(
     Ok(event)
 }
 
-fn key_press(source: &CGEventSource, code: u16, flags: Flags, text: Option<&str>) -> Result<()> {
+fn key_press(
+    source: &CGEventSource,
+    code: u16,
+    flags: Flags,
+    text: Option<&str>,
+    call: Call<'_>,
+) -> Result<()> {
     let down = keyboard_event(source, code, true, flags, text)?;
     // Unicode text lives only on key-down; attaching it to key-up is redundant.
     let up = keyboard_event(source, code, false, flags, None)?;
+    call.check()?;
     post(&down);
-    // Shortcuts and special keys (e.g. Cmd+Space) need a brief gap before key-up;
-    // pure Unicode text chunks do not.
-    if text.is_none() || !flags.is_empty() {
-        std::thread::sleep(Duration::from_millis(8));
-    }
+    // Even cancellation during a shortcut must be followed by its key-up.
+    let result = if text.is_none() || !flags.is_empty() {
+        call.sleep(Duration::from_millis(8))
+    } else {
+        Ok(())
+    };
     post(&up);
-    Ok(())
+    result
 }
 
-pub fn type_text(text: &str, held: &Held, grant: &Grant) -> Result<()> {
+pub fn type_text(
+    text: &str,
+    held: &Held,
+    call: Call<'_>,
+    focus: &mut KeyboardFocus,
+    window_id: Option<u32>,
+) -> Result<()> {
     if !held.keys.is_empty() {
         bail!("Release held keys before typing text. Use computer_key for modified keystrokes.");
     }
     let source = event_source()?;
+    type_chunks(text, call, |code, text| {
+        focus.check(window_id)?;
+        key_press(&source, code, Flags::empty(), text, call)
+    })
+}
+
+fn type_chunks(
+    text: &str,
+    call: Call<'_>,
+    mut send: impl FnMut(u16, Option<&str>) -> Result<()>,
+) -> Result<()> {
     let mut chunk = String::new();
     let mut units = 0;
     for grapheme in text.graphemes(true) {
@@ -667,46 +714,101 @@ pub fn type_text(text: &str, held: &Held, grant: &Grant) -> Result<()> {
             _ => None,
         };
         let size = grapheme.encode_utf16().count();
-        if special.is_some() || units + size > 20 {
-            flush(&source, grant, &mut chunk)?;
+        if (special.is_some() || units + size > 20) && !chunk.is_empty() {
+            call.check()?;
+            send(0, Some(&chunk))?;
+            chunk.clear();
             units = 0;
+            call.sleep(Duration::from_millis(2))?;
         }
         if let Some(code) = special {
-            grant.check()?;
-            key_press(&source, code, Flags::empty(), None)?;
+            call.check()?;
+            send(code, None)?;
         } else if size > 20 {
             // A single extended grapheme may be longer than an event can carry.
             for ch in grapheme.chars() {
-                grant.check()?;
-                key_press(
-                    &source,
-                    0,
-                    Flags::empty(),
-                    Some(ch.encode_utf8(&mut [0; 4])),
-                )?;
+                call.check()?;
+                send(0, Some(ch.encode_utf8(&mut [0; 4])))?;
             }
         } else {
             chunk.push_str(grapheme);
             units += size;
         }
     }
-    flush(&source, grant, &mut chunk)
-}
-
-fn flush(source: &CGEventSource, grant: &Grant, chunk: &mut String) -> Result<()> {
     if !chunk.is_empty() {
-        grant.check()?;
-        key_press(source, 0, Flags::empty(), Some(chunk))?;
-        chunk.clear();
-        std::thread::sleep(Duration::from_millis(2));
+        call.check()?;
+        send(0, Some(&chunk))?;
     }
-    Ok(())
+    call.check()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn text_stops_mid_stream_at_deadline_or_revocation_without_posting_real_input() {
+        for revoke in [false, true] {
+            let grant = crate::computer_use::Grant::default();
+            let call = Call {
+                grant: &grant,
+                deadline: std::time::Instant::now()
+                    + Duration::from_millis(if revoke { 5000 } else { 40 }),
+            };
+            let mut chunks = 0;
+            let error = type_chunks(&"a".repeat(2000), call, |_, chunk| {
+                chunks += 1;
+                assert_eq!(chunk.unwrap().len(), 20);
+                if revoke {
+                    grant.revoke();
+                } else {
+                    std::thread::sleep(
+                        call.deadline
+                            .saturating_duration_since(std::time::Instant::now()),
+                    );
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(chunks, 1);
+            assert!(error.to_string().contains(if revoke {
+                "access has ended"
+            } else {
+                "timed out"
+            }));
+        }
+    }
+
+    #[test]
+    fn text_keeps_graphemes_and_handles_return_and_tab_in_order() {
+        let grant = crate::computer_use::Grant::default();
+        let call = Call {
+            grant: &grant,
+            deadline: std::time::Instant::now() + Duration::from_secs(3),
+        };
+        let mut chunks = Vec::new();
+        let prefix = "a".repeat(19);
+        type_chunks(
+            &format!("{prefix}👩‍💻\r\n\tChào"),
+            call,
+            |key, text| {
+                chunks.push((key, text.map(str::to_owned)));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            chunks,
+            vec![
+                (0, Some(prefix)),
+                (0, Some("👩‍💻".into())),
+                (KeyCode::RETURN, None),
+                (KeyCode::TAB, None),
+                (0, Some("Chào".into()))
+            ]
+        );
+    }
 
     #[test]
     fn translates_key_chords_without_accepting_invalid_modifiers() {
