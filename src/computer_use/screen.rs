@@ -168,6 +168,8 @@ struct CachedFilter {
 #[derive(Clone, Copy)]
 struct CaptureSettings {
     size: (usize, usize),
+    /// The part to capture, in points from the top left corner of the display
+    /// or window that the filter is for.
     source_rect: Option<CGRect>,
     format: ImageFormat,
 }
@@ -413,13 +415,21 @@ impl Frames {
     ) -> Result<(Option<Frame>, ToolReply)> {
         check_permission()?;
         let window = super::windows::find(window_id)?;
+        let target_bounds = window.bounds;
+        let (capture_bounds, mut source_rect) = resolve_region(target_bounds, region)?;
+        // Only ScreenCaptureKit can cut a window out of its display.
+        let display = (window.on_screen && screenshot_manager().is_some())
+            .then(|| display_with(capture_bounds))
+            .flatten();
+        if let Some(display) = display {
+            source_rect = Some(from_corner(capture_bounds, display.bounds()));
+        }
         let source = Source::Window {
             id: window.id,
             owner: window.pid,
             on_screen: window.on_screen,
+            display: display.map(|display| display.id),
         };
-        let target_bounds = window.bounds;
-        let (capture_bounds, source_rect) = resolve_region(target_bounds, region)?;
         // ScreenCaptureKit expects pixel dimensions; window metadata uses points.
         // Request up to 2× and cap the longest side like display capture.
         let size = output_size(
@@ -511,17 +521,48 @@ fn resolve_region(
     let bottom = (region.origin.y + region.size.height)
         .min(target_bounds.origin.y + target_bounds.size.height);
     if right - left < 1.0 || bottom - top < 1.0 {
-        bail!("Capture region does not overlap the target display or window.");
+        let CGRect { origin, size } = target_bounds;
+        bail!(
+            "Capture region does not overlap the target display or window. A region is in desktop points, and the target is at [{},{},{},{}].",
+            origin.x,
+            origin.y,
+            size.width,
+            size.height
+        );
     }
     let desktop = CGRect::new(
         &CGPoint::new(left, top),
         &CGSize::new(right - left, bottom - top),
     );
-    let local = CGRect::new(
-        &CGPoint::new(left - target_bounds.origin.x, top - target_bounds.origin.y),
-        &CGSize::new(right - left, bottom - top),
-    );
-    Ok((desktop, Some(local)))
+    Ok((desktop, Some(from_corner(desktop, target_bounds))))
+}
+
+/// `area` counted from the top left corner of `outer`.
+fn from_corner(area: CGRect, outer: CGRect) -> CGRect {
+    CGRect::new(
+        &CGPoint::new(
+            area.origin.x - outer.origin.x,
+            area.origin.y - outer.origin.y,
+        ),
+        &area.size,
+    )
+}
+
+fn contains(outer: CGRect, area: CGRect) -> bool {
+    let local = from_corner(area, outer);
+    local.origin.x >= 0.0
+        && local.origin.y >= 0.0
+        && local.origin.x + area.size.width <= outer.size.width
+        && local.origin.y + area.size.height <= outer.size.height
+}
+
+/// The display that shows all of `area`.
+fn display_with(area: CGRect) -> Option<CGDisplay> {
+    CGDisplay::active_displays()
+        .ok()?
+        .into_iter()
+        .map(CGDisplay::new)
+        .find(|display| contains(display.bounds(), area))
 }
 
 fn check_permission() -> Result<()> {
@@ -541,6 +582,10 @@ enum Source {
         id: u32,
         owner: i32,
         on_screen: bool,
+        /// The display to cut the window out of, which keeps its sheets and
+        /// popovers in place. Captured by itself, a window shrinks to fit in
+        /// those that stick out, and macOS refuses to capture part of it.
+        display: Option<u32>,
     },
 }
 
@@ -621,6 +666,9 @@ fn capture_with_filter(
             let _: () = msg_send![config, setWidth: width];
             let _: () = msg_send![config, setHeight: height];
             let _: () = msg_send![config, setShowsCursor: YES];
+            // Otherwise the rest of the image stays blank when it is larger
+            // than what it shows, and its pixels lead to the wrong place.
+            let _: () = msg_send![config, setScalesToFit: YES];
             if single_window {
                 let _: () = msg_send![config, setIgnoreShadowsSingleWindow: YES];
             }
@@ -698,36 +746,50 @@ fn load_filter(source: Source, call: Call<'_>) -> Result<OwnedFilter> {
                     if content.is_null() {
                         return Err(capture_error(error));
                     }
-                    let (items, expected): (Id, u32) = match source {
-                        Source::Display(id) => (msg_send![content, displays], id),
-                        Source::Window { id, .. } => (msg_send![content, windows], id),
+                    let find = |items: Id, is: &dyn Fn(Id) -> bool| -> Result<Id> {
+                        let count: usize = msg_send![items, count];
+                        (0..count)
+                            .map(|index| -> Id { msg_send![items, objectAtIndex: index] })
+                            .find(|item| is(*item))
+                            .context("ScreenCaptureKit cannot capture this display or window.")
                     };
-                    let count: usize = msg_send![items, count];
-                    let item = (0..count)
-                        .find_map(|index| {
-                            let item: Id = msg_send![items, objectAtIndex: index];
-                            let id: u32 = match source {
-                                Source::Display(_) => msg_send![item, displayID],
-                                Source::Window { owner, .. } => {
-                                    let app: Id = msg_send![item, owningApplication];
-                                    let pid: i32 = msg_send![app, processID];
-                                    if pid != owner {
-                                        return None;
-                                    }
-                                    msg_send![item, windowID]
-                                }
-                            };
-                            (id == expected).then_some(item)
+                    let find_display = |id: u32| {
+                        find(msg_send![content, displays], &|display| {
+                            let found: u32 = msg_send![display, displayID];
+                            found == id
                         })
-                        .context("ScreenCaptureKit cannot capture this display or window.")?;
-                    let filter: Id = msg_send![filter_class, alloc];
+                    };
+                    let find_window = |id: u32, owner: i32| {
+                        find(msg_send![content, windows], &|window| {
+                            let app: Id = msg_send![window, owningApplication];
+                            let pid: i32 = msg_send![app, processID];
+                            let found: u32 = msg_send![window, windowID];
+                            pid == owner && found == id
+                        })
+                    };
                     let filter: Id = match source {
-                        Source::Display(_) => {
+                        Source::Display(id) => {
+                            let display = find_display(id)?;
                             let excluding: Id = msg_send![class!(NSArray), array];
-                            msg_send![filter, initWithDisplay:item excludingWindows:excluding]
+                            let filter: Id = msg_send![filter_class, alloc];
+                            msg_send![filter, initWithDisplay:display excludingWindows:excluding]
                         }
-                        Source::Window { .. } => {
-                            msg_send![filter, initWithDesktopIndependentWindow:item]
+                        Source::Window {
+                            id,
+                            owner,
+                            display: Some(display),
+                            ..
+                        } => {
+                            let window = find_window(id, owner)?;
+                            let display = find_display(display)?;
+                            let including: Id = msg_send![class!(NSArray), arrayWithObject: window];
+                            let filter: Id = msg_send![filter_class, alloc];
+                            msg_send![filter, initWithDisplay:display includingWindows:including]
+                        }
+                        Source::Window { id, owner, .. } => {
+                            let window = find_window(id, owner)?;
+                            let filter: Id = msg_send![filter_class, alloc];
+                            msg_send![filter, initWithDesktopIndependentWindow:window]
                         }
                     };
                     if filter.is_null() {
@@ -915,6 +977,7 @@ mod tests {
             id,
             owner,
             on_screen,
+            display: None,
         };
         let source = window(15, 100, true);
         // Dummy owned handles exercise the cache without asking for screen access.
@@ -928,6 +991,12 @@ mod tests {
             window(16, 100, true),
             window(15, 101, true),
             window(15, 100, false),
+            Source::Window {
+                id: 15,
+                owner: 100,
+                on_screen: true,
+                display: Some(1),
+            },
             Source::Display(15),
         ] {
             assert!(frames.cached_filter(mismatch, bounds).is_none());
@@ -1004,16 +1073,38 @@ mod tests {
         assert_eq!((local.origin.x, local.origin.y), (100.0, 100.0));
         assert_eq!((local.size.width, local.size.height), (400.0, 300.0));
 
+        // Counted from the window's corner instead of the desktop's.
+        let error = resolve_region(
+            CGRect::new(&CGPoint::new(1920.0, 30.0), &CGSize::new(1920.0, 1050.0)),
+            Some(CGRect::new(
+                &CGPoint::new(720.0, 340.0),
+                &CGSize::new(480.0, 190.0),
+            )),
+        )
+        .unwrap_err();
         assert!(
-            resolve_region(
-                target,
-                Some(CGRect::new(
-                    &CGPoint::new(2000.0, 2000.0),
-                    &CGSize::new(100.0, 100.0),
-                )),
-            )
-            .is_err()
+            error.to_string().contains("[1920,30,1920,1050]"),
+            "{error:#}"
         );
+    }
+
+    #[test]
+    fn a_window_is_cut_out_of_a_display_only_if_that_shows_all_of_it() {
+        let rect =
+            |x, y, width, height| CGRect::new(&CGPoint::new(x, y), &CGSize::new(width, height));
+        let second = rect(1920.0, -200.0, 1920.0, 1080.0);
+        let window = rect(1920.0, -170.0, 1920.0, 1050.0);
+        assert!(contains(second, window));
+        let local = from_corner(window, second);
+        assert_eq!((local.origin.x, local.origin.y), (0.0, 30.0));
+        for outside in [
+            rect(1919.0, 0.0, 100.0, 100.0),
+            rect(2000.0, -201.0, 100.0, 100.0),
+            rect(3800.0, 0.0, 100.0, 100.0),
+            rect(2000.0, 800.0, 100.0, 100.0),
+        ] {
+            assert!(!contains(second, outside));
+        }
     }
 
     #[test]

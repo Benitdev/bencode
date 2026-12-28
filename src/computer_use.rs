@@ -68,9 +68,9 @@ impl Server for DesktopServer<'_> {
          The user approves desktop access for this turn.\n\
          1. Prefer computer_ui Accessibility and keyboard shortcuts. action='outline' returns lines like `e3* Button \"Save\" [x,y,w,h]` (* focused). Filter with query/interactiveOnly. Pass since=last snapshotId with the same windowId and filters for changed rows and removed refs. Without a since marker the result replaces the previous outline.\n\
          2. Use action='control' with element='e3' or unique query='Save' and verb='press'/'setText'/'focus'/'click'/'doubleClick'.\n\
-         3. computer_batch runs {tool,args} steps like open_app -> wait_ui -> ui -> type -> key -> wait_ui. wait_ui takes app (its name, not a window title), windowId or query, and timeoutMs. After a step that opens a window, like Cmd+N, add newWindow=true or it may match the old one. It skips disabled controls by default. Optional query conditions are enabled, focused, visible (in window bounds), valueEquals, or disappeared. On failure check completed results and the failed step before retrying. Partial input may have landed.\n\
+         3. computer_batch runs {tool,args} steps like open_app -> wait_ui -> ui -> type -> key -> wait_ui. wait_ui takes app (its name, not a window title), windowId or query, and timeoutMs. After a step that opens a window, add newWindow=true or it may match the old one. It skips disabled controls by default. Optional query conditions are enabled, focused, visible (in window bounds), valueEquals, or disappeared. On failure check completed results and the failed step before retrying. Partial input may have landed.\n\
          4. computer_open_app opens/focuses by bundle ID. Pass windowId to key/type to require that foreground window. Input stops if focus changes during typing. After a window change, wait_ui with app, windowId or newWindow before more keys. Keys for a window also reach its open sheet or popover once an outline or wait_ui has listed a control in it.\n\
-         5. For visual inspection use computer_screenshot with windowId and optional region=[x,y,w,h] in desktop points. Mouse coordinates use screenshot pixels from the top left."
+         5. For visual inspection use computer_screenshot with windowId and optional region=[x,y,w,h] in desktop points, like the bounds from computer_windows. Mouse coordinates use screenshot pixels from the top left."
     }
 
     fn tools(&self) -> Value {
@@ -586,6 +586,14 @@ impl Drop for Grant {
     }
 }
 
+/// A macOS function that is deprecated or not documented. Linking to it would
+/// keep BenCode from starting on a macOS without it.
+fn system_function(name: &std::ffi::CStr) -> Option<*mut std::ffi::c_void> {
+    // SAFETY: only searches the libraries that are already loaded.
+    let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    (!found.is_null()).then_some(found)
+}
+
 /// A deadline belongs to one call, never to the entire desktop grant.
 /// All steps and the loops within a step share this cancellation check.
 #[derive(Clone, Copy)]
@@ -993,6 +1001,20 @@ pub fn request_input_permission() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without them nothing fails outright. Windows that share a frame just
+    /// cannot be told apart again, and keys may go to a launcher.
+    #[test]
+    fn macos_still_has_the_functions_it_does_not_document() {
+        for name in [
+            c"_AXUIElementGetWindow",
+            c"CPSGetKeyFocusProcess",
+            c"GetProcessPID",
+        ] {
+            assert!(system_function(name).is_some(), "{name:?} is gone");
+        }
+        assert!(system_function(c"NoSuchFunction").is_none());
+    }
 
     #[test]
     fn mcp_requires_a_turn_credential_and_revocation_stops_queued_actions() {

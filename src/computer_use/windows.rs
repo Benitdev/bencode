@@ -94,15 +94,23 @@ const FORWARD_TIME: Duration = Duration::from_secs(1);
 /// Keys would not reach their target as things stand. Right after a step that
 /// brought it forward, that can change within moments.
 #[derive(Debug)]
-struct NotInFront(&'static str);
+struct NotInFront(String);
 
 impl std::fmt::Display for NotInFront {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+        f.write_str(&self.0)
     }
 }
 
 impl std::error::Error for NotInFront {}
+
+/// Why keys were refused, and which window is in front instead.
+fn focus_changed(front: Option<&Window>) -> String {
+    front.map_or_else(
+        || FOCUS_CHANGED.into(),
+        |front| format!("{FOCUS_CHANGED} In front now: {}.", front.label()),
+    )
+}
 
 /// Track a keyboard destination for this call only. A batch may change
 /// targets explicitly, but a change in system focus never retargets typing.
@@ -212,14 +220,16 @@ impl KeyboardFocus {
         else {
             return Ok(None);
         };
-        let target = Some(windows[index].id);
+        let target = windows[index].id;
         match keyboard()? {
             // Suggestions leave the keyboard in the window behind them.
-            Some(keyboard) if keyboard.surface == target => Ok(Some((index, target))),
+            Some(keyboard) if keyboard.surface == Some(target) => {
+                Ok(Some((index, keyboard.surface)))
+            }
             // A sheet can also be one nobody asked for, such as a question
             // about unsaved changes. Never answer it with keys meant for
             // the window below.
-            Some(keyboard) if keyboard.window == target => {
+            Some(keyboard) if keyboard.parents.contains(&target) => {
                 if !keyboard.shown {
                     bail!(
                         "A sheet or popover (windowId {}) of the target window has the keyboard. Look at it with computer_ui, then retry.",
@@ -244,15 +254,15 @@ impl KeyboardFocus {
     ) -> Result<Landing> {
         let own = std::process::id() as i32;
         if active.pid == own {
-            bail!(NotInFront(OWN_WINDOW));
+            bail!(NotInFront(OWN_WINDOW.into()));
         }
         if let Some(other) = active.keyboard_elsewhere() {
             if other == own {
-                bail!(NotInFront(OWN_KEYBOARD));
+                bail!(NotInFront(OWN_KEYBOARD.into()));
             }
             // The call may have opened a launcher itself, to type into it.
             if requested.is_some() || (self.is_bound() && !self.pressed_key) {
-                bail!(NotInFront(FOCUS_CHANGED));
+                bail!(NotInFront(focus_changed(None)));
             }
         }
         if windows.iter().all(|window| window.pid != active.pid) {
@@ -263,7 +273,7 @@ impl KeyboardFocus {
                 Target::App(_) | Target::Window { .. } => self.pid() == Some(active.pid),
             };
             if requested.is_some() || !shortcut || !intended {
-                bail!(NotInFront(FOCUS_CHANGED));
+                bail!(NotInFront(focus_changed(windows.first())));
             }
             self.target = Target::App(Some(active.pid));
             return Ok(Landing {
@@ -275,13 +285,13 @@ impl KeyboardFocus {
         }
         let front = &windows[0];
         if front.pid == own {
-            bail!(NotInFront(OWN_WINDOW));
+            bail!(NotInFront(OWN_WINDOW.into()));
         }
         if front.pid != active.pid {
-            bail!(NotInFront(FOCUS_CHANGED));
+            bail!(NotInFront(focus_changed(Some(front))));
         }
         let Some((index, surface)) = self.resolve(windows, requested, keyboard)? else {
-            bail!(NotInFront(FOCUS_CHANGED));
+            bail!(NotInFront(focus_changed(Some(front))));
         };
         self.target = Target::from(&windows[index]);
         Ok(Landing {
@@ -335,8 +345,8 @@ impl Landing {
             .keyboard
             .zip(active.keyboard)
             .is_some_and(|(before, now)| before != now);
-        let front = windows
-            .first()
+        let first = windows.first();
+        let front = first
             .filter(|window| window.pid == self.pid && active.pid == self.pid)
             .map(|window| window.id);
         let stayed = !moved
@@ -345,7 +355,7 @@ impl Landing {
                 || (self.surface.is_some()
                     && keyboard()?.is_some_and(|keyboard| keyboard.surface == self.surface)));
         if !stayed {
-            bail!(FOCUS_CHANGED);
+            bail!(focus_changed(first.filter(|_| !moved)));
         }
         self.front = front;
         Ok(())
@@ -429,8 +439,9 @@ fn until_in_front(
 struct Keyboard {
     /// The window, sheet or popover with the focused control.
     surface: Option<u32>,
-    /// The window that a sheet or popover belongs to.
-    window: Option<u32>,
+    /// What a sheet or popover belongs to: its window, and before that any
+    /// sheet it is part of, like "Go to folder" in an Open dialog.
+    parents: Vec<u32>,
     /// Whether the agent has been shown a control in that sheet or popover.
     shown: bool,
 }
@@ -443,27 +454,36 @@ fn keyboard(
     call: Call<'_>,
 ) -> Result<Option<Keyboard>> {
     let app = ax::Element::application(pid)?;
-    let Some(surface) = app.keyboard_surface(call)? else {
-        return Ok(None);
-    };
-    let id = |element: &ax::Element| window_of(element, pid, windows).map(|window| window.id);
-    let surface_id = id(&surface);
-    Ok(Some(Keyboard {
-        surface: surface_id,
-        window: match surface.child("AXWindow") {
-            Some(window) => id(&window),
-            None => surface_id,
-        },
-        shown: cache.was_shown(turn, &surface),
-    }))
+    // Open and Save dialogs show controls of another process, which may not
+    // lead back to a window of this app.
+    for focused in ["AXFocusedUIElement", "AXFocusedWindow"] {
+        let surfaces = app.surfaces_around(focused, call)?;
+        let ids: Vec<_> = surfaces
+            .iter()
+            .map(|surface| window_of(surface, pid, windows).map(|window| window.id))
+            .collect();
+        if ids.iter().any(Option::is_some) {
+            return Ok(Some(Keyboard {
+                surface: ids[0],
+                parents: ids[1..].iter().flatten().copied().collect(),
+                shown: cache.was_shown(turn, &surfaces[0]),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// The window that an Accessibility window, sheet or popover of `pid` is on
-/// screen. Accessibility does not tell window IDs, so the frame has to match.
-/// The title only settles which of several windows with that frame it is.
+/// screen.
 fn window_of<'a>(element: &ax::Element, pid: i32, windows: &'a [Window]) -> Option<&'a Window> {
+    let mut own = windows.iter().filter(|window| window.pid == pid);
+    if let Some(id) = element.window_id() {
+        return own.find(|window| window.id == id);
+    }
+    // Without its ID the frame has to match. The title only settles which of
+    // several windows with that frame it is.
+    let own: Vec<_> = own.collect();
     let (bounds, title) = element.window_geometry_and_title();
-    let own: Vec<_> = windows.iter().filter(|window| window.pid == pid).collect();
     let index = match_window(own.iter().map(|window| {
         let (same_frame, same_title) = window.matches_frame(bounds, title.as_deref());
         (same_frame, same_frame && same_title)
@@ -543,15 +563,8 @@ fn keyboard_process() -> Option<i32> {
     type Process = [u32; 2];
     type KeyFocusProcess = unsafe extern "C" fn(*mut Process, *mut u8) -> i32;
     type ProcessId = unsafe extern "C" fn(*const Process, *mut i32) -> i32;
-    // The first is not documented and the second is deprecated. Linking to
-    // them would keep BenCode from starting on a macOS without them.
-    let find = |name: &std::ffi::CStr| {
-        // SAFETY: only searches the libraries that are already loaded.
-        let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
-        (!found.is_null()).then_some(found)
-    };
-    let key_focus_process = find(c"CPSGetKeyFocusProcess")?;
-    let process_id = find(c"GetProcessPID")?;
+    let key_focus_process = super::system_function(c"CPSGetKeyFocusProcess")?;
+    let process_id = super::system_function(c"GetProcessPID")?;
     let (mut process, mut flag, mut pid) = ([0; 2], 0, 0);
     // SAFETY: AppKit calls them with these arguments, and they only write to
     // the values they are given.
@@ -598,13 +611,16 @@ fn check_point_unoccluded(windows: &[Window], target_id: u32, point: CGPoint) ->
             continue;
         }
         if rect_contains(window.bounds, point) {
-            let owner = if window.app.is_empty() {
-                "another window"
-            } else {
-                window.app.as_str()
-            };
+            if window.pid == std::process::id() as i32 {
+                bail!(
+                    "That point is covered by {}. Focus the target window with computer_window (action='focus') first.",
+                    window.app
+                );
+            }
+            // A sheet of the target stays in front of it even then.
             bail!(
-                "That point is covered by {owner}. Focus the target window with computer_window (action='focus') first."
+                "That point is covered by {}. Act on that window, or focus the target window with computer_window (action='focus') first.",
+                window.label()
             );
         }
     }
@@ -729,6 +745,14 @@ impl Window {
         })
     }
 
+    /// Names this window in a message to the agent.
+    fn label(&self) -> String {
+        if self.app.is_empty() {
+            return format!("windowId {}", self.id);
+        }
+        format!("windowId {} of {}", self.id, self.app)
+    }
+
     fn matches_ax_window(&self, window: &ax::Element) -> (bool, bool) {
         let (bounds, title) = window.window_geometry_and_title();
         self.matches_frame(bounds, title.as_deref())
@@ -741,35 +765,6 @@ impl Window {
         (position_match, title_match)
     }
 
-    fn uniquely_identifiable_in_app(&self) -> bool {
-        read(true).is_ok_and(|windows| self.is_uniquely_identifiable(&windows))
-    }
-
-    /// True when Window Server shows this window with no same-app sibling
-    /// sharing its bounds or title, so focused/cached fast paths cannot
-    /// silently act on another window of the same application.
-    fn is_uniquely_identifiable(&self, windows: &[Window]) -> bool {
-        let mut saw_self = false;
-        for other in windows {
-            if other.pid != self.pid {
-                continue;
-            }
-            if other.id == self.id {
-                if !close_bounds(self.bounds, other.bounds) {
-                    return false;
-                }
-                saw_self = true;
-                continue;
-            }
-            let same_bounds = close_bounds(self.bounds, other.bounds);
-            let same_title = !self.title.is_empty() && other.title == self.title;
-            if same_bounds || same_title {
-                return false;
-            }
-        }
-        saw_self
-    }
-
     pub(super) fn accessibility(
         &self,
         turn: u64,
@@ -778,63 +773,69 @@ impl Window {
     ) -> Result<(ax::Element, ax::Element)> {
         call.check()?;
         let app = ax::Element::application(self.pid)?;
+        let window = self
+            .in_accessibility(&app, cache.cached_window(turn, self.id), call)?
+            .context("Accessibility does not list this window. If it is a sheet or popover, use the window it belongs to, or computer_screenshot and coordinates.")?;
+        cache.store_window(turn, self.id, window.clone());
+        Ok((app, window))
+    }
 
-        // Only short-circuit via cache or AXFocusedWindow/AXMainWindow when
-        // Window Server confirms no sibling window of the same app can collide
-        // on bounds or title; otherwise fall through to full unique matching.
-        let unique = self.uniquely_identifiable_in_app();
-        if unique {
-            // Fast path 1: reuse the cached AX window for this turn if it still matches.
-            if let Some(cached) = cache.cached_window(turn, self.id) {
-                let (pos_ok, title_ok) = self.matches_ax_window(&cached);
-                if pos_ok && (self.title.is_empty() || title_ok) {
-                    return Ok((app, cached));
-                }
-            }
-
-            // Fast path 2: check AXFocusedWindow / AXMainWindow before enumerating all AXWindows.
-            for attr in ["AXFocusedWindow", "AXMainWindow"] {
-                call.check()?;
-                if let Some(win) = app.child(attr) {
-                    let (pos_ok, title_ok) = self.matches_ax_window(&win);
-                    if pos_ok && (self.title.is_empty() || title_ok) {
-                        cache.store_window(turn, self.id, win.clone());
-                        return Ok((app, win));
-                    }
-                }
+    fn in_accessibility(
+        &self,
+        app: &ax::Element,
+        cached: Option<ax::Element>,
+        call: Call<'_>,
+    ) -> Result<Option<ax::Element>> {
+        let is_this = |element: &ax::Element| element.window_id() == Some(self.id);
+        // The most likely ones first, since an app can have many windows.
+        let likely = ["AXFocusedWindow", "AXMainWindow"];
+        for window in cached
+            .into_iter()
+            .chain(likely.iter().filter_map(|name| app.child(name)))
+        {
+            call.check()?;
+            if is_this(&window) {
+                return Ok(Some(window));
             }
         }
-
-        let mut candidates = Vec::new();
-        call.check()?;
         let deadline = call.limited(Duration::from_secs(3)).deadline;
-        for window in app.windows().into_iter().take(100) {
+        let check = || {
             call.check()?;
             if Instant::now() >= deadline {
                 bail!("Timed out matching the native window.");
             }
-            let (position_match, title_match) = self.matches_ax_window(&window);
-            candidates.push((position_match, title_match, window));
+            Ok(())
+        };
+        let mut others = Vec::new();
+        for window in app.windows().into_iter().take(100) {
+            check()?;
+            match window.window_id() {
+                Some(id) if id == self.id => return Ok(Some(window)),
+                id => others.push((window, id)),
+            }
         }
-        let matches: Vec<(bool, bool)> = candidates
-            .iter()
-            .map(|(bounds, title, _)| (*bounds, *title))
-            .collect();
-        // Only take a lone Accessibility window without a match when Window
-        // Server confirms the app owns no other normal window (e.g. on another
-        // Space or already closed), otherwise we could act on the wrong one.
-        let resolved = match resolve_window(&matches, || sole_window_for_pid(self.pid, self.id)) {
-            Some(index) => Some(candidates.swap_remove(index).2),
-            // A popover is not among the app's Accessibility windows, but its
-            // focused control leads to it.
-            None if unique => app
-                .keyboard_surface(call)?
-                .filter(|surface| self.matches_ax_window(surface).0),
-            None => None,
+        // Sheets and popovers are not among them, but what has the keyboard
+        // leads to those around it.
+        for focused in ["AXFocusedUIElement", "AXFocusedWindow"] {
+            if let Some(surface) = app
+                .surfaces_around(focused, call)?
+                .into_iter()
+                .find(is_this)
+            {
+                return Ok(Some(surface));
+            }
         }
-        .context("Could not uniquely match this window to an Accessibility window. Refresh computer_windows or use display coordinates.")?;
-        cache.store_window(turn, self.id, resolved.clone());
-        Ok((app, resolved))
+        // Frame and title are left for when macOS tells no ID, and for a
+        // nameless helper that an app keeps exactly in front of its window.
+        let helper = self.on_screen && self.title.is_empty();
+        others.retain(|(_, id)| id.is_none() || helper);
+        let mut matches = Vec::new();
+        for (window, _) in &others {
+            check()?;
+            matches.push(self.matches_ax_window(window));
+        }
+        let index = resolve_window(&matches, || sole_window_for_pid(self.pid, self.id));
+        Ok(index.map(|index| others.swap_remove(index).0))
     }
 }
 
@@ -1448,15 +1449,16 @@ mod tests {
         Target::Window { id, pid }.into()
     }
 
-    fn keyboard_in(
+    /// The keyboard is in `surface`, a sheet or popover of `parents`.
+    fn keyboard_in<const N: usize>(
         surface: u32,
-        window: u32,
+        parents: [u32; N],
         shown: bool,
     ) -> impl FnOnce() -> Result<Option<Keyboard>> {
         move || {
             Ok(Some(Keyboard {
                 surface: Some(surface),
-                window: Some(window),
+                parents: parents.to_vec(),
                 shown,
             }))
         }
@@ -1506,7 +1508,7 @@ mod tests {
                     app(pid),
                     requested,
                     false,
-                    keyboard_in(sheet, window, false),
+                    keyboard_in(sheet, [window], false),
                 )
                 .unwrap_err();
             assert!(error.to_string().contains("(windowId 8)"), "{error:#}");
@@ -1516,7 +1518,7 @@ mod tests {
                     app(pid),
                     requested,
                     false,
-                    keyboard_in(sheet, window, true),
+                    keyboard_in(sheet, [window], true),
                 )
                 .unwrap();
             assert_eq!(landing.surface, Some(sheet));
@@ -1526,7 +1528,7 @@ mod tests {
                 let keyboard = || {
                     Ok(elsewhere.map(|id| Keyboard {
                         surface: Some(id),
-                        window: Some(id),
+                        parents: Vec::new(),
                         shown: true,
                     }))
                 };
@@ -1537,6 +1539,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn keys_for_a_dialog_reach_the_sheet_it_opened() {
+        let pid = other_pid();
+        // "Go to folder" in the Open dialog of a browser window.
+        let (window, dialog, folder) = (7, 8, 9);
+        let windows = [folder, dialog, window].map(|id| fake_window(id, pid));
+        let verify = |target, parents: [u32; 2], shown| {
+            bound(target, pid)
+                .verify(
+                    &windows,
+                    app(pid),
+                    Some(target),
+                    false,
+                    keyboard_in(folder, parents, shown),
+                )
+                .map(|landing| landing.surface)
+                .map_err(|error| error.to_string())
+        };
+        for target in [dialog, window] {
+            let error = verify(target, [dialog, window], false).unwrap_err();
+            assert!(error.contains("(windowId 9)"), "{error}");
+            assert_eq!(verify(target, [dialog, window], true), Ok(Some(folder)));
+        }
+        // It belongs to another window of the app.
+        let error = verify(window, [dialog, 6], true).unwrap_err();
+        assert!(
+            error.contains("In front now: windowId 9 of Notes."),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1551,25 +1584,25 @@ mod tests {
         landing.check(&alone, app(pid), not_asked).unwrap();
         // Suggestions open, stay open and close again.
         landing
-            .check(&covered, app(pid), keyboard_in(7, 7, false))
+            .check(&covered, app(pid), keyboard_in(7, [], false))
             .unwrap();
         landing.check(&covered, app(pid), not_asked).unwrap();
         landing
-            .check(&alone, app(pid), keyboard_in(7, 7, false))
+            .check(&alone, app(pid), keyboard_in(7, [], false))
             .unwrap();
         // They do not hold up the next step either.
         focus
-            .verify(&covered, app(pid), None, false, keyboard_in(7, 7, false))
+            .verify(&covered, app(pid), None, false, keyboard_in(7, [], false))
             .unwrap();
         // A sheet or popover, a new window, or no answer from the app.
         assert!(
             landing
-                .check(&covered, app(pid), keyboard_in(8, 7, true))
+                .check(&covered, app(pid), keyboard_in(8, [7], true))
                 .is_err()
         );
         assert!(
             landing
-                .check(&covered, app(pid), keyboard_in(8, 8, false))
+                .check(&covered, app(pid), keyboard_in(8, [], false))
                 .is_err()
         );
         assert!(landing.check(&covered, app(pid), || Ok(None)).is_err());
@@ -1580,12 +1613,12 @@ mod tests {
 
         // When a sheet closes halfway, the rest is not for its window.
         let mut landing = focus
-            .verify(&covered, app(pid), None, false, keyboard_in(8, 7, true))
+            .verify(&covered, app(pid), None, false, keyboard_in(8, [7], true))
             .unwrap();
         landing.check(&covered, app(pid), not_asked).unwrap();
         assert!(
             landing
-                .check(&alone, app(pid), keyboard_in(7, 7, false))
+                .check(&alone, app(pid), keyboard_in(7, [], false))
                 .is_err()
         );
     }
@@ -1671,7 +1704,7 @@ mod tests {
             });
             (result.is_ok(), tries)
         };
-        let early: fn() -> Result<()> = || bail!(NotInFront(FOCUS_CHANGED));
+        let early: fn() -> Result<()> = || bail!(NotInFront(FOCUS_CHANGED.into()));
         let other: fn() -> Result<()> = || bail!("The app does not answer.");
         let patience = Duration::from_secs(2);
         assert_eq!(run(patience, [early, early, || Ok(())]), (true, 3));
@@ -1686,7 +1719,7 @@ mod tests {
         let own = std::process::id() as i32;
         let verify = |windows: &[Window], active| {
             bound(7, pid)
-                .verify(windows, active, None, false, keyboard_in(8, 7, false))
+                .verify(windows, active, None, false, keyboard_in(8, [7], false))
                 .unwrap_err()
                 .is::<NotInFront>()
         };
@@ -2022,37 +2055,10 @@ mod tests {
         ];
         // Point inside Notes but covered by BenCode must be rejected.
         let err = check_point_unoccluded(&stack, 3, CGPoint::new(500.0, 300.0)).unwrap_err();
-        assert!(err.to_string().contains("BenCode"), "{err:#}");
+        assert!(err.to_string().contains("windowId 2 of BenCode"), "{err:#}");
         // Exposed part of Notes (to the right of BenCode) is clickable even with transparent Helper above.
         assert!(check_point_unoccluded(&stack, 3, CGPoint::new(850.0, 300.0)).is_ok());
         // Window absent from current Space's on-screen list must be rejected.
         assert!(check_point_unoccluded(&stack, 99, CGPoint::new(850.0, 300.0)).is_err());
-    }
-
-    #[test]
-    fn fast_path_window_identification_rejects_same_app_bounds_or_title_collisions() {
-        use core_graphics::geometry::CGSize;
-        let win = |id, pid, title: &str, x, y| Window {
-            id,
-            pid,
-            bounds: CGRect::new(&CGPoint::new(x, y), &CGSize::new(800.0, 600.0)),
-            app: "Notes".into(),
-            title: title.into(),
-            on_screen: true,
-            alpha: 1.0,
-            modal: false,
-        };
-        let front = || win(10, 500, "Untitled", 100.0, 100.0);
-        let stacked = || win(11, 500, "Untitled", 100.0, 100.0);
-        let moved_same_title = win(12, 500, "Untitled", 300.0, 200.0);
-        let distinct = win(13, 500, "Settings", 300.0, 200.0);
-        let other_app = win(14, 600, "Untitled", 100.0, 100.0);
-
-        // Two stacked windows of the same app must NOT use the focused/cached fast path.
-        assert!(!stacked().is_uniquely_identifiable(&[front(), stacked()]));
-        // Same title in the same app must also fall back to full AX matching.
-        assert!(!front().is_uniquely_identifiable(&[front(), moved_same_title]));
-        // Distinct bounds & title in the same app, or collisions in a different PID, are safe.
-        assert!(front().is_uniquely_identifiable(&[front(), distinct, other_app]));
     }
 }

@@ -622,6 +622,21 @@ impl Element {
         self.0 == other.0
     }
 
+    /// The Window Server's ID of the window that shows this element. A sheet
+    /// or popover is a window of its own. `None` if macOS does not say.
+    pub fn window_id(&self) -> Option<u32> {
+        type GetWindow = unsafe extern "C" fn(CFTypeRef, *mut u32) -> i32;
+        let get_window = super::system_function(c"_AXUIElementGetWindow")?;
+        let mut id = 0;
+        // SAFETY: window managers have always called it with these arguments,
+        // and it only writes the ID.
+        let error = unsafe {
+            let get_window: GetWindow = std::mem::transmute(get_window);
+            get_window(self.0.as_CFTypeRef(), &mut id)
+        };
+        (error == 0 && id != 0).then_some(id)
+    }
+
     /// Whether the app took this element away, as it does with a window that
     /// closes. Hidden and minimized windows still answer.
     pub fn is_removed(&self) -> bool {
@@ -763,32 +778,28 @@ impl Element {
         })
     }
 
-    /// The window, sheet or popover whose control has the keyboard in this
-    /// app.
-    pub fn keyboard_surface(&self, call: Call<'_>) -> Result<Option<Self>> {
-        match self
-            .child("AXFocusedUIElement")
-            .or_else(|| self.child("AXFocusedWindow"))
-        {
-            Some(focused) => focused.surface(call),
-            None => Ok(None),
-        }
+    /// What is around the control or window that `focused` names, such as
+    /// `AXFocusedUIElement`: see `surfaces`.
+    pub fn surfaces_around(&self, focused: &str, call: Call<'_>) -> Result<Vec<Self>> {
+        self.child(focused)
+            .map_or_else(|| Ok(Vec::new()), |element| element.surfaces(call))
     }
 
     /// The sheet or popover that shows this control, if it is in one.
     pub fn overlay(&self, call: Call<'_>) -> Result<Option<Self>> {
-        Ok(self.surface(call)?.filter(|surface| {
+        Ok(self.surfaces(call)?.into_iter().next().filter(|surface| {
             surface
                 .text("AXRole")
                 .is_some_and(|role| is_overlay_role(&role))
         }))
     }
 
-    /// The window, sheet or popover around this element. Each is a window of
-    /// its own on screen, but Accessibility lists sheets and popovers only as
-    /// part of the window they belong to.
-    fn surface(&self, call: Call<'_>) -> Result<Option<Self>> {
+    /// The sheets and popovers around this element, from the inside out, and
+    /// then the window they belong to. Each is a window of its own on screen,
+    /// but Accessibility lists them only as part of that window.
+    fn surfaces(&self, call: Call<'_>) -> Result<Vec<Self>> {
         let deadline = call.limited(Duration::from_secs(1)).deadline;
+        let mut surfaces = Vec::new();
         let mut next = Some(self.clone());
         for _ in 0..MAX_PARENTS {
             call.check()?;
@@ -796,12 +807,16 @@ impl Element {
                 break;
             };
             let role = element.text("AXRole").unwrap_or_default();
-            if role == "AXWindow" || is_overlay_role(&role) {
-                return Ok(Some(element));
+            if role == "AXWindow" {
+                surfaces.push(element);
+                break;
             }
             next = element.child("AXParent");
+            if is_overlay_role(&role) {
+                surfaces.push(element);
+            }
         }
-        Ok(None)
+        Ok(surfaces)
     }
 
     pub fn outline(
