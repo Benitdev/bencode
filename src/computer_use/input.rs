@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use core_graphics::event::{
-    CGEvent, CGEventFlags as Flags, CGEventTapLocation, CGEventType as EventType, CGMouseButton,
-    EventField, KeyCode, ScrollEventUnit,
+    CGEvent, CGEventFlags as Flags, CGEventType as EventType, CGMouseButton, EventField, KeyCode,
+    ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use super::{Call, screen::Frames, windows::KeyboardFocus};
+use super::{Call, screen::Frames, windows::KeyboardGuard};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -40,8 +40,9 @@ fn event_source() -> Result<CGEventSource> {
         .map_err(|()| anyhow!("Could not initialize macOS input."))
 }
 
+#[cfg(not(test))]
 fn post(event: &CGEvent) {
-    event.post(CGEventTapLocation::HID);
+    event.post(core_graphics::event::CGEventTapLocation::HID);
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
@@ -80,7 +81,7 @@ impl MouseButton {
 
 /// Synthetic state belongs to the desktop grant. Physical input the user
 /// was already holding is never included in this list.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Held {
     keys: Vec<u16>,
     buttons: Vec<MouseButton>,
@@ -98,16 +99,27 @@ impl Held {
     }
 
     pub fn release_all(&mut self) {
-        if self.buttons.is_empty() && self.keys.is_empty() {
-            return;
+        self.release_since(&Self::default());
+    }
+
+    /// Lets go of what was pressed after `before`, and tells whether there
+    /// was anything.
+    pub fn release_since(&mut self, before: &Self) -> bool {
+        let mut buttons = self.buttons.clone();
+        buttons.retain(|button| !before.buttons.contains(button));
+        let mut keys = self.keys.clone();
+        keys.retain(|code| !before.keys.contains(code));
+        if buttons.is_empty() && keys.is_empty() {
+            return false;
         }
         let Ok(source) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
             log::error!("Could not release Computer Use input: Quartz event source unavailable");
-            return;
+            return false;
         };
         let position = pointer(&source).ok().or(self.last_pointer);
         let flags = self.flags(None);
-        for button in self.buttons.drain(..).rev() {
+        for button in buttons.into_iter().rev() {
+            self.buttons.retain(|held| *held != button);
             let Some(position) = position else {
                 continue;
             };
@@ -117,13 +129,17 @@ impl Held {
                 Err(err) => log::error!("Could not release Computer Use mouse button: {err:#}"),
             }
         }
-        while let Some(code) = self.keys.pop() {
+        for code in keys.into_iter().rev() {
+            self.keys.retain(|held| *held != code);
             match keyboard_event(&source, code, false, self.flags(None), None) {
                 Ok(event) => post(&event),
                 Err(err) => log::error!("Could not release Computer Use key: {err:#}"),
             }
         }
-        self.last_pointer = None;
+        if self.buttons.is_empty() {
+            self.last_pointer = None;
+        }
+        true
     }
 }
 
@@ -197,6 +213,10 @@ pub struct Mouse {
 }
 
 impl Mouse {
+    pub fn uses_button(&self) -> bool {
+        !matches!(self.action, MouseAction::Move | MouseAction::Scroll { .. })
+    }
+
     pub fn parse(args: Value) -> Result<Self> {
         let mouse: Self = serde_json::from_value(args)?;
         match (mouse.screenshot_id, mouse.x, mouse.y) {
@@ -223,15 +243,17 @@ impl Mouse {
         Ok(mouse)
     }
 
+    /// Returns what to tell the agent.
     pub(super) fn perform(
         self,
         turn: u64,
         frames: &Frames,
         held: &mut Held,
         call: Call<'_>,
-    ) -> Result<()> {
+    ) -> Result<&'static str> {
+        const DONE: &str = "Mouse action completed.";
         if matches!(&self.action, MouseAction::Up { button } if !held.buttons.contains(button)) {
-            return Ok(());
+            return Ok("That mouse button was not held down, so nothing was released.");
         }
         let source = event_source()?;
         let position = match self.screenshot_id.zip(self.x.zip(self.y)) {
@@ -316,7 +338,7 @@ impl Mouse {
                 let target = drag_target.expect("validated drag target");
                 drag(position, target, button, mouse, call)?;
                 held.last_pointer = Some(target);
-                return Ok(());
+                return Ok(DONE);
             }
             MouseAction::Scroll { delta_x, delta_y } => {
                 // Quartz delivers scroll events at the exact current cursor, so
@@ -342,7 +364,7 @@ impl Mouse {
             }
         }
         held.last_pointer = Some(position);
-        Ok(())
+        Ok(DONE)
     }
 }
 
@@ -480,17 +502,30 @@ impl Chord {
         })
     }
 
+    pub fn is_release(&self) -> bool {
+        self.action == KeyAction::Up
+    }
+
+    /// A Command shortcut, or a modifier on its way to one. The app handles
+    /// it in its menu, even without a window.
+    fn is_shortcut(&self, flags: Flags) -> bool {
+        flags.contains(Flags::CGEventFlagCommand) || modifier_flag(self.code).is_some()
+    }
+
+    /// Returns what to tell the agent.
     pub(super) fn perform(
         self,
         held: &mut Held,
         call: Call<'_>,
-        focus: &mut KeyboardFocus,
-        window_id: Option<u32>,
-    ) -> Result<()> {
+        mut guard: KeyboardGuard<'_>,
+    ) -> Result<&'static str> {
+        const DONE: &str = "Keyboard action completed.";
         let pressed = held.keys.contains(&self.code);
-        if (pressed && self.action == KeyAction::Down) || (!pressed && self.action == KeyAction::Up)
-        {
-            return Ok(());
+        if !pressed && self.action == KeyAction::Up {
+            return Ok("That key was not held down, so nothing was released.");
+        }
+        if pressed && self.action == KeyAction::Down {
+            return Ok(DONE);
         }
         if pressed && self.action == KeyAction::Press {
             bail!("This key is already held. Use repeat or release it before pressing it again.");
@@ -502,7 +537,7 @@ impl Chord {
         let flags = held.flags(None) | self.flags;
         // Always permit releasing our own held keys after a focus change.
         if self.action != KeyAction::Up {
-            focus.check(window_id)?;
+            guard.check(self.is_shortcut(flags))?;
         }
         call.check()?;
         match self.action {
@@ -530,7 +565,7 @@ impl Chord {
                 post(&event);
             }
         }
-        Ok(())
+        Ok(DONE)
     }
 }
 
@@ -687,15 +722,14 @@ pub fn type_text(
     text: &str,
     held: &Held,
     call: Call<'_>,
-    focus: &mut KeyboardFocus,
-    window_id: Option<u32>,
+    mut guard: KeyboardGuard<'_>,
 ) -> Result<()> {
     if !held.keys.is_empty() {
         bail!("Release held keys before typing text. Use computer_key for modified keystrokes.");
     }
     let source = event_source()?;
     type_chunks(text, call, |code, text| {
-        focus.check(window_id)?;
+        guard.check(false)?;
         key_press(&source, code, Flags::empty(), text, call)
     })
 }
@@ -742,10 +776,161 @@ fn type_chunks(
     call.check()
 }
 
+/// No test may press a key or move the pointer of whoever runs it.
+#[cfg(test)]
+fn post(event: &CGEvent) {
+    tests::POSTED.with_borrow_mut(|posted| posted.push(event.clone()));
+}
+
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::sync::atomic::Ordering;
+    use std::time::Instant;
+
     use super::*;
+    use crate::computer_use::windows::KeyboardFocus;
+    use crate::computer_use::{Action, BatchStep, Desktop, DesktopState, Grant, ax::UiCache};
     use serde_json::json;
+
+    thread_local! {
+        /// What this test would have sent to macOS.
+        pub static POSTED: RefCell<Vec<CGEvent>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// The events since the last look, as type, key code and flags.
+    fn posted() -> Vec<(u32, u16, Flags)> {
+        POSTED
+            .take()
+            .iter()
+            .map(|event| {
+                let code = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+                (event.get_type() as u32, code as u16, event.get_flags())
+            })
+            .collect()
+    }
+
+    fn holding(keys: &[u16], buttons: &[MouseButton]) -> Held {
+        Held {
+            keys: keys.to_vec(),
+            buttons: buttons.to_vec(),
+            last_pointer: Some(CGPoint::new(10.0, 20.0)),
+        }
+    }
+
+    #[test]
+    fn releasing_leaves_down_what_was_held_before() {
+        const F: u16 = 0x03;
+        let before = holding(&[KeyCode::SHIFT], &[MouseButton::Left]);
+        let mut held = holding(
+            &[KeyCode::SHIFT, KeyCode::COMMAND, F],
+            &[MouseButton::Left, MouseButton::Right],
+        );
+        assert!(held.release_since(&before));
+        // The last thing pressed comes up first.
+        let events = posted();
+        let types = events.iter().map(|event| event.0).collect::<Vec<_>>();
+        assert_eq!(
+            types,
+            [
+                EventType::RightMouseUp as u32,
+                EventType::KeyUp as u32,
+                EventType::FlagsChanged as u32
+            ]
+        );
+        assert_eq!((events[1].1, events[2].1), (F, KeyCode::COMMAND));
+        assert!(events[1].2.contains(Flags::CGEventFlagCommand));
+        assert!(!events[2].2.contains(Flags::CGEventFlagCommand));
+        assert!(events[2].2.contains(Flags::CGEventFlagShift));
+        assert!(held.keys == before.keys && held.buttons == before.buttons);
+        assert!(!held.release_since(&before));
+        assert!(posted().is_empty());
+
+        // The end of the turn lets go of everything.
+        held.release_all();
+        assert_eq!(posted().len(), 2);
+        assert!(held.keys.is_empty() && held.buttons.is_empty());
+    }
+
+    #[test]
+    fn a_failed_call_lets_go_only_of_what_it_pressed() {
+        let grant = Grant::default();
+        let desktop = Desktop::default();
+        let too_long = || Action::Wait(Duration::from_secs(5));
+        let batch = || {
+            vec![BatchStep {
+                tool: "wait".into(),
+                action: too_long(),
+            }]
+        };
+        // An earlier call is in the middle of a drag.
+        *grant.held() = holding(&[KeyCode::SHIFT], &[MouseButton::Left]);
+        for action in [too_long(), Action::Batch(batch())] {
+            let deadline = Instant::now() + Duration::from_millis(20);
+            let reply = desktop.perform_before(1, &grant, action, deadline);
+            assert!(!reply.ok);
+            assert!(!reply.text.contains("released"), "{}", reply.text);
+            assert!(posted().is_empty());
+        }
+        assert!(grant.held().keys == [KeyCode::SHIFT]);
+        let error: Result<()> = grant.release_on_failure(|_| {
+            grant.held().keys.push(KeyCode::COMMAND);
+            bail!("timed out after pressing the key")
+        });
+        assert!(error.is_err());
+        assert_eq!(posted().len(), 1);
+        assert!(grant.held().keys == [KeyCode::SHIFT]);
+
+        // Here an earlier step of the same batch pressed them.
+        let call = Call {
+            grant: &grant,
+            deadline: Instant::now() + Duration::from_millis(20),
+        };
+        let reply = DesktopState::default()
+            .execute_batch(
+                1,
+                call,
+                batch(),
+                &mut KeyboardFocus::default(),
+                &Held::default(),
+            )
+            .unwrap();
+        let summary: Value = serde_json::from_str(&reply.text).unwrap();
+        assert!(summary["released"].is_string(), "{summary}");
+        assert_eq!(posted().len(), 2);
+        assert!(grant.held().keys.is_empty() && grant.held().buttons.is_empty());
+
+        // Nothing stays down when the turn ends during a call.
+        *grant.held() = holding(&[KeyCode::SHIFT], &[]);
+        let ended = grant.release_on_failure(|_| {
+            grant.revoked.store(true, Ordering::Release);
+            grant.check()
+        });
+        assert!(ended.is_err());
+        assert_eq!(posted().len(), 1);
+        assert!(grant.held().keys.is_empty());
+    }
+
+    #[test]
+    fn releasing_something_that_is_not_held_says_so() {
+        let grant = Grant::default();
+        let call = Call {
+            grant: &grant,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let mut held = holding(&[KeyCode::COMMAND], &[MouseButton::Right]);
+        let mouse_up = Mouse::parse(json!({"action": "up"})).unwrap();
+        let reply = mouse_up.perform(1, &Frames::default(), &mut held, call);
+        assert!(reply.unwrap().contains("was not held down"));
+        let (cache, mut focus) = (UiCache::default(), KeyboardFocus::default());
+        let mut key_up = |key| {
+            let guard = KeyboardGuard::new(&mut focus, None, 1, &cache, call);
+            let chord = Chord::parse(key, KeyAction::Up).unwrap();
+            chord.perform(&mut held, call, guard)
+        };
+        assert!(key_up("Shift").unwrap().contains("was not held down"));
+        assert!(posted().is_empty());
+    }
 
     #[test]
     fn text_stops_mid_stream_at_deadline_or_revocation_without_posting_real_input() {
@@ -828,6 +1013,21 @@ mod tests {
         let plus = Chord::parse("+", KeyAction::Press).unwrap();
         assert_eq!((plus.code, plus.flags), (0x18, Flags::empty()));
         assert!(Chord::parse("Fn+", KeyAction::Press).is_err());
+    }
+
+    #[test]
+    fn only_command_combinations_and_modifiers_count_as_shortcuts() {
+        let is_shortcut = |key, action, held| {
+            let chord = Chord::parse(key, action).unwrap();
+            chord.is_shortcut(chord.flags | held)
+        };
+        let command = Flags::CGEventFlagCommand;
+        assert!(is_shortcut("Cmd+N", KeyAction::Press, Flags::empty()));
+        assert!(is_shortcut("Cmd", KeyAction::Down, Flags::empty()));
+        assert!(is_shortcut("n", KeyAction::Press, command));
+        for key in ["Return", "Delete", "Shift+Tab", "n"] {
+            assert!(!is_shortcut(key, KeyAction::Press, Flags::empty()));
+        }
     }
 
     #[test]

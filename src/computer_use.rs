@@ -68,8 +68,8 @@ impl Server for DesktopServer<'_> {
          The user approves desktop access for this turn.\n\
          1. Prefer computer_ui Accessibility and keyboard shortcuts. action='outline' returns lines like `e3* Button \"Save\" [x,y,w,h]` (* focused). Filter with query/interactiveOnly. Pass since=last snapshotId with the same windowId and filters for changed rows and removed refs. Without a since marker the result replaces the previous outline.\n\
          2. Use action='control' with element='e3' or unique query='Save' and verb='press'/'setText'/'focus'/'click'/'doubleClick'.\n\
-         3. computer_batch runs {tool,args} steps like open_app -> wait_ui -> ui -> type -> key -> wait_ui. wait_ui takes app/windowId/query and timeoutMs. It skips disabled controls by default. Optional query conditions are enabled, focused, visible (in window bounds), valueEquals, or disappeared. On failure check completed results and the failed step before retrying. Partial input may have landed.\n\
-         4. computer_open_app opens/focuses by bundle ID. Pass windowId to key/type to require that foreground window. Input stops if focus changes during typing. After a window change, wait_ui with app or windowId before more keys.\n\
+         3. computer_batch runs {tool,args} steps like open_app -> wait_ui -> ui -> type -> key -> wait_ui. wait_ui takes app (its name, not a window title), windowId or query, and timeoutMs. After a step that opens a window, like Cmd+N, add newWindow=true or it may match the old one. It skips disabled controls by default. Optional query conditions are enabled, focused, visible (in window bounds), valueEquals, or disappeared. On failure check completed results and the failed step before retrying. Partial input may have landed.\n\
+         4. computer_open_app opens/focuses by bundle ID. Pass windowId to key/type to require that foreground window. Input stops if focus changes during typing. After a window change, wait_ui with app, windowId or newWindow before more keys. Keys for a window also reach its open sheet or popover once an outline or wait_ui has listed a control in it.\n\
          5. For visual inspection use computer_screenshot with windowId and optional region=[x,y,w,h] in desktop points. Mouse coordinates use screenshot pixels from the top left."
     }
 
@@ -333,6 +333,19 @@ impl Action {
         }
     }
 
+    /// Whether this step can open a window that a later `newWindow` wait is
+    /// for. Letting go of a key or moving the pointer only ends an earlier
+    /// step, whose window may be on screen by then.
+    fn may_open_window(&self) -> bool {
+        match self {
+            Self::OpenApp(_) | Self::Window(_) | Self::Type(..) => true,
+            Self::Key(chord, _) => !chord.is_release(),
+            Self::Mouse(mouse) => mouse.uses_button(),
+            Self::Ui(ui) => !ui.is_outline(),
+            _ => false,
+        }
+    }
+
     /// Whether executing this action captures the screen (needs a brief settle
     /// after closing the approval dialog so the dialog isn't in the frame).
     pub fn captures_screen(&self) -> bool {
@@ -428,7 +441,7 @@ impl Action {
         if raw_steps.is_empty() || raw_steps.len() > MAX_BATCH_STEPS {
             bail!("computer_batch requires between 1 and {MAX_BATCH_STEPS} steps.");
         }
-        let mut steps = Vec::with_capacity(raw_steps.len());
+        let mut steps: Vec<BatchStep> = Vec::with_capacity(raw_steps.len());
         let mut total_wait_ms: u64 = 0;
         for (idx, raw) in raw_steps.into_iter().enumerate() {
             let step_args = if raw.args.is_null() {
@@ -458,6 +471,13 @@ impl Action {
                 "wait_ui" | "waitUi" => {
                     let wait_ui = windows::WaitUi::parse(step_args)
                         .with_context(|| format!("Step {} (wait_ui): invalid args", idx + 1))?;
+                    if wait_ui.new_window && !steps.iter().any(|step| step.action.may_open_window())
+                    {
+                        bail!(
+                            "Step {} (wait_ui): newWindow needs an earlier step in this batch that opens the window.",
+                            idx + 1
+                        );
+                    }
                     total_wait_ms = total_wait_ms.saturating_add(wait_ui.timeout_ms());
                     if total_wait_ms > MAX_BATCH_WAIT_MS {
                         bail!(
@@ -497,6 +517,8 @@ impl Action {
 struct DesktopState {
     frames: screen::Frames,
     ui: ax::UiCache,
+    /// On screen before the last batch step that could open a window.
+    known_windows: Vec<u32>,
 }
 
 #[derive(Default)]
@@ -515,6 +537,29 @@ impl Grant {
     pub fn revoke(&self) {
         self.revoked.store(true, Ordering::Release);
         self.release_input();
+    }
+
+    /// The keys and mouse buttons held down by now.
+    fn held(&self) -> std::sync::MutexGuard<'_, input::Held> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Runs a call with what earlier calls hold down. Nobody would let go of
+    /// what a failed call pressed, but what was down before stays down: an
+    /// unexpected release of the mouse button drops whatever is being dragged.
+    fn release_on_failure<T>(&self, call: impl FnOnce(&input::Held) -> Result<T>) -> Result<T> {
+        let before = self.held().clone();
+        let result = call(&before);
+        if result.is_err() {
+            self.held().release_since(&before);
+        }
+        // A concurrent revoke may have found the lock taken.
+        if self.revoked.load(Ordering::Acquire) {
+            self.release_input();
+        }
+        result
     }
 
     fn release_input(&self) {
@@ -632,14 +677,10 @@ impl Desktop {
             }
         };
         let mut focus = windows::KeyboardFocus::default();
-        let result = match action {
-            Action::Batch(steps) => state.execute_batch(turn, call, steps, &mut focus),
+        call.grant.release_on_failure(|held| match action {
+            Action::Batch(steps) => state.execute_batch(turn, call, steps, &mut focus, held),
             other => state.execute_step(turn, call, other, &mut focus),
-        };
-        if !matches!(&result, Ok(reply) if reply.ok) {
-            call.grant.release_input();
-        }
-        result
+        })
     }
 }
 
@@ -654,20 +695,12 @@ impl DesktopState {
         call.check()?;
         let reply = match action {
             Action::OpenApp(bundle_id) => {
-                let window = open_app(&bundle_id, call)?;
-                focus.set_target(window.as_ref());
-                ToolReply::text(match window {
-                    Some(win) => {
-                        let mut meta = win.summary_json();
-                        meta["bundleId"] = json!(bundle_id);
-                        meta.to_string()
-                    }
-                    None => json!({
-                        "bundleId": bundle_id,
-                        "note": "Opened app. No on-screen window yet. Wait for its window before typing."
-                    })
-                    .to_string(),
-                })
+                let opened = open_app(&bundle_id, call)?;
+                match &opened.window {
+                    Some(window) => focus.set_target(window),
+                    None => focus.set_app(opened.pid),
+                }
+                ToolReply::text(opened.describe(&bundle_id).to_string())
             }
             Action::Wait(duration) => {
                 call.sleep(duration)?;
@@ -695,17 +728,21 @@ impl DesktopState {
             Action::Windows(request) => windows::list(request.include_hidden, request.pid)?,
             Action::Window(request) => request.perform(turn, &mut self.ui, call, focus)?,
             Action::Ui(request) => request.perform(turn, &mut self.ui, call, focus)?,
-            Action::WaitUi(request) => request.perform(turn, &mut self.ui, call, focus)?,
+            Action::WaitUi(request) => {
+                request.perform(turn, &mut self.ui, call, focus, &self.known_windows)?
+            }
             Action::Mouse(mouse) => {
-                call.input(|held| mouse.perform(turn, &self.frames, held, call))?;
-                ToolReply::text("Mouse action completed.")
+                ToolReply::text(call.input(|held| mouse.perform(turn, &self.frames, held, call))?)
             }
             Action::Key(chord, window_id) => {
-                call.input(|held| chord.perform(held, call, focus, window_id))?;
-                ToolReply::text("Keyboard action completed.")
+                let guard = windows::KeyboardGuard::new(focus, window_id, turn, &self.ui, call);
+                let done = call.input(|held| chord.perform(held, call, guard))?;
+                focus.note_key();
+                ToolReply::text(done)
             }
             Action::Type(text, window_id) => {
-                call.input(|held| input::type_text(&text, held, call, focus, window_id))?;
+                let guard = windows::KeyboardGuard::new(focus, window_id, turn, &self.ui, call);
+                call.input(|held| input::type_text(&text, held, call, guard))?;
                 ToolReply::text("Text typed.")
             }
             Action::Batch(_) => unreachable!("nested batches rejected when parsing"),
@@ -714,18 +751,29 @@ impl DesktopState {
         Ok(reply)
     }
 
+    fn note_windows_before(&mut self, action: &Action) -> Result<()> {
+        if action.may_open_window() {
+            self.known_windows = windows::visible_ids()?;
+        }
+        Ok(())
+    }
+
     fn execute_batch(
         &mut self,
         turn: u64,
         call: Call<'_>,
         steps: Vec<BatchStep>,
         focus: &mut windows::KeyboardFocus,
+        held: &input::Held,
     ) -> Result<ToolReply> {
         let mut results = Vec::with_capacity(steps.len());
         let mut reply = ToolReply::text("");
         let mut failed = None;
         for (idx, step) in steps.into_iter().enumerate() {
-            let step_reply = match self.execute_step(turn, call, step.action, focus) {
+            let step_reply = match self
+                .note_windows_before(&step.action)
+                .and_then(|()| self.execute_step(turn, call, step.action, focus))
+            {
                 Ok(reply) => reply,
                 Err(err) => {
                     call.grant.check()?;
@@ -753,6 +801,11 @@ impl DesktopState {
         let mut summary = json!({ "completed": results.len(), "results": results });
         if let Some(failed) = failed {
             summary["failed"] = failed;
+            // The steps that would have let go of them no longer run.
+            if call.grant.held().release_since(held) {
+                summary["released"] =
+                    json!("The keys and mouse buttons this batch was holding down.");
+            }
         }
         reply.text = summary.to_string();
         Ok(reply)
@@ -763,6 +816,8 @@ const MAX_BATCH_DURATION: Duration = Duration::from_secs(60);
 
 /// How long `open -b` may take before the call gives up on it.
 const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// How long an app may take to show a window, and then to become active.
+const APP_SETTLE: Duration = Duration::from_millis(400);
 
 fn running_app_pid(bundle_id: &str) -> Option<i32> {
     objc::rc::autoreleasepool(|| unsafe {
@@ -806,70 +861,120 @@ fn try_activate_running(bundle_id: &str, call: Call<'_>) -> Option<i32> {
     })
 }
 
-fn open_app(bundle_id: &str, call: Call<'_>) -> Result<Option<windows::Window>> {
-    let pid = if let Some(pid) = try_activate_running(bundle_id, call) {
-        Some(pid)
-    } else {
-        call.check()?;
-        let mut child = std::process::Command::new("/usr/bin/open")
-            .args(["-b", bundle_id])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .context("Could not open the app.")?;
-        let deadline = std::time::Instant::now() + OPEN_TIMEOUT;
-        let stop_child = |child: &mut std::process::Child| {
-            if let Err(err) = child.kill() {
-                log::warn!("Computer Use: could not stop a stuck open: {err}");
-            }
-            if let Err(err) = child.wait() {
-                log::warn!("Computer Use: could not reap a stuck open: {err}");
-            }
+/// An app that was asked to open, as far as macOS has reported it by now.
+struct OpenedApp {
+    pid: Option<i32>,
+    window: Option<windows::Window>,
+    /// Keys go to this app.
+    active: bool,
+}
+
+impl OpenedApp {
+    fn look(pid: Option<i32>) -> Self {
+        Self {
+            pid,
+            window: pid.and_then(windows::frontmost_for_pid),
+            active: pid.is_some_and(windows::has_keyboard),
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        self.window.is_some() && self.active
+    }
+
+    fn describe(&self, bundle_id: &str) -> Value {
+        let mut meta = match &self.window {
+            Some(window) => window.summary_json(),
+            None => json!({
+                "note": "Opened app. No on-screen window yet. Wait for its window before typing."
+            }),
         };
-        let status = loop {
-            if let Some(status) = child.try_wait().context("Could not open the app.")? {
-                break status;
-            }
-            if let Err(err) = call.check() {
-                stop_child(&mut child);
-                return Err(err);
-            }
-            if std::time::Instant::now() >= deadline {
-                stop_child(&mut child);
-                bail!(
-                    "macOS did not open {bundle_id} in time. Take a screenshot: it may be asking for confirmation."
-                );
-            }
-            std::thread::sleep(
-                call.deadline
-                    .saturating_duration_since(Instant::now())
-                    .min(Duration::from_millis(20)),
-            );
-        };
-        if !status.success() {
-            bail!(
-                "Could not open {bundle_id}. Check the bundle ID and whether the application is installed."
+        meta["bundleId"] = json!(bundle_id);
+        if self.window.is_some() && !self.active {
+            meta["note"] = json!(
+                "Keys do not reach this app yet. Focus the window with computer_window before typing."
             );
         }
-        running_app_pid(bundle_id)
-    };
+        meta
+    }
+}
 
-    // Poll briefly for the app's frontmost window so the caller gets windowId
-    // directly without an extra computer_windows turn.
-    let window_deadline = std::time::Instant::now() + std::time::Duration::from_millis(400);
+/// Opens an app and waits a moment, so that the caller gets its windowId
+/// without an extra computer_windows turn and can type right away.
+fn open_app(bundle_id: &str, call: Call<'_>) -> Result<OpenedApp> {
+    if let Some(pid) = try_activate_running(bundle_id, call) {
+        let opened = until_ready(call, || OpenedApp::look(Some(pid)))?;
+        if opened.is_ready() {
+            return Ok(opened);
+        }
+        // Since macOS 14 an app in the background may ask in vain, and an app
+        // whose windows are all closed looks as if it still had one. Opening
+        // it as the Finder does helps with both.
+    }
+    call.check()?;
+    run_open(bundle_id, call)?;
+    until_ready(call, || OpenedApp::look(running_app_pid(bundle_id)))
+}
+
+fn until_ready(call: Call<'_>, mut look: impl FnMut() -> OpenedApp) -> Result<OpenedApp> {
+    let mut deadline = Instant::now() + APP_SETTLE;
+    let mut shown = false;
     loop {
         call.check()?;
-        let pid = pid.or_else(|| running_app_pid(bundle_id));
-        if let Some(pid) = pid
-            && let Some(win) = windows::frontmost_for_pid(pid)
-        {
-            return Ok(Some(win));
+        let opened = look();
+        if opened.window.is_some() && !shown {
+            shown = true;
+            deadline = Instant::now() + APP_SETTLE;
         }
-        if std::time::Instant::now() >= window_deadline {
-            return Ok(None);
+        if opened.is_ready() || Instant::now() >= deadline {
+            return Ok(opened);
         }
         call.sleep(Duration::from_millis(25))?;
     }
+}
+
+fn run_open(bundle_id: &str, call: Call<'_>) -> Result<()> {
+    let mut child = std::process::Command::new("/usr/bin/open")
+        .args(["-b", bundle_id])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("Could not open the app.")?;
+    let deadline = std::time::Instant::now() + OPEN_TIMEOUT;
+    let stop_child = |child: &mut std::process::Child| {
+        if let Err(err) = child.kill() {
+            log::warn!("Computer Use: could not stop a stuck open: {err}");
+        }
+        if let Err(err) = child.wait() {
+            log::warn!("Computer Use: could not reap a stuck open: {err}");
+        }
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait().context("Could not open the app.")? {
+            break status;
+        }
+        if let Err(err) = call.check() {
+            stop_child(&mut child);
+            return Err(err);
+        }
+        if std::time::Instant::now() >= deadline {
+            stop_child(&mut child);
+            bail!(
+                "macOS did not open {bundle_id} in time. Take a screenshot: it may be asking for confirmation."
+            );
+        }
+        std::thread::sleep(
+            call.deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(20)),
+        );
+    };
+    if !status.success() {
+        bail!(
+            "Could not open {bundle_id}. Check the bundle ID and whether the application is installed."
+        );
+    }
+    Ok(())
 }
 
 pub fn request_screen_permission() {
@@ -1083,6 +1188,77 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn new_window_waits_need_an_earlier_step_that_can_open_one() {
+        let parses =
+            |steps: Value| Action::parse("computer_batch", json!({ "steps": steps })).is_ok();
+        let wait = json!({"tool": "wait_ui", "args": {"newWindow": true}});
+        for opens in [
+            json!({"tool": "key", "args": {"key": "Cmd+N"}}),
+            json!({"tool": "open_app", "args": {"bundleId": "com.apple.TextEdit"}}),
+            json!({"tool": "mouse", "args": {"action": "click", "screenshotId": 1, "x": 4, "y": 5}}),
+            json!({"tool": "ui", "args": {"action": "control", "query": "New", "verb": "press"}}),
+        ] {
+            assert!(parses(json!([opens, wait])), "{opens}");
+        }
+        for opens_nothing in [
+            json!({"tool": "key", "args": {"key": "Cmd", "action": "up"}}),
+            json!({"tool": "mouse", "args": {"action": "move", "screenshotId": 1, "x": 4, "y": 5}}),
+            json!({"tool": "ui", "args": {"action": "outline"}}),
+            json!({"tool": "wait", "args": {"ms": 100}}),
+        ] {
+            assert!(!parses(json!([opens_nothing, wait])), "{opens_nothing}");
+        }
+        assert!(!parses(json!([wait])));
+    }
+
+    #[test]
+    fn opening_an_app_waits_until_keys_reach_its_window() {
+        let grant = Grant::default();
+        let call = Call {
+            grant: &grant,
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let look = |shown: bool, active| OpenedApp {
+            pid: Some(9),
+            window: shown.then(|| windows::Window {
+                id: 7,
+                pid: 9,
+                bounds: CGRect::default(),
+                app: "Notes".into(),
+                title: String::new(),
+                on_screen: true,
+                alpha: 1.0,
+                modal: false,
+            }),
+            active,
+        };
+        // Its window takes a while, and then the app itself as well.
+        let start = Instant::now();
+        let opened = until_ready(call, || {
+            let elapsed = start.elapsed();
+            look(elapsed > APP_SETTLE / 2, elapsed > APP_SETTLE * 5 / 4)
+        })
+        .unwrap();
+        assert!(opened.is_ready());
+        assert!(opened.describe("com.apple.Notes").get("note").is_none());
+
+        let note = |opened: OpenedApp| {
+            let reply = opened.describe("com.apple.Notes");
+            assert_eq!(reply["bundleId"], "com.apple.Notes");
+            (
+                reply["windowId"].as_u64(),
+                reply["note"].as_str().unwrap().to_owned(),
+            )
+        };
+        let (window, text) = note(until_ready(call, || look(true, false)).unwrap());
+        assert_eq!(window, Some(7));
+        assert!(text.contains("do not reach"), "{text}");
+        let (window, text) = note(until_ready(call, || look(false, true)).unwrap());
+        assert_eq!(window, None);
+        assert!(text.contains("No on-screen window"), "{text}");
     }
 
     #[test]

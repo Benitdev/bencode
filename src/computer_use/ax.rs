@@ -52,6 +52,12 @@ const DEFAULT_MAX_NODES: usize = 150;
 const MAX_NODES_CAP: usize = 250;
 const MAX_VISITED: usize = 1200;
 const MAX_WALK: Duration = Duration::from_secs(4);
+/// How far up to look for the window around a focused control.
+const MAX_PARENTS: usize = 64;
+/// kAXErrorInvalidUIElement: the app has already removed the element.
+const INVALID_ELEMENT: i32 = -25202;
+/// kAXErrorCannotComplete: the app did not answer in time.
+const CANNOT_COMPLETE: i32 = -25204;
 /// Keep at most this many cached short refs per turn.
 const MAX_CACHED_REFS: usize = 600;
 
@@ -63,14 +69,12 @@ pub struct OutlineOptions {
     pub wait: Option<WaitConditions>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WaitConditions {
-    enabled: Option<bool>,
+    pub enabled: Option<bool>,
     pub focused: Option<bool>,
-    visible: Option<bool>,
-    value_equals: Option<Value>,
-    #[serde(default)]
+    pub visible: Option<bool>,
+    pub value_equals: Option<Value>,
     pub disappeared: bool,
 }
 
@@ -108,10 +112,12 @@ impl WaitConditions {
             && self
                 .focused
                 .is_none_or(|expected| focused == Some(expected))
-            && self
-                .value_equals
-                .as_ref()
-                .is_none_or(|expected| attrs.value.as_ref() == Some(expected))
+            && self.value_equals.as_ref().is_none_or(|expected| {
+                attrs
+                    .value
+                    .as_ref()
+                    .is_some_and(|value| same_value(expected, value))
+            })
             && self.visible.is_none_or(|expected| {
                 attrs.bounds.is_some_and(|b| {
                     let intersects = b.size.width > 0.0
@@ -126,11 +132,25 @@ impl WaitConditions {
     }
 }
 
+/// Native controls report on and off as 1 and 0, and some keep a value like
+/// 0.3 with less precision than JSON does.
+fn same_value(expected: &Value, actual: &Value) -> bool {
+    let number = |value: &Value| match value {
+        Value::Bool(on) => Some(f64::from(u8::from(*on))),
+        other => other.as_f64(),
+    };
+    match number(expected).zip(number(actual)) {
+        Some((expected, actual)) => (expected - actual).abs() < 1e-6,
+        None => expected == actual,
+    }
+}
+
 /// Identifies the target window and turn for an Accessibility outline or control.
 #[derive(Clone, Copy, Debug)]
 pub struct WindowTarget {
     pub turn: u64,
     pub id: u32,
+    pub pid: i32,
     pub bounds: CGRect,
 }
 
@@ -184,6 +204,8 @@ pub struct UiCache {
     windows: HashMap<u32, Element>,
     next_snapshot: u64,
     last: Option<Snapshot>,
+    /// Sheets and popovers whose controls the agent has been shown.
+    shown: Vec<Element>,
 }
 
 // Keep only the last complete public outline. Row hashes avoid retaining
@@ -209,11 +231,14 @@ impl UiCache {
             self.ref_order.clear();
             self.windows.clear();
             self.last = None;
+            self.shown.clear();
             self.next_ref = 0;
             self.owner = Some(turn);
         }
     }
 
+    /// The Accessibility window of `window_id`, last seen in this turn. It may
+    /// have closed since, and then it is what tells so.
     pub fn cached_window(&self, turn: u64, window_id: u32) -> Option<Element> {
         (self.owner == Some(turn))
             .then(|| self.windows.get(&window_id).cloned())
@@ -228,8 +253,20 @@ impl UiCache {
         self.windows.insert(window_id, element);
     }
 
-    pub fn drop_window(&mut self, window_id: u32) {
-        self.windows.remove(&window_id);
+    fn note_shown(&mut self, turn: u64, overlay: &Element) {
+        self.reset_if_new_turn(turn);
+        if !self.was_shown(turn, overlay) {
+            if self.shown.len() >= 16 {
+                self.shown.remove(0);
+            }
+            self.shown.push(overlay.clone());
+        }
+    }
+
+    /// Whether an outline, wait or control of this turn listed a control in
+    /// this sheet or popover, so the agent knows it is open.
+    pub fn was_shown(&self, turn: u64, overlay: &Element) -> bool {
+        self.owner == Some(turn) && self.shown.iter().any(|seen| seen.same_element(overlay))
     }
 
     pub fn snapshot(
@@ -358,6 +395,15 @@ impl UiCache {
     }
 }
 
+/// What `outline` needs to know before reading an element's details.
+struct Node {
+    role: String,
+    /// The children, and whether they came from `AXVisibleChildren`.
+    children: Option<(CFArray, bool)>,
+    /// The app did not answer in time, so there may be more here.
+    incomplete: bool,
+}
+
 /// Attributes fetched in one Mach IPC per candidate node during `outline`.
 struct NodeAttrs {
     title: String,
@@ -411,6 +457,11 @@ impl Element {
     }
 
     fn attribute(&self, name: &str) -> Option<CFType> {
+        self.copy_attribute(name).ok()
+    }
+
+    /// One attribute, or the `AXError` that says why it could not be read.
+    fn copy_attribute(&self, name: &str) -> Result<CFType, i32> {
         let name = CFString::new(name);
         let mut value = std::ptr::null();
         // SAFETY: `out` receives an owned CF object if the call succeeds.
@@ -421,7 +472,10 @@ impl Element {
                 &mut value,
             )
         };
-        (error == 0 && !value.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(value) })
+        if error != 0 || value.is_null() {
+            return Err(error);
+        }
+        Ok(unsafe { CFType::wrap_under_create_rule(value) })
     }
 
     /// Reads multiple attributes in a single Mach IPC round-trip. Missing or
@@ -568,10 +622,16 @@ impl Element {
         self.0 == other.0
     }
 
+    /// Whether the app took this element away, as it does with a window that
+    /// closes. Hidden and minimized windows still answer.
+    pub fn is_removed(&self) -> bool {
+        matches!(self.copy_attribute("AXRole"), Err(INVALID_ELEMENT))
+    }
+
     /// Reads `AXRole` + children (`AXVisibleChildren` preferred for scrollable
     /// lists/tables, falling back to `AXChildren`) in a single IPC call.
-    /// Returns `(role, Some((children, came_from_visible_children)))`.
-    fn role_and_children(&self, call: Call<'_>) -> Result<(String, Option<(CFArray, bool)>)> {
+    /// Returns `None` for an element that no longer exists.
+    fn role_and_children(&self, call: Call<'_>) -> Result<Option<Node>> {
         if let Some(vals) = self.attributes(&["AXRole", "AXVisibleChildren", "AXChildren"]) {
             let role = vals[0]
                 .as_ref()
@@ -588,20 +648,19 @@ impl Element {
             } else {
                 all.map(|c| (c, false))
             };
-            return Ok((role, children));
+            return Ok(Some(Node {
+                role,
+                children,
+                incomplete: false,
+            }));
         }
+        let node = read_node(|name| {
+            // Each attribute may itself block waiting on the app.
+            call.check().map_err(|_| CANNOT_COMPLETE)?;
+            self.copy_attribute(name)
+        });
         call.check()?;
-        let role = self.text("AXRole").unwrap_or_default();
-        call.check()?;
-        let children = if prefers_visible_children(&role) {
-            self.array("AXVisibleChildren")
-                .filter(|c| !c.is_empty())
-                .map(|c| (c, true))
-                .or_else(|| self.array("AXChildren").map(|c| (c, false)))
-        } else {
-            self.array("AXChildren").map(|c| (c, false))
-        };
-        Ok((role, children))
+        Ok(node)
     }
 
     /// Reads all display/matching metadata for a candidate leaf node in one IPC.
@@ -704,6 +763,47 @@ impl Element {
         })
     }
 
+    /// The window, sheet or popover whose control has the keyboard in this
+    /// app.
+    pub fn keyboard_surface(&self, call: Call<'_>) -> Result<Option<Self>> {
+        match self
+            .child("AXFocusedUIElement")
+            .or_else(|| self.child("AXFocusedWindow"))
+        {
+            Some(focused) => focused.surface(call),
+            None => Ok(None),
+        }
+    }
+
+    /// The sheet or popover that shows this control, if it is in one.
+    pub fn overlay(&self, call: Call<'_>) -> Result<Option<Self>> {
+        Ok(self.surface(call)?.filter(|surface| {
+            surface
+                .text("AXRole")
+                .is_some_and(|role| is_overlay_role(&role))
+        }))
+    }
+
+    /// The window, sheet or popover around this element. Each is a window of
+    /// its own on screen, but Accessibility lists sheets and popovers only as
+    /// part of the window they belong to.
+    fn surface(&self, call: Call<'_>) -> Result<Option<Self>> {
+        let deadline = call.limited(Duration::from_secs(1)).deadline;
+        let mut next = Some(self.clone());
+        for _ in 0..MAX_PARENTS {
+            call.check()?;
+            let Some(element) = next.filter(|_| Instant::now() < deadline) else {
+                break;
+            };
+            let role = element.text("AXRole").unwrap_or_default();
+            if role == "AXWindow" || is_overlay_role(&role) {
+                return Ok(Some(element));
+            }
+            next = element.child("AXParent");
+        }
+        Ok(None)
+    }
+
     pub fn outline(
         &self,
         app: &Element,
@@ -771,7 +871,7 @@ impl Element {
         call: Call<'_>,
     ) -> Result<()> {
         let current = self.resolve_ref(reference, target.turn, target.id, cache, call)?;
-        perform_control(&current, op.verb, op.text, target.id, target.bounds, call)
+        perform_control(&current, op, target, call)
     }
 
     /// Finds interactive controls matching `query` in this window and runs
@@ -795,7 +895,7 @@ impl Element {
         let result = self.outline(app, target, &opts, cache, call)?;
         let chosen = select_query_match(query, target.id, &result)?;
         let resolved = self.resolve_ref(&chosen.ref_id, target.turn, target.id, cache, call)?;
-        perform_control(&resolved, op.verb, op.text, target.id, target.bounds, call)?;
+        perform_control(&resolved, op, target, call)?;
         Ok(chosen.format_line())
     }
 
@@ -973,10 +1073,8 @@ fn select_query_match<'a>(
 
 fn perform_control(
     current: &Element,
-    verb: Control,
-    text: Option<&str>,
-    window_id: u32,
-    window_bounds: CGRect,
+    ControlOp { verb, text }: ControlOp<'_>,
+    target: WindowTarget,
     call: Call<'_>,
 ) -> Result<()> {
     call.check()?;
@@ -1003,6 +1101,7 @@ fn perform_control(
             let bounds = current
                 .bounds()
                 .context("This element has no on-screen bounds to click.")?;
+            let (window_id, window_bounds) = super::windows::showing(current, target, call)?;
             let center = element_center(bounds, window_bounds)?;
             super::windows::ensure_point_visible(window_id, center)?;
             let count = if matches!(verb, Control::DoubleClick) {
@@ -1131,12 +1230,51 @@ fn element_center(bounds: CGRect, window_bounds: CGRect) -> Result<CGPoint> {
     Ok(center)
 }
 
+/// Reads a node one attribute at a time, for when the combined query fails.
+/// `None` is an element that its app still lists but has already removed, as
+/// System Settings does.
+fn read_node(mut read: impl FnMut(&str) -> Result<CFType, i32>) -> Option<Node> {
+    let role = read("AXRole");
+    if matches!(role, Err(INVALID_ELEMENT)) {
+        return None;
+    }
+    let mut incomplete = matches!(role, Err(CANNOT_COMPLETE));
+    let role = role
+        .ok()
+        .and_then(|value| value.downcast_into::<CFString>())
+        .map(|role| role.to_string())
+        .unwrap_or_default();
+    let mut array = |name| {
+        let value = read(name);
+        incomplete |= matches!(value, Err(CANNOT_COMPLETE));
+        value.ok()?.downcast_into::<CFArray>()
+    };
+    let visible = prefers_visible_children(&role)
+        .then(|| array("AXVisibleChildren"))
+        .flatten()
+        .filter(|children| !children.is_empty());
+    let children = match visible {
+        Some(children) => Some((children, true)),
+        None => array("AXChildren").map(|children| (children, false)),
+    };
+    Some(Node {
+        role,
+        children,
+        incomplete,
+    })
+}
+
 fn prefers_visible_children(role: &str) -> bool {
     matches!(role, "AXTable" | "AXOutline" | "AXList" | "AXScrollArea")
 }
 
 fn is_ignored_subtree(role: &str) -> bool {
     matches!(role, "AXScrollBar" | "AXValueIndicator" | "AXSplitter")
+}
+
+/// Part of its window's tree, but a window of its own on screen.
+fn is_overlay_role(role: &str) -> bool {
+    matches!(role, "AXSheet" | "AXPopover")
 }
 
 fn is_pure_chrome_container(role: &str) -> bool {
@@ -1271,7 +1409,14 @@ struct Children {
     values: CFArray,
     path: Vec<PathStep>,
     visible: bool,
-    in_list_item: bool,
+    inside: Inside,
+}
+
+/// What encloses an element.
+#[derive(Clone, Default)]
+struct Inside {
+    list_item: bool,
+    overlay: Option<Element>,
 }
 
 impl Outline<'_> {
@@ -1285,7 +1430,7 @@ impl Outline<'_> {
 
     fn walk(&mut self, root: &Element) -> Result<()> {
         let mut queue = VecDeque::new();
-        self.visit(root.clone(), &[], false, &mut queue)?;
+        self.visit(root.clone(), &[], &Inside::default(), &mut queue)?;
         while let Some(mut children) = queue.pop_front() {
             for (index, value) in children.values.iter().enumerate() {
                 self.call.check()?;
@@ -1300,7 +1445,7 @@ impl Outline<'_> {
                     index: index as isize,
                     visible_children: children.visible,
                 });
-                self.visit(child, &children.path, children.in_list_item, &mut queue)?;
+                self.visit(child, &children.path, &children.inside, &mut queue)?;
                 children.path.pop();
                 if self.wait.is_some() && !self.entries.is_empty() {
                     // Only waits can stop on the first match. Control by
@@ -1316,15 +1461,17 @@ impl Outline<'_> {
         &mut self,
         element: Element,
         path: &[PathStep],
-        in_list_item: bool,
+        inside: &Inside,
         queue: &mut VecDeque<Children>,
     ) -> Result<()> {
         self.call.check()?;
         self.visited += 1;
-        let (role, children) = element.role_and_children(self.call)?;
-        if role.is_empty() {
-            self.truncated = true;
-        }
+        let Some(node) = element.role_and_children(self.call)? else {
+            // Already removed, so the outline misses nothing without it.
+            return Ok(());
+        };
+        self.truncated |= node.incomplete;
+        let Node { role, children, .. } = node;
         if is_ignored_subtree(&role) {
             return Ok(());
         }
@@ -1341,25 +1488,39 @@ impl Outline<'_> {
                     values,
                     path: path.to_vec(),
                     visible,
-                    in_list_item: in_list_item || is_list_item_role(&role),
+                    inside: Inside {
+                        list_item: inside.list_item || is_list_item_role(&role),
+                        overlay: if is_overlay_role(&role) {
+                            Some(element.clone())
+                        } else {
+                            inside.overlay.clone()
+                        },
+                    },
                 });
             }
         }
 
         if is_pure_chrome_container(&role)
             || (is_container_role(&role) && has_children)
-            || (self.interactive_only && !keep_in_interactive_only(&role, in_list_item))
+            || (self.interactive_only && !keep_in_interactive_only(&role, inside.list_item))
         {
             return Ok(());
         }
 
         self.call.check()?;
         let attrs = element.node_attrs(&role, self.call)?;
-        self.record(element, path, role, attrs);
+        self.record(element, path, role, attrs, inside.overlay.as_ref());
         Ok(())
     }
 
-    fn record(&mut self, element: Element, path: &[PathStep], role: String, mut attrs: NodeAttrs) {
+    fn record(
+        &mut self,
+        element: Element,
+        path: &[PathStep],
+        role: String,
+        mut attrs: NodeAttrs,
+        overlay: Option<&Element>,
+    ) {
         let label = if attrs.title.is_empty() {
             std::mem::take(&mut attrs.description)
         } else {
@@ -1387,10 +1548,21 @@ impl Outline<'_> {
         }
 
         let focused = self.focused.as_ref().map(|f| f.same_element(&element));
-        if let Some(wait) = self.wait
-            && !wait.matches(&attrs, focused, self.bounds)
+        if let Some(wait) = self.wait {
+            // A popover can reach outside of its window.
+            let shown_in = overlay
+                .filter(|_| wait.visible.is_some())
+                .and_then(Element::bounds)
+                .unwrap_or(self.bounds);
+            if !wait.matches(&attrs, focused, shown_in) {
+                return;
+            }
+        }
+        // A wait for something to go away does not report what it finds.
+        if let Some(overlay) = overlay
+            && self.wait.is_none_or(|wait| !wait.disappeared)
         {
-            return;
+            self.cache.note_shown(self.turn, overlay);
         }
         let ref_id = self.cache.alloc_ref(
             self.turn,
@@ -1449,10 +1621,13 @@ mod tests {
         assert!(gone.matches(&button, None, bounds));
         button.enabled = Some(true);
         assert!(ready.matches(&button, None, bounds));
-        let filter: WaitConditions = serde_json::from_value(json!({
-            "focused":true, "enabled":true, "visible":true, "valueEquals":"draft"
-        }))
-        .unwrap();
+        let filter = WaitConditions {
+            enabled: Some(true),
+            focused: Some(true),
+            visible: Some(true),
+            value_equals: Some(json!("draft")),
+            disappeared: false,
+        };
         assert!(filter.matches(&button, Some(true), bounds));
         assert!(!filter.matches(&button, None, bounds));
         assert!(!filter.matches(&button, Some(false), bounds));
@@ -1463,6 +1638,31 @@ mod tests {
         assert!(!filter.matches(&button, Some(true), bounds));
         button.bounds = None;
         assert!(!filter.matches(&button, Some(true), bounds));
+    }
+
+    #[test]
+    fn expected_values_match_the_way_native_controls_report_them() {
+        for (expected, actual) in [
+            (json!(true), json!(1)),
+            (json!(false), json!(0)),
+            (json!(1), json!(true)),
+            (json!(1.0), json!(1)),
+            (json!(0.3), json!(0.30000001192092896)),
+            (json!("on"), json!("on")),
+        ] {
+            assert!(same_value(&expected, &actual), "{expected} {actual}");
+        }
+        for (expected, actual) in [
+            (json!(true), json!(0)),
+            // A checkbox that is only partly on.
+            (json!(true), json!(2)),
+            (json!(0.3), json!(0.31)),
+            (json!("1"), json!(1)),
+            (json!(1), json!("1")),
+            (json!("On"), json!("on")),
+        ] {
+            assert!(!same_value(&expected, &actual), "{expected} {actual}");
+        }
     }
 
     fn test_outline(cache: &mut UiCache, labels: &[&str]) -> OutlineResult {
@@ -1503,6 +1703,7 @@ mod tests {
             bounds: CGRect::default(),
             on_screen: true,
             alpha: 1.0,
+            modal: false,
         };
         let mut cache = UiCache::default();
         let opts = OutlineOptions::default();
@@ -1538,6 +1739,91 @@ mod tests {
         assert!(!full.contains("since=") && full.contains("Save"));
         cache.reset_if_new_turn(2);
         assert!(cache.last.is_none());
+    }
+
+    #[test]
+    fn a_removed_element_leaves_the_outline_complete_but_a_missing_answer_does_not() {
+        const NO_VALUE: i32 = -25212;
+        let role = |name: &str| Ok(CFString::new(name).as_CFType());
+        assert!(read_node(|_| Err(INVALID_ELEMENT)).is_none());
+        assert!(read_node(|_| Err(CANNOT_COMPLETE)).unwrap().incomplete);
+        let button = read_node(|name| match name {
+            "AXRole" => role("AXButton"),
+            _ => Err(NO_VALUE),
+        })
+        .unwrap();
+        assert_eq!(button.role, "AXButton");
+        assert!(button.children.is_none() && !button.incomplete);
+        // The role came through, but nobody knows what the list holds.
+        let list = read_node(|name| match name {
+            "AXRole" => role("AXList"),
+            "AXVisibleChildren" => Err(NO_VALUE),
+            _ => Err(CANNOT_COMPLETE),
+        })
+        .unwrap();
+        assert!(list.incomplete);
+    }
+
+    #[test]
+    fn outlines_remember_the_sheets_and_popovers_they_listed_a_control_of() {
+        let grant = crate::computer_use::Grant::default();
+        let call = Call {
+            grant: &grant,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let element = |id: i32| Element(CFNumber::from(id).as_CFType());
+        let button = |title: &str| NodeAttrs {
+            title: title.into(),
+            description: String::new(),
+            identifier: String::new(),
+            value: None,
+            enabled: Some(true),
+            bounds: None,
+        };
+        let gone = WaitConditions {
+            disappeared: true,
+            ..Default::default()
+        };
+        let mut cache = UiCache::default();
+        let (sheet, popover, closing) = (element(1), element(2), element(3));
+        for (title, overlay, wait) in [
+            ("Save", &sheet, None),
+            // The query leaves this one out, so the agent never hears of it.
+            ("Cancel", &popover, None),
+            // Nor of what is still there while waiting for it to go away.
+            ("Save", &closing, Some(&gone)),
+        ] {
+            let mut outline = Outline {
+                call,
+                wait,
+                bounds: CGRect::default(),
+                cache: &mut cache,
+                turn: 1,
+                window_id: 10,
+                focused: None,
+                deadline: call.deadline,
+                limit: 10,
+                query: Some("save".into()),
+                interactive_only: false,
+                visited: 0,
+                entries: Vec::new(),
+                truncated: false,
+            };
+            outline.record(
+                element(4),
+                &[],
+                "AXButton".into(),
+                button(title),
+                Some(overlay),
+            );
+            assert_eq!(outline.entries.len(), usize::from(title == "Save"));
+        }
+        assert!(cache.was_shown(1, &sheet));
+        assert!(!cache.was_shown(1, &popover));
+        assert!(!cache.was_shown(1, &closing));
+        assert!(!cache.was_shown(2, &sheet));
+        cache.reset_if_new_turn(2);
+        assert!(cache.shown.is_empty());
     }
 
     #[test]
