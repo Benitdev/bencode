@@ -4,6 +4,33 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.34] - 2026-12-28
+
+- **Computer Use can type into dialogs again.** Once an agent has found a
+  control in a save sheet or popover, its keys go there, and typing continues
+  when a list of suggestions opens. A dialog that the agent has not looked at
+  yet still stops its keys.
+- **Computer Use finds controls by name in System Settings again.** Leftovers
+  of controls that were already gone made the whole window count as incomplete.
+- **Computer Use types into the app it just opened.** Keys wait a moment for the
+  app or window to come to the front. They stop if Spotlight, another launcher
+  or BenCode's own floating chat takes the keyboard instead.
+- **Waiting in Computer Use is more exact.** An agent waiting for Notes no
+  longer gets a browser tab called "Release Notes", and a misspelled condition
+  is reported instead of ignored. Checkboxes can be compared with true and
+  false, and waiting for a control to disappear also ends when its window
+  closes.
+- Computer Use can wait for the window that a shortcut such as ⌘N opens,
+  follows apps that are slow to show their first window, and can send shortcuts
+  to an app whose last window was closed.
+- Computer Use can click controls in sheets and popovers, sees alerts that block
+  their whole app, and skips invisible helper windows.
+- A failed Computer Use step no longer drops what an earlier step is dragging.
+- This release also brings the changes of 0.2.33, which was never published:
+  text and keys can target a specific window, agents can wait for a control to
+  become ready and request only the changes to an outline, failed batches report
+  which steps finished, and the branch picker highlights only the active row.
+
 ## [0.2.33] - 2026-12-25
 
 - **Safer keyboard focus in Computer Use.** Typing and key presses can target a
