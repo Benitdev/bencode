@@ -4,6 +4,25 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.35] - 2026-12-28
+
+- **Agents can attach files to Backlog issues and comments.** They add
+  screenshots, videos and other local files when they create or update an issue
+  or write a comment. The approval names every file, and if an upload fails
+  nothing is posted.
+- **Computer Use clicks land where they should on displays without Retina.**
+  Screenshots of a window could fill only a corner of the image, so clicks based
+  on them missed. A sheet or popover that sticks out of its window no longer
+  shifts the image either.
+- **Computer Use tells windows of the same size apart.** Reading the controls of
+  two maximized Chrome windows used to fail every time.
+- Computer Use can capture part of a window while a file dialog or another sheet
+  is open.
+- Keys for a dialog also reach the sheet it opened, such as "Go to folder" in an
+  Open dialog, once the agent has seen it.
+- Computer Use errors name the window that is in front or in the way, and say
+  where a window is when the region to capture misses it.
+
 ## [0.2.34] - 2026-12-28
 
 - **Computer Use can type into dialogs again.** Once an agent has found a
