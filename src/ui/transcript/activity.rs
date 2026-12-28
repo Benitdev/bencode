@@ -1089,7 +1089,7 @@ fn step_entrance(block: &Block, now: i64) -> Option<f32> {
     // A clock set back shows the step rather than hiding it until then.
     (0..whole)
         .contains(&since)
-        .then(|| since as f32 / whole as f32)
+        .then_some(since as f32 / whole as f32)
 }
 
 /// "Opus worked for 1m 4s", or what the folded work adds up to.

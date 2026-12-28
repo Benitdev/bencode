@@ -849,7 +849,7 @@ impl BenCodeApp {
         };
         rows.push(property_with(
             "Labels",
-            saving(GithubEditField::Labels).then(&spinner),
+            saving(GithubEditField::Labels).then(spinner),
             labels_picker,
             cx,
         ));

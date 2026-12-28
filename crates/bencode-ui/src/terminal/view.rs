@@ -297,7 +297,7 @@ impl Render for Terminal {
         let flash = self.bell.and_then(|rang| {
             let lasting = motion::duration(motion::SLOW, cx);
             let spent = rang.elapsed();
-            (spent < lasting).then(|| 1.0 - spent.as_secs_f32() / lasting.as_secs_f32())
+            (spent < lasting).then_some(1.0 - spent.as_secs_f32() / lasting.as_secs_f32())
         });
         if flash.is_some() {
             window.request_animation_frame();
