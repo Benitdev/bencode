@@ -17,7 +17,10 @@ use crate::harness::events::{
     AgentEvent, DoneStatus, PermissionRequest, TaskItem, TaskStatus, TurnMetrics,
 };
 use crate::harness::process::LineParser;
-use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
+use crate::harness::{
+    PermissionPolicy, SpawnRequest, attached_files, str_field, summarize_tool_input,
+    with_attached_files,
+};
 
 /// The tool name the composer's question form answers (`app::QUESTION_TOOL`).
 pub(crate) const QUESTION_TOOL: &str = "AskUserQuestion";
@@ -144,7 +147,10 @@ enum Step {
 enum ToolStart {
     AwaitingInput,
     AwaitingTaskAction,
-    WithInput,
+    WithInput {
+        /// What it uploads, for a permission request that leaves it out.
+        files: Vec<String>,
+    },
 }
 
 pub struct AcpParser {
@@ -758,7 +764,7 @@ impl AcpParser {
     /// transcript retitles it).
     fn start_tool(&mut self, id: &str, fields: &ToolFields, events: &mut Vec<AgentEvent>) {
         let previous = self.tools.get(id);
-        if matches!(previous, Some(ToolStart::WithInput)) {
+        if matches!(previous, Some(ToolStart::WithInput { .. })) {
             return;
         }
         let task =
@@ -772,11 +778,13 @@ impl AcpParser {
             }) {
             ToolStart::AwaitingTaskAction
         } else if fields.input.is_some() {
-            ToolStart::WithInput
+            ToolStart::WithInput {
+                files: attached_files(&fields.summary_input(task)),
+            }
         } else {
             ToolStart::AwaitingInput
         };
-        if previous.is_some() && !matches!(state, ToolStart::WithInput) {
+        if previous.is_some() && !matches!(state, ToolStart::WithInput { .. }) {
             if matches!(state, ToolStart::AwaitingTaskAction)
                 && let Some(start) = self.tools.get_mut(id)
             {
@@ -887,7 +895,15 @@ impl AcpParser {
             self.respond(id, selected(&option));
             return;
         }
-        let input = fields.summary_input(fields.is_manage_task());
+        let mut input = fields.summary_input(fields.is_manage_task());
+        // ACP lets a request name its call and no more.
+        if attached_files(&input).is_empty()
+            && let Some(ToolStart::WithInput { files }) =
+                (fields.call_id.as_ref()).and_then(|call_id| self.tools.get(call_id))
+            && !files.is_empty()
+        {
+            input[crate::mcp::ATTACHMENT_PATHS] = json!(files);
+        }
         let request_id = json!({
             "id": id,
             "allow": option_id(true, &options),
@@ -902,10 +918,10 @@ impl AcpParser {
         }
         events.push(AgentEvent::PermissionRequest(PermissionRequest {
             request_id,
-            description: fields
-                .title
-                .clone()
-                .unwrap_or_else(|| crate::harness::summarize_tool_input(&fields.name(), &input)),
+            description: match fields.title.clone() {
+                Some(title) => with_attached_files(title, &input),
+                None => summarize_tool_input(&fields.name(), &input),
+            },
             tool: fields.name(),
             input,
         }));

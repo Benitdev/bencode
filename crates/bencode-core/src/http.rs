@@ -87,6 +87,23 @@ pub fn download(
     }
 }
 
+/// A POST of the file at `path` (absolute: curl reads `-` as its stdin),
+/// streamed from disk as the `field` of a multipart form that calls it
+/// `name`. Blocking; `timeout` bounds the whole transfer.
+pub fn upload(
+    url: &str,
+    headers: &[(&str, &str)],
+    field: &str,
+    path: &Path,
+    name: &str,
+    timeout: Duration,
+) -> Result<Response> {
+    let mut config = request_config(url, headers, Send::default(), timeout);
+    config.push_str(&form_file(field, path, name));
+    let stdout = curl(&config)?;
+    split_status(&stdout).context("curl reported no HTTP status")
+}
+
 /// Runs curl on `config` (given on stdin) and returns what it printed.
 fn curl(config: &str) -> Result<String> {
     let mut child = Command::new("curl")
@@ -142,6 +159,19 @@ fn request_config(url: &str, headers: &[(&str, &str)], send: Send, timeout: Dura
         config.push_str(&format!("data-raw = {}\n", quoted_data(body)));
     }
     config
+}
+
+/// curl's `form` for a file. The value has a syntax of its own (`,` and
+/// `;` end a path, `;type=` may follow one), so the path and the name are
+/// quoted within it: no file name can add to the request.
+fn form_file(field: &str, path: &Path, name: &str) -> String {
+    let part = |value: &str| value.replace('\\', "\\\\").replace('"', "\\\"");
+    let value = format!(
+        "{field}=@\"{}\";filename=\"{}\"",
+        part(&path.to_string_lossy()),
+        part(name)
+    );
+    format!("form = {}\n", quoted_data(&value))
 }
 
 /// A form value in a curl config: like [`quoted`], but line breaks and
@@ -251,6 +281,25 @@ mod tests {
         };
         let config = request_config("https://example.com/q", &[], send, Duration::from_secs(5));
         assert!(config.ends_with("data-raw = \"{\\\"project\\\":\\\"p\\\"}\"\n"));
+    }
+
+    #[test]
+    fn an_uploaded_files_name_cannot_add_to_the_request() {
+        assert_eq!(
+            form_file("file", Path::new("/tmp/shot 1.png"), "shot 1.png"),
+            "form = \"file=@\\\"/tmp/shot 1.png\\\";filename=\\\"shot 1.png\\\"\"\n"
+        );
+        // Quoted for the form's own syntax, then again for the config's.
+        assert_eq!(
+            form_file("file", Path::new("/t/a;type=x,b.png"), r#"a"b\c.png"#),
+            concat!(
+                r#"form = "file=@\"/t/a;type=x,b.png\";filename=\"a\\\"b\\\\c.png\"""#,
+                "\n"
+            )
+        );
+        // A line break stays inside the value; it never starts an option.
+        let config = form_file("file", Path::new("/t/a\nurl = x"), "a");
+        assert_eq!(config.lines().count(), 1);
     }
 
     #[test]

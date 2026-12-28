@@ -1059,11 +1059,58 @@ mod tests {
         };
         assert_eq!(request.tool, "Bash");
         assert_eq!(request.description, "Execute `git status`");
+        // The agent's own title may leave out the files a call uploads.
+        let mut upload = ask.clone();
+        upload["params"]["toolCall"]["title"] = json!("Comment on issue");
+        upload["params"]["toolCall"]["rawInput"] =
+            json!({ "key": "PROJ-1", "attachmentPaths": ["/tmp/shot.png"] });
+        let events = bound(PermissionPolicy::Ask).parse_line(&upload.to_string());
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::PermissionRequest(request)
+                if request.description == "Attach /tmp/shot.png: Comment on issue"
+        )));
         let allowed: Value = serde_json::from_str(&permission_response(request, true)).unwrap();
         assert_eq!(allowed["id"], 7);
         assert_eq!(allowed["result"], selected("allow_once"));
         let denied: Value = serde_json::from_str(&permission_response(request, false)).unwrap();
         assert_eq!(denied["result"], selected("reject_once"));
+    }
+
+    /// Neither the request nor its title says what the call uploads.
+    #[test]
+    fn a_permission_names_the_files_its_call_started_with() {
+        let mut parser = bound(PermissionPolicy::Ask);
+        let start = json!({ "jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "ses-1",
+            "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "call-3", "title": "call_mcp_tool",
+                "rawInput": {
+                    "ServerName": "bencode-backlog", "ToolName": "backlog_add_comment",
+                    "Arguments": { "key": "PROJ-1", "attachmentPaths": ["/tmp/shot.png"] },
+                },
+            } } });
+        parser.parse_line(&start.to_string());
+        let ask = json!({
+            "jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+            "params": {
+                "toolCall": { "toolCallId": "call-3", "title": "Comment on issue" },
+                "options": [{ "optionId": "allow_once" }, { "optionId": "reject_once" }],
+            },
+        });
+        let events = parser.parse_line(&ask.to_string());
+        let [AgentEvent::PermissionRequest(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            request.description,
+            "Attach /tmp/shot.png: Comment on issue"
+        );
+        // The Digest asks from the input alone.
+        assert_eq!(
+            crate::harness::summarize_tool_input(&request.tool, &request.input),
+            request.description
+        );
     }
 
     #[test]

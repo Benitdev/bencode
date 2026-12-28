@@ -5,6 +5,7 @@
 //! MCP tools smallest-first into a ~21 KB total schema budget across all
 //! attached servers and silently drops overflowing tools.
 
+use bencode_core::mcp::ATTACHMENT_PATHS;
 use serde_json::{Value, json};
 
 use super::Toolset;
@@ -228,6 +229,7 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
                         "dueDate": s.clone(),
                         "estimatedHours": { "type": "number" },
                         "actualHours": { "type": "number" },
+                        (ATTACHMENT_PATHS): str_list.clone(),
                         "notifiedUsers": str_list.clone(),
                         "customFields": custom_fields_write.clone(),
                     },
@@ -260,6 +262,7 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
                         "estimatedHours": num_or_null.clone(),
                         "actualHours": num_or_null,
                         "comment": s.clone(),
+                        (ATTACHMENT_PATHS): str_list.clone(),
                         "notifiedUsers": str_list.clone(),
                         "customFields": custom_fields_write,
                     },
@@ -289,6 +292,7 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
                     "properties": {
                         "key": s.clone(),
                         "content": s.clone(),
+                        (ATTACHMENT_PATHS): str_list.clone(),
                         "notifiedUsers": str_list.clone(),
                     },
                     "required": ["key", "content"],
@@ -423,7 +427,6 @@ pub(super) fn all_tools() -> Vec<(Toolset, Value)> {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "project": s.clone(),
                         "projects": str_list.clone(),
                         "keyword": s.clone(),
                         "sort": s.clone(),

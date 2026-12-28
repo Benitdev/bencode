@@ -73,6 +73,10 @@ fn inline_config(req: &SpawnRequest, v2: bool) -> Option<(String, String)> {
             } else if launch.name == crate::mcp::BROWSER_SERVER {
                 let name = crate::mcp::BROWSER_TURN_ENV;
                 server["environment"] = serde_json::json!({ (name): format!("{{env:{name}}}") });
+            } else if launch.name == crate::mcp::BACKLOG_SERVER && !v2 {
+                // A minute by default; OpenCode 2 waits for hours.
+                let millis = crate::mcp::BACKLOG_TOOL_TIMEOUT.as_secs() * 1_000;
+                server["timeout"] = serde_json::json!(millis);
             }
             (launch.name.clone(), server)
         })
@@ -318,6 +322,19 @@ mod tests {
                 "environment": { "BENCODE_COMPUTER_TURN": "{env:BENCODE_COMPUTER_TURN}" }
             })
         );
+        // OpenCode 1 gives up on a call after a minute, while a video uploads.
+        req.mcp_servers = vec![crate::mcp::McpLaunch {
+            name: crate::mcp::BACKLOG_SERVER.into(),
+            command: "/bin/bencode".into(),
+            args: vec!["--backlog-mcp".into()],
+        }];
+        let timeout = |v2, at: &str| -> Value {
+            let (_, value) = inline_config(&req, v2).unwrap();
+            let config: Value = serde_json::from_str(&value).unwrap();
+            config.pointer(at).unwrap()["timeout"].clone()
+        };
+        assert_eq!(timeout(false, "/mcp/bencode-backlog"), 600_000);
+        assert!(timeout(true, "/mcp/servers/bencode-backlog").is_null());
     }
 
     #[test]

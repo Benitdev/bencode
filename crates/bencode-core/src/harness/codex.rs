@@ -22,7 +22,7 @@ use crate::harness::patch::EditPatch;
 use crate::harness::probe::AppServer;
 use crate::harness::process::{Launch, LineParser, ProcessSpec, StdinMode};
 use crate::harness::resolver::HarnessResolver;
-use crate::harness::{PermissionPolicy, SpawnRequest, str_field};
+use crate::harness::{PermissionPolicy, SpawnRequest, str_field, with_attached_files};
 
 pub mod session_files;
 mod subagents;
@@ -128,6 +128,10 @@ fn build_args(req: &SpawnRequest) -> Vec<String> {
         } else if launch.name == crate::mcp::BROWSER_SERVER {
             let name = crate::mcp::BROWSER_TURN_ENV;
             args.extend(["-c".into(), format!(r#"{key}.env_vars=["{name}"]"#)]);
+        } else if launch.name == crate::mcp::BACKLOG_SERVER {
+            // A minute by default.
+            let seconds = crate::mcp::BACKLOG_TOOL_TIMEOUT.as_secs();
+            args.extend(["-c".into(), format!("{key}.tool_timeout_sec={seconds}")]);
         }
     }
     args
@@ -867,7 +871,12 @@ impl CodexParser {
             } else {
                 message.to_string()
             };
-            let input = json!({ "server": server, "message": message });
+            let mut input = json!({ "server": server, "message": message });
+            // Codex's message names the tool, not what it is called with.
+            if let Some(arguments) = params.pointer("/_meta/tool_params") {
+                input["arguments"] = arguments.clone();
+            }
+            let description = with_attached_files(description, &input);
             let meta = json!({ "kind": "confirm" });
             self.ask(id, server, description, input, meta, events);
         }
@@ -1495,6 +1504,18 @@ mod tests {
             arg == r#"mcp_servers.bencode-computer.default_tools_approval_mode="approve""#
         }));
         assert!(!args.iter().any(|arg| arg.contains("synthetic-credential")));
+        assert!(!args.iter().any(|arg| arg.contains("tool_timeout_sec")));
+
+        req.mcp_servers = vec![crate::mcp::McpLaunch {
+            name: crate::mcp::BACKLOG_SERVER.into(),
+            command: "/Apps/Ben Code/bencode".into(),
+            args: vec!["--backlog-mcp".into()],
+        }];
+        assert!(
+            build_args(&req)
+                .windows(2)
+                .any(|w| w == ["-c", "mcp_servers.bencode-backlog.tool_timeout_sec=600"])
+        );
     }
 
     #[test]
@@ -1886,6 +1907,29 @@ mod tests {
             json!({ "id": 7, "result": { "action": "decline" } })
         );
         assert_eq!(sent[1]["error"]["code"], METHOD_NOT_FOUND);
+    }
+
+    #[test]
+    fn a_confirmation_names_the_files_the_tool_uploads() {
+        let (mut parser, _) = running(&request("hi"));
+        let events = feed(
+            &mut parser,
+            &[
+                json!({"id":6,"method":"mcpServer/elicitation/request","params":{"serverName":"bencode-backlog","threadId":"th_1","mode":"form","message":"Allow Backlog to comment?","requestedSchema":{"type":"object","properties":{}},"_meta":{"codex_approval_kind":"mcp_tool_call","tool_params":{"key":"PROJ-1","attachmentPaths":["/tmp/shot.png"]}}}}),
+            ],
+        );
+        let [AgentEvent::PermissionRequest(request)] = events.as_slice() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            request.description,
+            "Attach /tmp/shot.png: Allow Backlog to comment?"
+        );
+        // The Digest asks from the input alone.
+        assert!(
+            crate::harness::summarize_tool_input(&request.tool, &request.input)
+                .starts_with("Attach /tmp/shot.png: ")
+        );
     }
 
     #[test]

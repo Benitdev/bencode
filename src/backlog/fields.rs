@@ -84,6 +84,8 @@ pub enum Change {
     EstimatedHours(Option<f64>),
     ActualHours(Option<f64>),
     NotifiedUsers(Vec<i64>),
+    /// Uploaded files (`upload`), added to those the issue has.
+    Attachments(Vec<i64>),
     Comment(String),
     CustomField {
         id: i64,
@@ -108,6 +110,12 @@ impl Change {
                     .collect()
             }
         };
+        // Lists that only add: with nothing to add, nothing is sent.
+        let added = |key: &str, ids: &[i64]| -> Vec<(String, String)> {
+            ids.iter()
+                .map(|id| (key.to_string(), id.to_string()))
+                .collect()
+        };
         match self {
             Self::Summary(s) => vec![("summary".into(), s.clone())],
             Self::Description(d) => vec![("description".into(), d.clone().unwrap_or_default())],
@@ -124,10 +132,8 @@ impl Change {
             Self::DueDate(date) => vec![("dueDate".into(), date.clone().unwrap_or_default())],
             Self::EstimatedHours(h) => vec![("estimatedHours".into(), hours(h))],
             Self::ActualHours(h) => vec![("actualHours".into(), hours(h))],
-            Self::NotifiedUsers(ids) => ids
-                .iter()
-                .map(|id| ("notifiedUserId[]".into(), id.to_string()))
-                .collect(),
+            Self::NotifiedUsers(ids) => added("notifiedUserId[]", ids),
+            Self::Attachments(ids) => added("attachmentId[]", ids),
             Self::Comment(c) => vec![("comment".into(), c.clone())],
             Self::CustomField {
                 id,
@@ -348,6 +354,11 @@ mod tests {
             [pair("estimatedHours", "1.5")]
         );
         assert_eq!(Change::ActualHours(None).form(), [pair("actualHours", "")]);
+        assert_eq!(
+            Change::Attachments(vec![5, 6]).form(),
+            [pair("attachmentId[]", "5"), pair("attachmentId[]", "6")]
+        );
+        assert!(Change::Attachments(Vec::new()).form().is_empty());
         assert_eq!(
             Change::CustomField {
                 id: 10,

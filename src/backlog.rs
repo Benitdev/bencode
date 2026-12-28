@@ -2,7 +2,8 @@
 //! API key (shaped after MonoCode's Jira source, `src-tauri/src/jira.rs`):
 //! the connection, the space's projects and statuses, open issues, one
 //! issue's description and comments, a new comment, changes to its
-//! status and fields (`fields`), and a new issue (`create`).
+//! status and fields (`fields`), a new issue (`create`), and files
+//! attached to any of these (`upload`).
 //!
 //! The space and key live in `backlog-config.json` (owner-only) in
 //! BenCode's data folder. Every call here blocks on `curl`; use the
@@ -24,6 +25,7 @@ mod create;
 mod fields;
 mod images;
 pub mod mcp;
+mod upload;
 
 pub use create::{NewIssue, create, issue_types};
 pub use fields::{
@@ -297,6 +299,11 @@ fn call_raw<K: AsRef<str>, V: AsRef<str>>(
     )
     // curl names the host at most, never the query.
     .map_err(|err| format!("Could not reach Backlog: {err}"))?;
+    answer(response)
+}
+
+/// What Backlog sent back: its JSON, or why it refused.
+fn answer(response: http::Response) -> Result<Value, String> {
     if (200..300).contains(&response.status) {
         if response.body.trim().is_empty() {
             return Ok(Value::Null);
@@ -327,6 +334,7 @@ fn http_error(status: u16, body: &str) -> String {
         (_, Some(message)) => format!("Backlog: {message}"),
         (403, None) => "Backlog denied access".to_string(),
         (404, None) => "Not found on Backlog".to_string(),
+        (413, None) => "Too large for Backlog".to_string(),
         (status, None) => format!("Backlog answered {status}"),
     }
 }
@@ -996,14 +1004,16 @@ pub(super) fn thread_with_options(
 
 /// Adds a comment; returns its URL.
 pub fn post_comment(key: &str, body: &str) -> Result<String, String> {
-    post_comment_with_notifications(key, body, &[])
+    post_comment_with(key, body, &[], &[])
 }
 
-/// Adds a comment, optionally notifying specific user IDs; returns its URL.
-pub(super) fn post_comment_with_notifications(
+/// Adds a comment that notifies users and carries uploaded files
+/// (`upload`), both by id; returns its URL.
+fn post_comment_with(
     key: &str,
     body: &str,
     notified_users: &[i64],
+    attachments: &[i64],
 ) -> Result<String, String> {
     let config = require_config()?;
     let key = require_issue_key(key)?;
@@ -1014,6 +1024,9 @@ pub(super) fn post_comment_with_notifications(
     let mut form = vec![("content".to_string(), body.to_string())];
     for id in notified_users {
         form.push(("notifiedUserId[]".to_string(), id.to_string()));
+    }
+    for id in attachments {
+        form.push(("attachmentId[]".to_string(), id.to_string()));
     }
     let data = call_owned(
         &config,

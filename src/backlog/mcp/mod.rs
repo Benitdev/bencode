@@ -226,8 +226,12 @@ impl Server for Backlog {
             Use backlog_search_issues to list/filter issues (pass includeClosed: true or statuses to \
             include resolved/closed ones), backlog_get_space (activities: true, user: \"me\") for \
             recent user updates, and backlog_get_project to discover a project's members, categories, \
-            milestones, issue types and custom fields. Perform write operations (create, update, \
-            delete, comment, mark read, watch) only when the user asked you to."
+            milestones, issue types and custom fields. Attach local files (screenshots, videos, \
+            logs) by their absolute paths in attachmentPaths of backlog_create_issue, \
+            backlog_update_issue or backlog_add_comment; the text of that issue or comment shows \
+            an attached image with ![image][name.png], or #image(name.png) where the project's \
+            formatting is backlog. Perform write operations (create, update, delete, comment, \
+            attach, mark read, watch) only when the user asked you to."
         }
     }
 
@@ -895,6 +899,38 @@ mod tests {
         assert!(err.contains("backlog_update_issue"), "{err}");
     }
 
+    /// These stop at the disk: no test here may reach the connected space.
+    #[test]
+    fn files_to_attach_are_checked_before_anything_is_sent() {
+        let files = |paths: Value| issues::local_files(&json!({ "attachmentPaths": paths }));
+        assert!(issues::local_files(&json!({})).unwrap().is_empty());
+        assert!(files(json!(null)).unwrap().is_empty());
+        assert!(files(json!([])).unwrap().is_empty());
+
+        let path =
+            std::env::temp_dir().join(format!("bencode-evidence-{}.mp4", std::process::id()));
+        std::fs::write(&path, b"video").unwrap();
+        for given in [json!([path]), json!(path)] {
+            let found = files(given).unwrap();
+            assert_eq!(found.len(), 1);
+            assert!(found[0].name.ends_with(".mp4"));
+            assert_eq!(found[0].size, 5);
+        }
+        // One bad path refuses them all.
+        assert!(files(json!([path, "/nonexistent/shot.png"])).is_err());
+        std::fs::remove_file(&path).unwrap();
+        let err = files(json!([42])).unwrap_err();
+        assert!(err.contains("absolute paths"), "{err}");
+    }
+
+    /// Said, not dropped: the agent would report files nobody can see.
+    #[test]
+    fn a_posted_comment_takes_no_files() {
+        let edit = json!({ "key": "PROJ-1", "attachmentPaths": ["/tmp/shot.png"] });
+        let err = issues::update_comment(&edit).unwrap_err();
+        assert!(err.contains("backlog_add_comment"), "{err}");
+    }
+
     /// Antigravity declares a tool to Gemini only when every property of
     /// its schema says its type: one untyped field hid creating, searching
     /// and updating issues from it.
@@ -1054,6 +1090,19 @@ mod tests {
             !launched.args.iter().any(|a| a.starts_with("--toolsets")),
             "{:?}",
             launched.args
+        );
+        let attaches: Vec<&str> = tools
+            .iter()
+            .filter(|t| t["inputSchema"]["properties"]["attachmentPaths"]["type"] == "array")
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            attaches,
+            [
+                "backlog_create_issue",
+                "backlog_update_issue",
+                "backlog_add_comment",
+            ]
         );
         // Clearable update fields advertise nullable schemas matching the handler.
         let update_tool = tools

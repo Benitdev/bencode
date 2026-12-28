@@ -274,7 +274,8 @@ pub(super) fn list_documents(args: &Value) -> Result<String, String> {
     let config = require_config()?;
     let mut query: Vec<(String, String)> = Vec::new();
 
-    // Resolve one or multiple projects
+    // One or several projects. `project`, as the other tools name it, is
+    // taken though the schema leaves it out to save bytes.
     let mut project_ids: Vec<String> = Vec::new();
     if let Some(single) = string_arg(args, "project") {
         project_ids.push(resolve_project(&single)?.id);

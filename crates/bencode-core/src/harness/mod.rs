@@ -36,6 +36,8 @@ use anyhow::{Result, bail};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::mcp::ATTACHMENT_PATHS;
+
 pub type EventRx = mpsc::UnboundedReceiver<AgentEvent>;
 
 const SUMMARY_MAX_CHARS: usize = 160;
@@ -382,10 +384,56 @@ pub fn format_path_summary(first: &str, total: usize) -> String {
     }
 }
 
+/// `summary` behind the local files a call uploads ([`ATTACHMENT_PATHS`]),
+/// each named whole. An approval is this one line: what would leave the
+/// machine must be on it, whatever else is cut short.
+pub(crate) fn with_attached_files(summary: String, input: &Value) -> String {
+    let paths = attached_files(input);
+    if paths.is_empty() {
+        return summary;
+    }
+    format!("Attach {}: {summary}", paths.join(", "))
+}
+
+/// The paths under [`ATTACHMENT_PATHS`], at any depth: an agent may wrap an
+/// MCP tool's arguments in its own, as JSON or as the text of it
+/// (Antigravity's `call_mcp_tool` has been seen with both).
+pub(crate) fn attached_files(input: &Value) -> Vec<String> {
+    fn collect(value: &Value, paths: &mut Vec<String>) {
+        match value {
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    match value {
+                        Value::Array(items) if key == ATTACHMENT_PATHS => {
+                            paths.extend(items.iter().filter_map(Value::as_str).map(String::from));
+                        }
+                        Value::String(path) if key == ATTACHMENT_PATHS => paths.push(path.clone()),
+                        nested => collect(nested, paths),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, paths)),
+            Value::String(text) if text.contains(ATTACHMENT_PATHS) => {
+                if let Ok(nested) = serde_json::from_str::<Value>(text) {
+                    collect(&nested, paths);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut paths = Vec::new();
+    collect(input, &mut paths);
+    paths
+}
+
 /// One-line, human-readable summary of a tool call for transcripts and approval
 /// prompts. File paths are kept whole so clicking a transcript chip can open
 /// them even when a worktree path is longer than [`SUMMARY_MAX_CHARS`].
 pub fn summarize_tool_input(tool: &str, input: &Value) -> String {
+    with_attached_files(input_line(tool, input), input)
+}
+
+fn input_line(tool: &str, input: &Value) -> String {
     if let Some(command) = str_field(input, "command") {
         return truncate_chars(command, SUMMARY_MAX_CHARS);
     }
@@ -525,6 +573,42 @@ mod tests {
                 &json!({ "changes": [{ "path": "/repo/a.rs" }, { "path": "/repo/b.rs" }] })
             ),
             "/repo/a.rs (+1)"
+        );
+    }
+
+    #[test]
+    fn files_a_call_uploads_are_named_whole_ahead_of_the_rest() {
+        let long_path = format!("/Users/dev/{}/demo.mp4", "segment/".repeat(25));
+        // The description alone used to stand for the whole call.
+        assert_eq!(
+            summarize_tool_input(
+                "mcp__bencode-backlog__backlog_create_issue",
+                &json!({
+                    "description": "It fails.",
+                    "attachmentPaths": ["/tmp/shot.png", long_path],
+                })
+            ),
+            format!("Attach /tmp/shot.png, {long_path}: It fails.")
+        );
+        // Wrapped arguments, or a lone path where a list is asked for.
+        for arguments in [
+            json!({ "attachmentPaths": "/tmp/shot.png" }),
+            json!(r#"{"key":"PROJ-1","attachmentPaths":["/tmp/shot.png"]}"#),
+            json!([{ "attachmentPaths": ["/tmp/shot.png"] }]),
+        ] {
+            assert_eq!(
+                summarize_tool_input("tool", &json!({ "query": "x", "Arguments": arguments })),
+                "Attach /tmp/shot.png: x"
+            );
+        }
+        // Text that only mentions the name is text.
+        assert_eq!(
+            summarize_tool_input("Grep", &json!({ "pattern": "attachmentPaths" })),
+            "attachmentPaths"
+        );
+        assert_eq!(
+            summarize_tool_input("tool", &json!({ "query": "x", "attachmentPaths": [] })),
+            "x"
         );
     }
 

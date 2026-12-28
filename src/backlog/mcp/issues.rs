@@ -1,8 +1,11 @@
 //! Issue tools for `bencode --backlog-mcp`: rich search & count, full issue
 //! details (custom fields, attachments, related issues, paginated comments),
-//! create, update, delete, comments, attachment download, and related issues.
+//! create, update, delete, comments, attachments both ways, and related issues.
+
+use std::time::Instant;
 
 use base64::Engine as _;
+use bencode_core::mcp::ATTACHMENT_PATHS;
 use serde_json::Value;
 
 use super::{
@@ -11,7 +14,8 @@ use super::{
     project_custom_fields, project_users, resolve_issue_id, resolve_project, short_day,
     space_users, status_choices, string_arg,
 };
-use crate::backlog::fields::{Change, IssueFields, Named as FieldChoice, parse_named};
+use crate::backlog::fields::{Attachment, Change, IssueFields, Named as FieldChoice, parse_named};
+use crate::backlog::upload::{self, LocalFile};
 use crate::backlog::{
     self, CLOSED_STATUS, Config, NewIssue, PAGE, call, call_owned, catalog, images, issue_types,
     options, parse_issues, require_config, require_issue_key, text,
@@ -454,6 +458,7 @@ pub(super) fn create_issue(args: &Value) -> Result<String, String> {
             backlog_update_issue once it exists"
         ));
     }
+    let files = local_files(args)?;
     let config = require_config()?;
     let project = resolve_project(&project_key)?;
     let types = issue_types(&project.id)?;
@@ -472,36 +477,44 @@ pub(super) fn create_issue(args: &Value) -> Result<String, String> {
         obj.remove("description");
         obj.remove("issueType");
     }
+    let mut changes = build_changes(&change_args, &ctx, Some(&config))?;
+    let attached = upload_files(&config, &files)?;
+    changes.push(Change::Attachments(ids(&attached)));
     let issue = NewIssue {
         project_id: project.id,
         summary,
         description: string_arg(args, "description"),
         issue_type,
-        fields: build_changes(&change_args, &ctx, Some(&config))?,
+        fields: changes,
     };
     let (item, fields) = backlog::create(&issue)?;
     Ok(format!(
-        "Created {}: {}\n{}",
+        "Created {}: {}\n{}{}",
         item.identifier,
         item.url,
-        field_lines(&item, &fields)
+        field_lines(&item, &fields),
+        attached_line(&attached)
     ))
 }
 
 pub(super) fn update_issue(args: &Value) -> Result<String, String> {
     let key = key_arg(args)?;
+    let files = local_files(args)?;
     let config = require_config()?;
     let item = backlog::issue(&key, &config.space)?;
     let ctx = load_issue_context(&config, &item.container_id, args, true)?;
-    let changes = build_changes(args, &ctx, Some(&config))?;
-    if changes.is_empty() {
+    let mut changes = build_changes(args, &ctx, Some(&config))?;
+    if changes.is_empty() && files.is_empty() {
         return Err("Name at least one field to change".into());
     }
+    let attached = upload_files(&config, &files)?;
+    changes.push(Change::Attachments(ids(&attached)));
     let (item, fields) = backlog::update_all(&key, &changes)?;
     Ok(format!(
-        "Updated {}.\n{}",
+        "Updated {}.\n{}{}",
         item.identifier,
-        field_lines(&item, &fields)
+        field_lines(&item, &fields),
+        attached_line(&attached)
     ))
 }
 
@@ -561,22 +574,90 @@ fn load_issue_context(
 
 pub(super) fn add_comment(args: &Value) -> Result<String, String> {
     let key = key_arg(args)?;
-    let content = args["content"].as_str().unwrap_or_default();
+    // All checked before a file is uploaded for a comment Backlog refuses.
+    require_issue_key(&key)?;
+    let content = string_arg(args, "content").ok_or("Comment cannot be empty")?;
+    let files = local_files(args)?;
+    let config = require_config()?;
     let notified = match args.get("notifiedUsers").filter(|v| !v.is_null()) {
         Some(wanted) => {
-            let config = require_config()?;
             let item = backlog::issue(&key, &config.space)?;
             let users = project_users(&config, &item.container_id)?;
             pick_many_users(&users, config.user_id, wanted)?
         }
         None => Vec::new(),
     };
-    let url = backlog::post_comment_with_notifications(&key, content, &notified)?;
-    Ok(format!("Commented on {key}: {url}"))
+    let attached = upload_files(&config, &files)?;
+    let url = backlog::post_comment_with(&key, &content, &notified, &ids(&attached))?;
+    Ok(format!(
+        "Commented on {key}: {url}{}",
+        attached_line(&attached)
+    ))
+}
+
+/// The files `attachmentPaths` names, each checked on disk: nothing is sent
+/// while one of them is missing.
+pub(super) fn local_files(args: &Value) -> Result<Vec<LocalFile>, String> {
+    let paths = match args.get(ATTACHMENT_PATHS) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(paths)) => paths.as_slice(),
+        Some(path) => std::slice::from_ref(path),
+    };
+    paths
+        .iter()
+        .map(|path| {
+            let path = path.as_str().ok_or_else(|| {
+                format!("{ATTACHMENT_PATHS} takes the absolute paths of local files, not {path}")
+            })?;
+            LocalFile::open(path)
+        })
+        .collect()
+}
+
+/// Uploads `files` for the request that attaches them. The first to fail
+/// ends the call before that request, so trying again repeats nothing.
+fn upload_files(config: &Config, files: &[LocalFile]) -> Result<Vec<Attachment>, String> {
+    let started = Instant::now();
+    files
+        .iter()
+        .map(|file| {
+            let left = upload::UPLOADS_TIMEOUT.saturating_sub(started.elapsed());
+            upload::upload(config, file, left).map_err(|err| {
+                format!(
+                    "Nothing was created or changed: {} ({}) did not upload. {err}",
+                    file.name,
+                    format_bytes(file.size)
+                )
+            })
+        })
+        .collect()
+}
+
+fn ids(files: &[Attachment]) -> Vec<i64> {
+    files.iter().map(|file| file.id).collect()
+}
+
+/// "Attached: shot.png (120.0 KB), demo.mp4 (3.4 MB)", on a line of its own.
+fn attached_line(files: &[Attachment]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let files: Vec<String> = files
+        .iter()
+        .map(|file| format!("{} ({})", file.name, format_bytes(file.size)))
+        .collect();
+    format!("\nAttached: {}", files.join(", "))
 }
 
 pub(super) fn update_comment(args: &Value) -> Result<String, String> {
     let key = key_arg(args)?;
+    if args.get(ATTACHMENT_PATHS).is_some_and(|v| !v.is_null()) {
+        return Err(
+            "Backlog cannot add files to a posted comment; attach them to a new one with \
+            backlog_add_comment"
+                .into(),
+        );
+    }
     let comment_id = i64_arg(args, "commentId")
         .ok_or("Give the numeric commentId to edit (from backlog_get_issue with comments: true)")?;
     let content = args["content"].as_str().unwrap_or_default();
