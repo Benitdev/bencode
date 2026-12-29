@@ -1,7 +1,7 @@
 //! Kit owns the editable document, key handling, IME, layout and undo stack.
 //! A read-only snapshot feeds the app's save, preview and definition APIs.
-use super::{Buffer, EditorEvent, InlayHint, Selection, keys, layout, syntax};
-use crate::theme::{ActiveTheme, TextSize};
+use super::{Buffer, EditorEvent, InlayHint, Selection, highlight, keys, layout, lexer, syntax};
+use crate::theme::{ActiveTheme, Syntax, TextSize};
 use gpui::component::input::{
     Editor, EditorState, GutterStyle, InputEvent, TextDecoration, TextDecorationCollection,
 };
@@ -21,6 +21,8 @@ pub struct FileEditor {
     coloring: Option<Task<()>>,
     folds: Vec<(usize, usize)>,
     reload: bool,
+    /// The colors the highlighter was made with.
+    colors: Syntax,
     origin: std::rc::Rc<std::cell::Cell<gpui::Point<gpui::Pixels>>>,
 }
 
@@ -38,15 +40,18 @@ impl FileEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let colors = cx.theme().colors.syntax.clone();
         let state = cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut state = EditorState::new(window, cx)
                 .language(language)
                 .line_number(true)
                 .folding(true)
                 .smart_indent(true)
                 .searchable(true)
                 .soft_wrap(false)
-                .default_value(text.to_owned())
+                .default_value(text.to_owned());
+            state.set_highlighter_factory(highlight::factory(colors.clone()), cx);
+            state
         });
         let decorations = state.update(cx, |state, cx| {
             state.create_decorations_collection(vec![], cx)
@@ -83,6 +88,7 @@ impl FileEditor {
             coloring: None,
             folds: vec![],
             reload: false,
+            colors,
             origin: Default::default(),
         };
         editor.highlight(cx);
@@ -201,11 +207,7 @@ impl FileEditor {
         if state.is_composing() || !state.is_editable() {
             return;
         }
-        let marker = match state.language_name().as_str() {
-            "bash" | "python" | "yaml" | "toml" => "#",
-            "sql" => "--",
-            _ => "//",
-        };
+        let marker = lexer::lang(&state.language_name()).map_or("//", |lang| lang.marker);
         let mut selections = state.selections();
         let buffer = &self.buffer;
         let text = buffer.text();
@@ -327,6 +329,12 @@ impl Render for FileEditor {
             });
             self.reload = false;
             self.highlight(cx);
+        }
+        if self.colors != cx.theme().colors.syntax {
+            self.colors = cx.theme().colors.syntax.clone();
+            let factory = highlight::factory(self.colors.clone());
+            self.state
+                .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
         }
         let state = self.state.read(cx);
         let origin = self.origin.clone();

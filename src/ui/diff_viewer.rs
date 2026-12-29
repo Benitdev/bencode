@@ -15,7 +15,7 @@ use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
 use bencode_ui::files::FileIcon;
 use bencode_ui::forms::{code_highlights, json_highlights};
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
-use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
+use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize, Theme};
 use bencode_ui::typography::Ellipsis;
 use gpui::component::diff::{Diff, DiffFile, DiffMode, DiffState};
 use gpui::{
@@ -223,10 +223,19 @@ fn rows_widest_line(rows: &[DocRow]) -> usize {
         .unwrap_or(0)
 }
 
+/// BenCode's own colors for Kit's diff, which ships without grammars.
+fn review_highlighter(
+    colors: bencode_ui::theme::Syntax,
+) -> impl Fn(&str, &str) -> Vec<(Range<usize>, HighlightStyle)> + Send + Sync + 'static {
+    move |language, source| bencode_ui::editor::source_highlights(language, source, &colors)
+}
+
 /// One review tab's files, which of them are open, and the list showing them.
 pub struct DiffDoc {
     review: Option<gpui::Entity<DiffState>>,
     review_observer: Option<gpui::Subscription>,
+    /// Colors the review's code again when the theme changes.
+    review_colors: Option<gpui::Subscription>,
     pub files: Vec<DocFile>,
     pub status: DocStatus,
     open: HashSet<String>,
@@ -277,7 +286,25 @@ impl DiffDoc {
         self.widest_lines.clear();
         self.side_scroll.clear();
         let mode = self.mode();
-        let review = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
+        let mut colors = cx.theme().colors.syntax.clone();
+        let review = cx.new(|cx| {
+            DiffState::new(files, cx)
+                .with_mode(mode)
+                .with_syntax_highlighter(review_highlighter(colors.clone()))
+        });
+        let shown = review.downgrade();
+        self.review_colors = Some(cx.observe_global::<Theme>(move |cx| {
+            if colors == cx.theme().colors.syntax {
+                return;
+            }
+            colors = cx.theme().colors.syntax.clone();
+            let highlighter = review_highlighter(colors.clone());
+            if let Some(review) = shown.upgrade() {
+                review.update(cx, |state, cx| {
+                    state.set_syntax_highlighter(highlighter, cx)
+                });
+            }
+        }));
         self.review = Some(review.clone());
         self.review_observer = None;
         self.status = DocStatus::Ready;
@@ -353,6 +380,7 @@ impl DiffDoc {
         Self {
             review: None,
             review_observer: None,
+            review_colors: None,
             files: Vec::new(),
             status: DocStatus::Loading,
             open: HashSet::new(),
@@ -1066,6 +1094,7 @@ impl BenCodeApp {
                     Ok(Loaded::Custom(files)) => {
                         doc.review = None;
                         doc.review_observer = None;
+                        doc.review_colors = None;
                         let kept: Vec<&Picture> = doc_pictures(&files).collect();
                         release_pictures(doc_pictures(&doc.files), &kept, cx);
                         let rows_changed = match changed_files(&doc.files, &files) {

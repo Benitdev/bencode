@@ -80,6 +80,7 @@ impl ActiveTheme for App {
 impl Theme {
     pub(crate) fn init(cx: &mut App) {
         gpui::init(cx);
+        crate::editor::init_languages(cx);
         cx.set_global(Theme {
             mode: Mode::Light,
             high_contrast: false,
