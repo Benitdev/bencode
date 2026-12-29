@@ -5,6 +5,7 @@ pub mod csv_preview;
 mod disk_sync;
 mod external;
 pub mod files;
+mod html_preview;
 pub mod open_files;
 mod preview;
 mod view;
@@ -38,6 +39,7 @@ pub struct EditorHandle {
     pub disk_hash: u64,
     preview: std::cell::RefCell<Option<preview::PreviewCache>>,
     csv_preview: std::cell::RefCell<Option<csv_preview::CsvPreviewCache>>,
+    html_preview: std::cell::RefCell<Option<html_preview::HtmlPreview>>,
     _changes: Subscription,
     _selection: Subscription,
 }
@@ -505,6 +507,7 @@ impl BenCodeApp {
             disk_hash: disk_sync::content_hash(text),
             preview: Default::default(),
             csv_preview: Default::default(),
+            html_preview: Default::default(),
             _changes: changes,
             _selection: selection,
         }

@@ -60,6 +60,9 @@ impl BenCodeApp {
                 if is_csv_path(&file.path) {
                     return self.render_csv_preview(&file.path, &file.handle, cx);
                 }
+                if file.handle.previews_html() {
+                    return self.render_html_preview(&file.handle);
+                }
             }
             // ⌘-click: the editor places the caret, then the caret's
             // observer goes to the definition (`app/go_to_definition.rs`).
@@ -135,6 +138,9 @@ impl BenCodeApp {
         let active = self.shown_file();
         let active_path = active.map(|f| f.path.clone());
         let is_dirty = active.is_some_and(|f| f.is_dirty());
+        let shows_page = active.is_some_and(|f| {
+            f.handle.previews_html() && self.file_view_mode(&f.path) == FileViewMode::Preview
+        });
         let cursor = active.map(|file| {
             let (line, col) = file.handle.entity.read(cx).position();
             (line, col, file.line_count())
@@ -197,13 +203,34 @@ impl BenCodeApp {
                                 .text_color(cx.theme().colors.warning)
                                 .child(message.to_string())
                         }))
-                        .child(Badge::new(detect_language(&path)))
-                        .child(
-                            div()
-                                .text_size(theme.text_size(TextSize::Xs))
-                                .text_color(colors.fg_subtle)
-                                .child(format!("Ln {line}, Col {col} ({lines} lines)")),
-                        )
+                        .when(!shows_page, |el| {
+                            el.child(Badge::new(detect_language(&path)))
+                        })
+                        // A page has no caret, and shows the file as saved.
+                        .when(!shows_page || is_dirty, |el| {
+                            el.child(
+                                div()
+                                    .text_size(theme.text_size(TextSize::Xs))
+                                    .text_color(colors.fg_subtle)
+                                    .child(if shows_page {
+                                        "Save to update".to_string()
+                                    } else {
+                                        format!("Ln {line}, Col {col} ({lines} lines)")
+                                    }),
+                            )
+                        })
+                        .when(shows_page && !is_dirty, |el| {
+                            let page = path.clone();
+                            el.child(
+                                IconButton::new("editor-reload-preview", IconName::RefreshCw)
+                                    .size(ControlSize::Sm)
+                                    .variant(ButtonVariant::Ghost)
+                                    .tooltip("Reload preview")
+                                    .on_click(cx.listener(move |this, _, _, _| {
+                                        this.reload_html_preview(&page);
+                                    })),
+                            )
+                        })
                         .child({
                             let history = path.clone();
                             IconButton::new("editor-file-history", IconName::History)
@@ -244,7 +271,7 @@ impl BenCodeApp {
             })
     }
 
-    /// Preview / Source toggle for markdown and CSV/TSV files.
+    /// Preview / Source toggle for markdown, CSV/TSV and HTML files.
     fn view_mode_toggle(&self, path: &str, cx: &Context<Self>) -> Option<AnyElement> {
         if !is_previewable_path(path) {
             return None;

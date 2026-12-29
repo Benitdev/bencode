@@ -7,7 +7,9 @@
 #![allow(unexpected_cfgs)]
 
 use std::cell::RefCell;
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 
 use anyhow::{Result, anyhow};
 use block::ConcreteBlock;
@@ -50,6 +52,51 @@ unsafe fn ns_url_string(ns_url: Id) -> Option<String> {
         }
         let text = CStr::from_ptr(utf8).to_string_lossy();
         (!text.is_empty()).then(|| text.into_owned())
+    }
+}
+
+/// Shows a local file that may use what is below `root`. A plain load of its
+/// address, which is all wry offers, does not say what WebKit may read.
+pub fn load_file(view: &wry::WebView, file: &Path, root: &Path) -> Result<()> {
+    let webview = view.webview();
+    let webview: Id = &*webview as *const _ as Id;
+    unsafe {
+        let (file, root) = (file_url(file)?, file_url(root)?);
+        let _: Id = msg_send![webview, loadFileURL: file allowingReadAccessToURL: root];
+    }
+    Ok(())
+}
+
+/// Whether the view's page is `file`, at any anchor of it.
+pub fn shows_file(view: &wry::WebView, file: &Path) -> bool {
+    let webview = view.webview();
+    let webview: Id = &*webview as *const _ as Id;
+    unsafe {
+        let shown: Id = msg_send![webview, URL];
+        let Ok(file) = file_url(file) else {
+            return false;
+        };
+        if shown.is_null() {
+            return false;
+        }
+        let is_file: BOOL = msg_send![shown, isFileURL];
+        let (shown, file): (Id, Id) = (msg_send![shown, path], msg_send![file, path]);
+        if is_file == NO || shown.is_null() {
+            return false;
+        }
+        let same: BOOL = msg_send![shown, isEqualToString: file];
+        same != NO
+    }
+}
+
+unsafe fn file_url(path: &Path) -> Result<Id> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    unsafe {
+        let name: Id = msg_send![class!(NSString), stringWithUTF8String: path.as_ptr()];
+        if name.is_null() {
+            return Err(anyhow!("the path is not valid text"));
+        }
+        Ok(msg_send![class!(NSURL), fileURLWithPath: name])
     }
 }
 
