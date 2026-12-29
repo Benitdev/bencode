@@ -31,7 +31,7 @@ use crate::app::{BenCodeApp, now_ms};
 use crate::db::{Block, SessionRow};
 use crate::harness::HarnessKind;
 use crate::harness::accounts::supports_accounts;
-use crate::rate_limits::RateLimitProvider;
+use crate::rate_limits::{RateLimitProvider, exhausted_window_reset_at};
 use crate::ui::HarnessIcon;
 use crate::ui::app_callback::app_callback;
 use crate::ui::buttons::with_tooltip;
@@ -565,6 +565,65 @@ impl BenCodeApp {
         };
         if store_limit(&mut session.blocks, limit) {
             self.persist_session(session_id);
+        }
+    }
+
+    /// Looks up when `session_id`'s limit lifts if Codex did not say: a Team
+    /// plan goes on with the workspace's credits once a window is used up,
+    /// and then only says that those are out.
+    pub(crate) fn find_codex_limit_reset(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        let Some(session) = self.sessions.iter().find(|s| s.id == session_id) else {
+            return;
+        };
+        let unknown = self
+            .thread(session_id)
+            .and_then(|thread| thread.usage_limit)
+            .is_some_and(|limit| limit.resets_at.is_none());
+        // A machine's accounts are its own.
+        if !unknown
+            || session.harness != HarnessKind::Codex.id()
+            || crate::remote::route(&session.cwd).is_some()
+        {
+            return;
+        }
+        let account_id = self.session_account_id(session);
+        // What was read last first: a new read may no longer have windows.
+        self.fill_codex_limit_resets(&account_id, cx);
+        self.load_rate_limits(RateLimitProvider::Codex, &account_id, true, cx);
+    }
+
+    /// Gives the account's threads stopped by a limit without a reset time
+    /// the one of its used-up window, if its usage shows one.
+    pub(crate) fn fill_codex_limit_resets(&mut self, account_id: &str, cx: &mut Context<Self>) {
+        let now = now_ms();
+        let Some(resets_at) = self
+            .usage_data
+            .read(cx)
+            .cached(RateLimitProvider::Codex, account_id)
+            .and_then(exhausted_window_reset_at)
+            .filter(|at| *at > now)
+        else {
+            return;
+        };
+        let stopped: Vec<(String, UsageLimit)> = self
+            .sessions
+            .iter()
+            .filter(|s| {
+                s.harness == HarnessKind::Codex.id()
+                    && crate::remote::route(&s.cwd).is_none()
+                    && self.session_account_id(s) == account_id
+            })
+            .filter_map(|s| Some((s.id.clone(), self.thread(&s.id)?.usage_limit?)))
+            .filter(|(_, limit)| limit.resets_at.is_none())
+            .collect();
+        for (id, limit) in stopped {
+            let limit = UsageLimit {
+                resets_at: Some(resets_at),
+                ..limit
+            };
+            self.thread_mut(&id).usage_limit = Some(limit);
+            self.save_usage_limit(&id, Some(limit));
+            cx.notify();
         }
     }
 

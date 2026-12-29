@@ -14,7 +14,8 @@ mod opencode;
 use serde_json::Value;
 
 pub use account_status::{
-    AccountStatus, AccountTone, account_status, best_alternative, needs_provider_login,
+    AccountStatus, AccountTone, account_status, best_alternative, exhausted_window_reset_at,
+    needs_provider_login,
 };
 
 use crate::harness::accounts::AccountProfile;

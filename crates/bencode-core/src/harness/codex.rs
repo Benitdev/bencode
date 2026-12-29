@@ -241,6 +241,8 @@ pub struct CodexParser {
     last_error: Option<String>,
     /// `UsageLimited` was sent for this turn.
     limited: bool,
+    /// When the account's used-up limits lift (epoch ms), as last reported.
+    spent_until: Option<i64>,
     replies: Vec<String>,
 }
 
@@ -278,6 +280,7 @@ impl CodexParser {
             last_usage_total: None,
             last_error: None,
             limited: false,
+            spent_until: None,
             replies: Vec::new(),
         }
     }
@@ -483,6 +486,8 @@ impl CodexParser {
             && let Some(resets_at) = usage_limit_reset(message, error_info, &jiff::Zoned::now())
         {
             self.limited = true;
+            // A plan that goes on with credits says only that those are out.
+            let resets_at = resets_at.or(self.spent_until);
             events.push(AgentEvent::UsageLimited { resets_at });
         }
     }
@@ -581,6 +586,12 @@ impl CodexParser {
                 events.push(AgentEvent::Tasks(tasks));
             }
             "thread/tokenUsage/updated" => self.on_token_usage(params, events),
+            "account/rateLimits/updated" => {
+                // One without windows (the credits') takes nothing back.
+                if let Some(spent_until) = params.get("rateLimits").and_then(spent_until) {
+                    self.spent_until = spent_until;
+                }
+            }
             "thread/compacted" => events.push(AgentEvent::Compacted { tokens_after: None }),
             "error" => {
                 if params.get("willRetry") != Some(&Value::Bool(true)) {
@@ -1354,6 +1365,28 @@ fn usage_limit_reset(
     Some(at.and_then(|at| reset_time(at, now)))
 }
 
+/// When the used-up windows of a rate limit snapshot lift (epoch ms): the
+/// later one when both are spent, `Some(None)` when neither is. `None` for a
+/// snapshot without windows.
+fn spent_until(limits: &Value) -> Option<Option<i64>> {
+    let windows: Vec<&Value> = ["primary", "secondary"]
+        .iter()
+        .filter_map(|key| limits.get(key).filter(|window| window.is_object()))
+        .collect();
+    (!windows.is_empty()).then(|| {
+        windows
+            .into_iter()
+            .filter(|window| {
+                window
+                    .get("usedPercent")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|used| used >= 100.0)
+            })
+            .filter_map(|window| window.get("resetsAt")?.as_i64()?.checked_mul(1000))
+            .max()
+    })
+}
+
 /// How long past a reset said as a time of day it still means today's.
 const RESET_SLACK: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 
@@ -2020,6 +2053,42 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn running_out_of_credits_names_the_reset_of_the_used_up_window() {
+        let limits = |session: i64, weekly: i64| {
+            json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+                "limitId":"codex",
+                "primary":{"usedPercent":session,"windowDurationMins":300,"resetsAt":1798533000},
+                "secondary":{"usedPercent":weekly,"windowDurationMins":10080,"resetsAt":1799119000}}}})
+        };
+        let credits = json!({"method":"account/rateLimits/updated","params":{"rateLimits":{
+            "limitId":"premium","primary":null,"secondary":null,
+            "rateLimitReachedType":"workspace_owner_credits_depleted"}}});
+        let error = json!({"method":"error","params":{"error":{
+            "message":"Your workspace is out of credits. Add credits to continue.",
+            "codexErrorInfo":"usageLimitExceeded"},"willRetry":false}});
+        let reset = |updates: &[Value]| {
+            let (mut parser, _) = running(&request("hi"));
+            feed(&mut parser, updates);
+            feed(&mut parser, std::slice::from_ref(&error))
+                .into_iter()
+                .find_map(|event| match event {
+                    AgentEvent::UsageLimited { resets_at } => Some(resets_at),
+                    _ => None,
+                })
+                .expect("a usage limit")
+        };
+        assert_eq!(
+            reset(&[limits(99, 16), limits(100, 16), credits.clone()]),
+            Some(1_798_533_000_000)
+        );
+        // Both spent: the later one.
+        assert_eq!(reset(&[limits(100, 100)]), Some(1_799_119_000_000));
+        // Room left, or nothing known: the credits alone are out.
+        assert_eq!(reset(&[limits(100, 16), limits(3, 16)]), None);
+        assert_eq!(reset(std::slice::from_ref(&credits)), None);
     }
 
     #[test]

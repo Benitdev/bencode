@@ -1670,6 +1670,7 @@ impl BenCodeApp {
         }
         self.sync_in_flight();
         if run.remote.is_none() {
+            self.find_codex_limit_reset(session_id, cx);
             // The turn spent the account's usage (a remote one, its machine's).
             self.reload_turn_usage(session_id, cx);
         }

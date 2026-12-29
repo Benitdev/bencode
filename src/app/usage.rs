@@ -200,6 +200,9 @@ impl BenCodeApp {
                     data.pending.remove(&key);
                     cx.notify();
                 });
+                if provider == RateLimitProvider::Codex {
+                    app.fill_codex_limit_resets(&key.1, cx);
+                }
             });
             if let Err(err) = landed {
                 log::debug!("usage after app drop: {err:#}");
