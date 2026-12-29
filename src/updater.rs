@@ -372,24 +372,42 @@ fn run(program: &str, args: impl FnOnce(&mut Command) -> &mut Command) -> Result
     Ok(())
 }
 
+/// `sh` waiting for process `$1` to end, then opening bundle `$2` with `$3`.
+/// macOS lists an app for some milliseconds after its process is gone; opened
+/// then, it sends the dead process a "reopen" and `open` fails with -600
+/// (procNotFound). So it waits a little, and tries again when that fails.
+const RELAUNCH: &str = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
+for try in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 0.5
+  "$3" "$2" && exit 0
+  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ) WARN  relaunch] BenCode did not reopen (try $try of 10)" >&2
+done
+exit 1"#;
+
 /// Opens `bundle` once this process has exited (MonoCode `relaunch`); the
 /// caller quits right after.
 pub fn relaunch(bundle: &Path) -> Result<()> {
-    use std::os::unix::process::CommandExt as _;
-    Command::new("/bin/sh")
-        .arg("-c")
-        .arg(r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open "$2""#)
-        .arg("bencode-relaunch")
-        .arg(std::process::id().to_string())
-        .arg(bundle)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Its own group, so it outlives BenCode's.
-        .process_group(0)
+    let log = crate::logging::app_log().map_or_else(Stdio::null, Stdio::from);
+    relaunch_command(std::process::id(), bundle, Path::new("/usr/bin/open"))
+        .stderr(log)
         .spawn()
         .context("could not schedule the restart")?;
     Ok(())
+}
+
+fn relaunch_command(pid: u32, bundle: &Path, open: &Path) -> Command {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", RELAUNCH, "bencode-relaunch"])
+        .arg(pid.to_string())
+        .arg(bundle)
+        .arg(open)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // Its own group, so it outlives BenCode's.
+        .process_group(0);
+    command
 }
 
 /// MonoCode `rememberInstalledUpdate`: the next launch says "Updated to".
@@ -513,5 +531,34 @@ mod tests {
         assert_eq!(progress.percent(), Some(25));
         progress.downloaded.store(500, Ordering::Relaxed);
         assert_eq!(progress.percent(), Some(100));
+    }
+
+    #[test]
+    fn a_restart_macos_refuses_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("bencode-relaunch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (open, calls) = (dir.join("open"), dir.join("calls"));
+        // Fails once, as `open` does while macOS still lists the old app.
+        let script = format!(
+            "#!/bin/sh\necho \"$1\" >> '{0}'\n[ $(wc -l < '{0}') -ge 2 ]\n",
+            calls.display()
+        );
+        std::fs::write(&open, script).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut ended = Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = ended.id();
+        ended.wait().unwrap();
+
+        let output = relaunch_command(pid, Path::new("/Apps/Ben Code.app"), &open)
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        let opened = std::fs::read_to_string(&calls).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(output.status.success());
+        assert_eq!(opened, "/Apps/Ben Code.app\n/Apps/Ben Code.app\n");
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(log.contains("did not reopen (try 1 of 10)"), "{log}");
     }
 }

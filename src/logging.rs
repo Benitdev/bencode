@@ -48,6 +48,11 @@ pub fn init_file(name: &str) {
     install_panic_hook();
 }
 
+/// The app's log file, for a helper that outlives this process to write to.
+pub fn app_log() -> Option<File> {
+    crate::storage::logs_dir().and_then(|dir| open_log(&dir, LOG_FILE, OLD_LOG_FILE))
+}
+
 /// The log file for appending, after rotating one that grew too large.
 fn open_log(dir: &Path, name: &str, old_name: &str) -> Option<File> {
     if let Err(err) = fs::create_dir_all(dir) {
