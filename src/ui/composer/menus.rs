@@ -27,6 +27,8 @@ pub struct MenuState {
     pub access_automation: bool,
     /// Active provider tab of the model picker.
     pub model_tab: ModelTab,
+    /// The next pick opens a separate thread with the conversation so far.
+    pub model_fork: bool,
     /// Model hovered or highlighted in the picker; its row shows its effort.
     pub model_hovered: Option<String>,
     /// The menu open from the model picker's bottom bar.
@@ -72,6 +74,7 @@ impl MenuState {
             access_index: 0,
             access_automation: false,
             model_tab: ModelTab::default(),
+            model_fork: false,
             model_hovered: None,
             model_footer_menu: None,
             model_footer_index: 0,

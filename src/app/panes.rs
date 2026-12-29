@@ -22,6 +22,11 @@ use crate::ui::layout::{
 /// Suffix for session ids, so two sessions made in one millisecond differ.
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 
+pub(super) fn next_session_id(now: i64) -> String {
+    let seq = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+    format!("bencode-{now}-{seq}")
+}
+
 /// Removes `harness`'s own files for `session` off the UI thread.
 fn purge_cli_session(harness: String, session: String, cx: &mut Context<BenCodeApp>) {
     cx.background_executor()
@@ -672,8 +677,7 @@ impl BenCodeApp {
     /// Creates and persists a new session row with the welcome block.
     pub fn create_session_row(&mut self, cwd: &str, cx: &gpui::App) -> String {
         let now = now_ms();
-        let seq = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        let id = format!("bencode-{now}-{seq}");
+        let id = next_session_id(now);
         // Derive the harness from the `harness:model` key directly so a new
         // thread opened before live model catalogs finish probing (or on a
         // model outside the built-in seeds) never falls back to Claude.

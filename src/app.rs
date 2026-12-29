@@ -80,6 +80,7 @@ mod surfaces;
 mod tab_history;
 mod tab_scope;
 pub mod task_list;
+pub(crate) mod thread_fork;
 pub mod thread_state;
 pub mod thread_sweep;
 pub mod transfer;
@@ -1399,6 +1400,7 @@ impl BenCodeApp {
             }
             if model_input.read(cx).focus_handle(cx).is_focused(window) {
                 let handled = weak_app.update(cx, |this, cx| match key {
+                    "tab" => this.toggle_model_fork(cx),
                     "up" => {
                         this.move_model_picker(-1, cx);
                         true

@@ -22,11 +22,20 @@ impl BenCodeApp {
         if self.is_bot_session(&session.id) || self.is_agent_running_in(&session.id) {
             return None;
         }
-        let transfer = pending_transfer(session)?;
         let to = HarnessKind::from_id(&session.harness)?;
-        let from = match transfer.model.trim() {
-            "" => transfer.from.label().to_string(),
-            model => format!("{} ({model})", transfer.from.label()),
+        let notice = if crate::app::thread_fork::pending_history(session).is_some() {
+            "Your next message will include recent conversation text from the original thread."
+                .to_string()
+        } else {
+            let transfer = pending_transfer(session)?;
+            let from = match transfer.model.trim() {
+                "" => transfer.from.label().to_string(),
+                model => format!("{} ({model})", transfer.from.label()),
+            };
+            format!(
+                "{} continues this thread with a recap of the conversation with {from}.",
+                to.label()
+            )
         };
         let fg = cx.theme().colors.fg;
         Some(
@@ -39,10 +48,7 @@ impl BenCodeApp {
                 .text_size(Text::Sm.px())
                 .text_color(fg.ink(Ink::Muted))
                 .child(HarnessIcon::new(to.id()).size(px(12.0)))
-                .child(format!(
-                    "{} continues this thread with a recap of the conversation with {from}.",
-                    to.label()
-                ))
+                .child(notice)
                 .into_any_element(),
         )
     }

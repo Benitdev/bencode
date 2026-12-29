@@ -6,6 +6,7 @@
 //! Clicking a model selects it and closes; ⌘. and a right-click on the chip
 //! open the recent-models menu instead.
 
+use bencode_ui::forms::Checkbox;
 use bencode_ui::primitives::{Icon, IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, IconSize, Mix as _};
 use gpui::{
@@ -22,6 +23,7 @@ use crate::app::BenCodeApp;
 use crate::harness::HarnessKind;
 use crate::harness::catalog::{self, ModelOption, ModelSetting, SettingKind};
 use crate::ui::HarnessIcon;
+use crate::ui::app_callback::app_callback_with;
 use crate::ui::composer::ComposerPopover;
 use crate::ui::frost::{POPOVER_RADIUS, frost};
 use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
@@ -40,6 +42,7 @@ const FOOTER_PADDING: f32 = 12.0;
 const RAIL_INSET: f32 = 10.0;
 const LABEL_GAP: f32 = 4.0;
 const BAR_HEIGHT: f32 = 44.0;
+const FORK_HEIGHT: f32 = 36.0;
 const FOOTER_MENU_WIDTH: f32 = 220.0;
 const RECENT_MODELS_SHOWN: usize = 6;
 /// How long the row gauge's bars and name take to ease to a new level.
@@ -118,12 +121,15 @@ const CARD_MARGIN: f32 = 12.0;
 /// The list's height when `above` points of the window sit over the model
 /// chip: six rows when they fit, fewer in a short window (two at least) so
 /// search, tabs and settings stay in view.
-fn fitted_list_height(above: Option<f32>, effort: bool) -> f32 {
+fn fitted_list_height(above: Option<f32>, effort: bool, fork: bool) -> f32 {
     let full = list_height();
     let Some(above) = above.filter(|above| *above > 0.0) else {
         return full;
     };
-    let rest = CARD_CHROME + FOOTER_BAR + if effort { EFFORT_BLOCK } else { 0.0 };
+    let rest = CARD_CHROME
+        + FOOTER_BAR
+        + if fork { FORK_HEIGHT } else { 0.0 }
+        + if effort { EFFORT_BLOCK } else { 0.0 };
     let least = 2.0 * OPTION_HEIGHT + LIST_PADDING * 2.0;
     (above - CARD_MARGIN - rest).clamp(least, full)
 }
@@ -432,6 +438,7 @@ impl BenCodeApp {
         self.close_composer_popovers(cx);
         self.composer_popover = Some(ComposerPopover::Model);
         self.composer_menus.models_only = models_only;
+        self.composer_menus.model_fork = false;
         let current = self.current_model_key(cx);
         match self.composer_machine_id() {
             // A machine's CLIs and models, asked of its host once.
@@ -484,6 +491,7 @@ impl BenCodeApp {
             .position(|m| m.key == current)
             .unwrap_or(0);
         self.composer_menus.recent_open = true;
+        self.composer_menus.model_fork = false;
         self.composer_menus.model_keyboard_highlight = false;
         self.focus_composer_menu(cx);
         cx.notify();
@@ -508,6 +516,47 @@ impl BenCodeApp {
         cx.notify();
     }
 
+    pub(crate) fn toggle_model_fork(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.composer_menus.models_only.is_some()
+            || (!self.composer_menus.recent_open && self.composer_menus.model_footer_menu.is_some())
+            || !self.can_fork_thread()
+        {
+            return false;
+        }
+        self.composer_menus.model_fork = !self.composer_menus.model_fork;
+        cx.notify();
+        true
+    }
+
+    fn model_fork_option(&self, cx: &Context<Self>) -> Option<gpui::Div> {
+        self.can_fork_thread().then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h(px(FORK_HEIGHT))
+                .px_3()
+                .border_t_1()
+                .border_color(cx.theme().colors.border.opacity(0.7))
+                .child(
+                    div().flex_1().child(
+                        Checkbox::new("model-new-thread", self.composer_menus.model_fork)
+                            .label("New thread with context")
+                            .on_change(app_callback_with(cx, |this, checked, cx| {
+                                this.composer_menus.model_fork = checked;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .child(
+                    div()
+                        .text_size(Text::Sm.px())
+                        .text_color(cx.theme().colors.fg.ink(Ink::Muted))
+                        .child("Tab"),
+                )
+        })
+    }
+
     /// Activates `model_key` if it is not yet current, then applies `id = value`.
     pub(super) fn set_inspected_model_setting(
         &mut self,
@@ -516,7 +565,11 @@ impl BenCodeApp {
         value: &str,
         cx: &mut Context<Self>,
     ) {
-        if model_key != self.current_model_key(cx) {
+        if self.composer_menus.model_fork {
+            if !self.fork_with_model(model_key, cx) {
+                return;
+            }
+        } else if model_key != self.current_model_key(cx) {
             self.composer_menus.model_footer_menu = None;
             self.set_session_model(model_key, cx);
         }
@@ -555,6 +608,11 @@ impl BenCodeApp {
             if let Some(id) = self.bot_home_session().map(|session| session.id.clone()) {
                 self.set_model_for_session(Some(&id), key, cx);
             }
+            self.close_model_picker(cx);
+            return;
+        }
+        if self.composer_menus.models_only.is_none() && self.composer_menus.model_fork {
+            self.fork_with_model(key, cx);
             self.close_model_picker(cx);
             return;
         }
@@ -792,6 +850,7 @@ impl BenCodeApp {
             "down" => self.move_model_picker(1, cx),
             "up" => self.move_model_picker(-1, cx),
             "enter" => self.pick_highlighted_model(cx),
+            "tab" => return self.toggle_model_fork(cx),
             "escape" => self.escape_model_picker(cx),
             _ => return false,
         }
@@ -810,6 +869,9 @@ impl BenCodeApp {
 
     /// The recent-models menu: ↑/↓ wrap, Enter or Space picks.
     pub(super) fn recent_menu_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if key == "tab" {
+            return self.toggle_model_fork(cx);
+        }
         let models = recent_menu_models(&self.recent_models, &self.current_model_key(cx));
         let len = models.len().max(1);
         let index = &mut self.composer_menus.recent_index;
@@ -843,13 +905,15 @@ impl BenCodeApp {
             .footer_settings(current_key, self.current_model_values())
             .0
             .is_some();
+        let fork = self.model_fork_option(cx);
         let above = Some(self.composer_menus.model_chip_top.get());
-        let list_h = fitted_list_height(above, effort);
+        let list_h = fitted_list_height(above, effort, fork.is_some());
         let card = popover_surface(
             popover_card("composer-model-popover", MODEL_MENU_WIDTH, cx)
                 .flex()
                 .flex_col()
                 .child(self.model_picker_body(current_key, &models, list_h, cx))
+                .children(fork)
                 .child(self.model_picker_footer(current_key, cx)),
             cx,
         );
@@ -1809,6 +1873,7 @@ impl BenCodeApp {
             .left_0()
             .p_1()
             .children(rows)
+            .children(self.model_fork_option(cx))
     }
 }
 
@@ -2058,16 +2123,20 @@ mod tests {
     fn a_short_window_shortens_the_list_not_the_card() {
         let full = list_height();
         // Unmeasured, or room to spare: six rows.
-        assert_eq!(fitted_list_height(None, true), full);
-        assert_eq!(fitted_list_height(Some(900.0), true), full);
+        assert_eq!(fitted_list_height(None, true, false), full);
+        assert_eq!(fitted_list_height(Some(900.0), true, false), full);
         // Tight: the list gives up the difference, never below two rows.
         let tight = CARD_MARGIN + CARD_CHROME + FOOTER_BAR + EFFORT_BLOCK + 100.0;
-        assert_eq!(fitted_list_height(Some(tight), true), 100.0);
+        assert_eq!(fitted_list_height(Some(tight), true, false), 100.0);
         assert_eq!(
-            fitted_list_height(Some(120.0), true),
+            fitted_list_height(Some(120.0), true, false),
             2.0 * OPTION_HEIGHT + LIST_PADDING * 2.0
         );
+        assert_eq!(
+            fitted_list_height(Some(tight + FORK_HEIGHT), true, true),
+            100.0
+        );
         // Without an effort the slider's room goes to the list.
-        assert!(fitted_list_height(Some(tight), false) > 100.0);
+        assert!(fitted_list_height(Some(tight), false, false) > 100.0);
     }
 }

@@ -1166,6 +1166,16 @@ impl BenCodeApp {
         let Some(session) = self.sessions.iter_mut().find(|s| s.id == session_id) else {
             return;
         };
+        if super::thread_fork::pending_history(session).is_some() {
+            push_notice(
+                session,
+                "Send a message before compacting this new thread.",
+                now_ms(),
+            );
+            self.persist_session(session_id);
+            cx.notify();
+            return;
+        }
         if !can_compact(&session.harness) {
             let harness = harness::HarnessKind::from_id(&session.harness)
                 .map_or(session.harness.clone(), |kind| kind.label().to_string());
@@ -2032,7 +2042,7 @@ impl BenCodeApp {
 }
 
 #[cfg(test)]
-fn spawn_request(
+pub(super) fn spawn_request(
     session: &SessionRow,
     prompt: &str,
     mode: PermissionMode,
@@ -2069,7 +2079,7 @@ fn spawn_request_with_override(
     Ok(SpawnRequest {
         harness,
         cwd: session.work_dir().to_string(),
-        prompt: prompt.to_string(),
+        prompt: super::thread_fork::with_history(session, prompt),
         model: catalog::cli_model_id(model),
         permission: mode.policy(),
         resume_id,
@@ -2278,6 +2288,7 @@ pub fn apply_event(session: &mut SessionRow, event: AgentEvent, now: i64) {
             provider_session_id,
             started_over,
         } => {
+            super::thread_fork::session_started(session);
             session.provider_session_id = Some(provider_session_id);
             if started_over {
                 let agent =

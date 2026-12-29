@@ -63,6 +63,10 @@ pub fn turn_harness(block: &Block) -> Option<&str> {
 /// no session of this conversation yet; `None` for a thread that stays
 /// with its agent, or starts.
 pub fn pending_transfer(session: &SessionRow) -> Option<Transfer> {
+    // A fork supplies the conversation itself, including across harnesses.
+    if super::thread_fork::pending_history(session).is_some() {
+        return None;
+    }
     if session
         .provider_session_id
         .as_deref()

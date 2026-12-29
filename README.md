@@ -49,6 +49,8 @@ One thread per task, each with its own agent, model and permission mode. Split t
 
 Pick the harness, model, effort and permission mode for each thread right from the composer (⌘.). BenCode drives the CLIs you already have over stdio and adds no API keys and no token cost of its own.
 
+To try another model without changing the current thread, check **New thread with context** (Tab) in either model menu, then choose a model. The new tab shares the checkout and keeps a copy of the conversation text. Its first message includes up to 64 KiB of recent history. Attachments, tool output and unsent drafts stay in the original thread.
+
 </td>
 <td width="50%">
   <img src="docs/assets/readme/models.jpg" alt="The model picker open on Claude Code's models, with a tab for each installed agent" width="100%" />
