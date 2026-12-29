@@ -48,9 +48,12 @@ jobs:
         with:
           # The commit count is the bundle's build number.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin,aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
+      # The version rust-toolchain.toml pins, so the targets land on the
+      # toolchain cargo uses here.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --component clippy,rustfmt \
+            --target aarch64-apple-darwin,x86_64-apple-darwin,aarch64-unknown-linux-musl,x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
           key: release

@@ -23,7 +23,7 @@ Try switching between a file query with a line suffix and command mode. Verify k
 
 | Surface | Kit integration | Behavior to check |
 | --- | --- | --- |
-| Weekly automation schedules | ToggleGroup and Toggle expose each day's pressed state. | Select several days. Tab, Space and Enter should change one day at a time. |
+| Weekly automation schedules | ToggleGroup and Toggle expose each day's pressed state. | Select several days. Tab reaches the group once (Kit 1.2), the arrow keys move between days, Space and Enter change one day at a time. |
 | Calendar and multi-select | Kit buttons render days and options. The calendar or search field retains keyboard focus. | Click a disabled day and a checked option. Continue typing in the filter. |
 | Accounts, worktrees and Bot settings | KitField wraps InputState. A value or focus request can arrive before the editor mounts. Clearing a field drops its undo history. | Rename an account, reopen the form, then edit a Bot memory with Vietnamese input. Check Enter and blur independently. |
 | Bot habits and changes | Input handles habit names, trigger targets and allowed logins. Textarea handles commit messages. | Change the trigger and check its placeholder. Type a new message while a commit finishes. The new draft should survive. |
