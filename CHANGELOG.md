@@ -8,8 +8,8 @@ tagging (`docs/releasing.md`).
 
 - **The interface now runs on GPUI Kit 1.2.** Menus, dialogs, form fields,
   scrollbars, the file editor, diffs, the Explorer and split panes use its
-  controls, in BenCode's own look. The Apple Silicon app binary is about 16%
-  smaller than in 0.2.36.
+  controls, in BenCode's own look. The Apple Silicon app binary is about 15%
+  smaller than in 0.2.36, the Intel one about the same.
 - **Better syntax colors.** Block comments and strings that span several lines
   keep their color to the end, in files and in diffs.
 - **Search branches when you create a worktree.** The branch and base fields
