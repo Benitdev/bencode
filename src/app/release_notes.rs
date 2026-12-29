@@ -1,8 +1,6 @@
 //! MonoCode `app/model/releaseNotes.ts`: a version's section of the
 //! CHANGELOG built into BenCode, for What's new.
 
-const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
-
 /// One release's notes, its heading left to the dialog's chrome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReleaseNotes {
@@ -13,7 +11,7 @@ pub struct ReleaseNotes {
 
 /// MonoCode `presentReleaseNotes` against the bundled CHANGELOG.
 pub fn notes_for(version: &str) -> Option<ReleaseNotes> {
-    notes_in(CHANGELOG, version)
+    notes_in(&crate::packed::unpack(crate::packed::CHANGELOG), version)
 }
 
 /// The section under `## [version]` (or `## [version] - date`) up to the

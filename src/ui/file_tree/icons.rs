@@ -11,7 +11,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{App, Image, ImageFormat, IntoElement, RenderOnce, Styled, Window, img};
 
-const PACK_TEXT: &str = include_str!("../../../assets/file-icons/material-icons.txt");
+static PACK_TEXT: LazyLock<String> =
+    LazyLock::new(|| crate::packed::unpack(crate::packed::MATERIAL_ICONS));
 
 /// MonoCode's fallbacks (`resolveFileIcon`, `getFolderIcon`).
 const FILE: &str = "file";

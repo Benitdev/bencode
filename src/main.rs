@@ -20,6 +20,7 @@ mod logging;
 pub mod mcp;
 mod monocode_import;
 mod notifications;
+mod packed;
 mod project_search;
 mod pty_host;
 mod races;
