@@ -4,6 +4,23 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.37] - 2026-12-29
+
+- **The interface now runs on GPUI Kit 1.2.** Menus, dialogs, form fields,
+  scrollbars, the file editor, diffs, the Explorer and split panes use its
+  controls, in BenCode's own look. The Apple Silicon app binary is about 16%
+  smaller than in 0.2.36.
+- **Better syntax colors.** Block comments and strings that span several lines
+  keep their color to the end, in files and in diffs.
+- **Search branches when you create a worktree.** The branch and base fields
+  filter as you type, even with only a few branches.
+- In a weekly automation schedule, Tab goes to the days as one group and the
+  arrow keys move between them.
+- When a Codex workspace is out of credits, the usage limit notice offers
+  Resume at reset if a used-up window has a reset time.
+- After an update BenCode tries again when macOS refuses to reopen it, instead
+  of staying closed.
+
 ## [0.2.36] - 2026-12-29
 
 - **HTML files have a preview.** The file pane shows the page with its styles,
