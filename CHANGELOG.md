@@ -4,6 +4,19 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.36] - 2026-12-29
+
+- **HTML files have a preview.** The file pane shows the page with its styles,
+  pictures and scripts, with a Preview/Source switch like Markdown's. It reloads
+  when the file is saved or an agent changes it, and stays where you scrolled.
+  Links to other files open in BenCode, web links in your browser. A page can
+  use files of its project only. Files on a remote machine still open as source.
+- **Try another model without changing the thread.** Check "New thread with
+  context" (Tab) in the model menu, then pick a model: a new tab opens in the
+  same checkout with a copy of the conversation text. Its first message includes
+  up to 64 KiB of recent history. Attachments, tool output and unsent drafts
+  stay in the original thread.
+
 ## [0.2.35] - 2026-12-28
 
 - **Agents can attach files to Backlog issues and comments.** They add
