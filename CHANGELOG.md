@@ -4,6 +4,25 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.39] - 2026-12-30
+
+Smaller fixes after the new interface in 0.2.37.
+
+- **The highlighted row spans the whole model menu**, and the whole folder list
+  when you pick a folder on a remote machine.
+- **Escape closes one thing at a time.** In Create worktree it closes the open
+  branch list, then the dialog, and no longer the Settings page underneath.
+- **The page behind a dialog stays still** instead of scrolling and lighting up
+  under the pointer.
+- **Pasting text longer than a field allows keeps the part that fits**, in a
+  bot's name and memory and in a new habit. Before, nothing was pasted.
+- Clicking an open list with several choices closes it instead of opening it
+  again, and removing a choice no longer opens the list.
+- Clicking in the command palette's list leaves the keyboard in its search
+  field.
+- Tab in a bot's commit message moves to the next control.
+- VoiceOver reads the name and the current choice of a list field.
+
 ## [0.2.38] - 2026-12-30
 
 Fixes for problems that came with the new interface in 0.2.37.
