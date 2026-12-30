@@ -75,6 +75,11 @@ minisign-verify = "0.3"
 # emulator bencode-ui's terminal is built on, at the version it builds.
 alacritty_terminal = { version = "0.26", default-features = false }
 
+[dev-dependencies]
+# The tests of views draw in GPUI's test window.
+gpui = { workspace = true, features = ["test-support"] }
+bencode-ui = { path = "crates/bencode-ui", default-features = false, features = ["test-support"] }
+
 [build-dependencies]
 flate2 = "1"
 

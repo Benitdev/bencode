@@ -87,7 +87,12 @@ impl Element for Raised {
     ) {
         let child = self.child.take().expect("a raised element prepaints once");
         if !self.nested {
-            window.defer_draw(child, window.element_offset(), self.priority, None);
+            // In a Kit dialog, over that dialog as Kit's own popups are.
+            let priority = match gpui::base::layer_priority(0) {
+                0 => self.priority,
+                dialog => dialog + gpui::base::POPUP_PRIORITY + self.priority,
+            };
+            window.defer_draw(child, window.element_offset(), priority, None);
             return;
         }
         LAYERS.with_borrow_mut(|layers| {

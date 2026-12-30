@@ -223,6 +223,24 @@ fn rows_widest_line(rows: &[DocRow]) -> usize {
         .unwrap_or(0)
 }
 
+/// The path the editor opens a review's file by: relative in the open
+/// workspace, in full when the review is of another tree, at `elsewhere`.
+fn editor_path(elsewhere: Option<&str>, path: &str) -> String {
+    match elsewhere {
+        Some(cwd) => format!("{}/{path}", cwd.trim_end_matches('/')),
+        None => path.to_string(),
+    }
+}
+
+/// A small action at the end of a file's header.
+fn header_button(id: SharedString, icon: IconName, tip: &'static str) -> IconButton {
+    IconButton::new(id, icon)
+        .size(ControlSize::Sm)
+        .icon_size(IconSize::Xs)
+        .muted()
+        .tooltip(tip)
+}
+
 /// BenCode's own colors for Kit's diff, which ships without grammars.
 fn review_highlighter(
     colors: bencode_ui::theme::Syntax,
@@ -972,6 +990,13 @@ fn kit_review_keeps_paths_counts_and_rejects_repeated_files() {
     assert!(review_files("not a patch").is_none());
 }
 
+#[cfg(test)]
+#[test]
+fn a_review_of_another_tree_opens_files_by_their_full_path() {
+    assert_eq!(editor_path(None, "src/a.rs"), "src/a.rs");
+    assert_eq!(editor_path(Some("/w/fix/"), "src/a.rs"), "/w/fix/src/a.rs");
+}
+
 /// Where an Inbox pull request's review is kept in `diff_docs`; no file
 /// pane tab has such a key.
 pub(crate) const PR_DOC_PREFIX: &str = "pr-diff:";
@@ -1471,6 +1496,27 @@ impl BenCodeApp {
             .size_full()
         };
         if let Some(review) = &doc.review {
+            let elsewhere = (self.file_pane.get(key).and_then(PaneTab::cwd))
+                .filter(|cwd| *cwd != self.workspace(cx).cwd)
+                .map(str::to_string);
+            let app = cx.entity().downgrade();
+            let open_file = move |file: &DiffFile, _: &mut Window, _: &mut gpui::App| {
+                let path = editor_path(elsewhere.as_deref(), file.path());
+                let app = app.clone();
+                header_button(
+                    SharedString::from(format!("diff-open-{}", file.path())),
+                    IconName::FileCode,
+                    "Open file",
+                )
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    let opened =
+                        app.update(cx, |this, cx| this.open_file_in_editor(&path, window, cx));
+                    if let Err(err) = opened {
+                        log::debug!("review file opened after app drop: {err:#}");
+                    }
+                })
+            };
             return gpui::component::v_flex()
                 .size_full()
                 .min_h_0()
@@ -1480,6 +1526,7 @@ impl BenCodeApp {
                         Diff::new(review)
                             .sticky_header(true)
                             .syntax_highlight(true)
+                            .render_header_suffix(open_file)
                             .size_full(),
                     ),
                 )
@@ -1782,12 +1829,7 @@ impl BenCodeApp {
         // Stage and Discard act on the open workspace's tree only.
         let tab_cwd = self.file_pane.get(key).and_then(PaneTab::cwd);
         let live = tab_cwd == Some(self.workspace(cx).cwd.as_str());
-        // The editor opens a path relative to the open workspace; another
-        // tree's file (a worktree's, a commit's elsewhere) goes by its full path.
-        let open_path = match tab_cwd {
-            Some(cwd) if !live => format!("{}/{}", cwd.trim_end_matches('/'), file.path),
-            _ => file.path.clone(),
-        };
+        let open_path = editor_path(tab_cwd.filter(|_| !live), &file.path);
         let unstaged = live && file.side == Some(Side::Unstaged);
         let busy_here = matches!(&self.changes_ui.busy, Some(Busy::File(p)) if *p == file.path);
         let prefix = if pinned { "diff-pinned" } else { "diff" };
@@ -1801,12 +1843,7 @@ impl BenCodeApp {
             colors.surface
         };
         let action_btn = |id: SharedString, icon: IconName, tip: &'static str, enabled: bool| {
-            IconButton::new(id, icon)
-                .size(ControlSize::Sm)
-                .icon_size(IconSize::Xs)
-                .muted()
-                .disabled(!enabled)
-                .tooltip(tip)
+            header_button(id, icon, tip).disabled(!enabled)
         };
         div()
             .px_2()

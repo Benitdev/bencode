@@ -36,6 +36,11 @@ fn epoch() -> Instant {
     *EPOCH.get_or_init(Instant::now)
 }
 
+/// Time on the clock every mark reads.
+pub(super) fn elapsed() -> Duration {
+    epoch().elapsed()
+}
+
 /// How far through a `period`-long cycle the clock is now, 0..1.
 pub fn cycle(period: Duration) -> f32 {
     cycle_at(epoch().elapsed(), period)
@@ -84,7 +89,7 @@ fn until_step_at(elapsed: Duration, step: Duration) -> Duration {
     Duration::from_millis(left as u64 + 1)
 }
 
-fn cycle_at(elapsed: Duration, period: Duration) -> f32 {
+pub(super) fn cycle_at(elapsed: Duration, period: Duration) -> f32 {
     let period = period.as_millis().max(1);
     (elapsed.as_millis() % period) as f32 / period as f32
 }

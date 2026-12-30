@@ -7,6 +7,8 @@ description = "BenCode's components, adapted from Ely GPUI Components (see NOTIC
 publish = false
 
 [features]
+# `init_for_tests`, for the tests of a crate that draws with this one.
+test-support = []
 default = ["runtime_shaders"]
 # Shaders compiled when the window opens: building them ahead needs Xcode's
 # `metal`, which the Command Line Tools lack.

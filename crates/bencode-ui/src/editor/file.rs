@@ -58,6 +58,8 @@ pub struct FileEditor {
     coloring: Option<Task<()>>,
     folds: Vec<(usize, usize)>,
     reload: bool,
+    /// Where the view stood before a reload, to stay there.
+    stay: Option<gpui::Point<gpui::Pixels>>,
     /// The colors the highlighter was made with.
     colors: Syntax,
     origin: std::rc::Rc<std::cell::Cell<gpui::Point<gpui::Pixels>>>,
@@ -125,6 +127,7 @@ impl FileEditor {
             coloring: None,
             folds: vec![],
             reload: false,
+            stay: None,
             colors,
             origin: Default::default(),
         };
@@ -322,9 +325,13 @@ impl FileEditor {
     /// A watcher may reload a hidden tab without access to its window.
     /// Install the clean snapshot before Kit receives the next input.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let (line, column) = self.buffer.point(self.primary.head);
         self.buffer = Arc::new(Buffer::new(text));
+        if !self.reload {
+            self.stay = Some(self.state.read(cx).scroll_offset());
+        }
         self.reload = true;
-        self.primary = Selection::caret(0);
+        self.primary = Selection::caret(self.buffer.offset_at(line, column));
         self.hint = None;
         self.coloring = None;
         self.folds.clear();
@@ -337,6 +344,7 @@ impl FileEditor {
             anchor: range.start,
             head: range.end,
         };
+        self.stay = None;
         if !self.reload {
             self.state
                 .update(cx, |editor, cx| editor.set_selected_range(range, cx));
@@ -354,10 +362,13 @@ impl Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.reload {
             let text = self.text().to_owned();
-            let range = self.primary.range();
+            let (range, stay) = (self.primary.range(), self.stay.take());
             self.state.update(cx, |state, cx| {
                 state.set_value(text, window, cx);
                 state.set_selected_range(range, cx);
+                if let Some(stay) = stay {
+                    state.set_scroll_offset(stay, cx);
+                }
             });
             self.reload = false;
             self.highlight(cx);
@@ -548,6 +559,49 @@ mod tests {
         });
         cx.run_until_parked();
         file.read_with(cx, |file, _| assert_eq!(file.text(), "one\ntwo"));
+    }
+
+    #[gpui::test]
+    fn a_reload_stays_where_the_reader_was(cx: &mut TestAppContext) {
+        let text = "let value = 1;\n".repeat(2_000);
+        let (file, state, cx) = open("", cx);
+        file.update(cx, |file, cx| {
+            file.set_text(text.clone(), cx);
+            file.reveal(19..19, cx);
+        });
+        cx.run_until_parked();
+        state.update(cx, |state, cx| {
+            state.set_scroll_offset(gpui::point(px(0.), px(-8_000.)), cx)
+        });
+        cx.run_until_parked();
+        let top = |cx: &mut VisualTestContext| {
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+            state.read_with(cx, |state, _| state.visible_row_range().unwrap().start)
+        };
+        let before = top(cx);
+        assert!(before > 100);
+        file.update(cx, |file, cx| file.set_text(format!("{text}// more\n"), cx));
+        cx.run_until_parked();
+        assert_eq!(top(cx), before);
+        file.read_with(cx, |file, _| assert_eq!(file.position(), (2, 5)));
+
+        // A place asked for while the reload waits wins over the old one.
+        file.update(cx, |file, cx| {
+            file.set_text(text.clone(), cx);
+            file.reveal(0..0, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(top(cx), 0);
+
+        // A file cut short shows its end, not a blank page.
+        state.update(cx, |state, cx| {
+            state.set_scroll_offset(gpui::point(px(0.), px(-8_000.)), cx)
+        });
+        cx.run_until_parked();
+        file.update(cx, |file, cx| file.set_text("one\ntwo".into(), cx));
+        cx.run_until_parked();
+        assert_eq!(top(cx), 0);
     }
 
     #[gpui::test]

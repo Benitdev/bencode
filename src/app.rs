@@ -1457,6 +1457,8 @@ impl BenCodeApp {
 
         let selected_model = catalog::default_model(&harnesses).key;
 
+        let file_tree = crate::ui::file_tree::FileTreeState::new(cx);
+
         // No note is open yet: its fields are filled when Notes first shows,
         // and a selected note with empty fields would save over the stored one.
         notes.items = saved_notes;
@@ -1660,9 +1662,11 @@ impl BenCodeApp {
             account_name_input,
             account_editor_input,
             login_code_input,
-            file_tree: Default::default(),
             file_dialog_input,
-            file_tree_focus: cx.focus_handle(),
+            file_tree_focus: file_tree
+                .focus_handle(cx)
+                .expect("the Explorer starts with a tree"),
+            file_tree,
             search_modal_input,
             search: Default::default(),
             session_dialog: None,

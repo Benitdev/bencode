@@ -132,7 +132,7 @@ impl BenCodeApp {
                 .min_w_0()
                 .truncate()
                 .text_size(Text::Lg.px())
-                .child(crate::ui::motion::shimmer_text(name, cx))
+                .child(crate::ui::shimmer::shimmer_text(name, cx))
         } else {
             let name_color = if failed {
                 colors.danger

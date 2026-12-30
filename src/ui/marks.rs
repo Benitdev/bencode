@@ -24,8 +24,8 @@ use std::sync::OnceLock;
 
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Context, Element, ElementId, EntityId,
-    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Render, Styled, TextStyle,
-    TextStyleRefinement, Window, canvas,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, Render,
+    Styled, TextStyle, TextStyleRefinement, Window, canvas, div,
 };
 
 /// How often a mark asks the app's clock (`start_clock`) to step it while
@@ -33,7 +33,7 @@ use gpui::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pace {
     /// Steps on every spinner frame (`spinner::FRAME`): spinners, pulses,
-    /// rings, working figures.
+    /// shimmers, rings, working figures.
     Busy,
     /// Kit requests its own frames without waking the spinner clock.
     Animated,
@@ -159,18 +159,6 @@ pub fn begin_shell_frame(owner: EntityId) {
     });
 }
 
-/// Used by the synthetic frame benchmark to reject an empty measurement.
-pub fn has_animated_label() -> bool {
-    REGISTRY.with(|registry| {
-        registry
-            .borrow()
-            .slots
-            .values()
-            .flatten()
-            .any(|slot| slot.pace == Pace::Animated)
-    })
-}
-
 /// Whether the shell or a region currently drawn holds a busy mark.
 pub fn has_busy() -> bool {
     REGISTRY.with(|registry| {
@@ -214,6 +202,21 @@ pub fn mark(build: impl Fn(&App) -> AnyElement + 'static, cx: &App) -> AnyElemen
     mark_at(Pace::Busy, build, cx)
 }
 
+/// A busy mark drawn over `inner`, which only gives it its size.
+pub(super) fn mark_over(
+    inner: AnyElement,
+    build: impl Fn(&App) -> AnyElement + 'static,
+) -> AnyElement {
+    REGISTRY.with(|registry| registry.borrow_mut().created_in_render = true);
+    BusyMark {
+        inner,
+        over: true,
+        pace: Pace::Busy,
+        build: Rc::new(build),
+    }
+    .into_any_element()
+}
+
 /// Measure a static label in cached regions. Only the layer should request
 /// animation frames. Inline marks (e.g. the floating chat) animate in place.
 pub(super) fn animated_mark(
@@ -223,6 +226,7 @@ pub(super) fn animated_mark(
     REGISTRY.with(|registry| registry.borrow_mut().created_in_render = true);
     BusyMark {
         inner,
+        over: false,
         pace: Pace::Animated,
         build: Rc::new(build),
     }
@@ -243,6 +247,7 @@ pub(super) fn mark_at(
     let build: Build = Rc::new(build);
     BusyMark {
         inner: build(cx),
+        over: false,
         pace,
         build,
     }
@@ -251,6 +256,8 @@ pub(super) fn mark_at(
 
 struct BusyMark {
     inner: AnyElement,
+    /// `build` draws over `inner` instead of again in its place.
+    over: bool,
     pace: Pace,
     build: Build,
 }
@@ -275,10 +282,20 @@ impl Element for BusyMark {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        if self.pace == Pace::Animated
+        if (self.over || self.pace == Pace::Animated)
             && !REGISTRY.with(|r| r.borrow().regions.contains(&window.current_view()))
         {
-            self.inner = (self.build)(cx);
+            let drawn = (self.build)(cx);
+            self.inner = if self.over {
+                let inner = std::mem::replace(&mut self.inner, gpui::Empty.into_any_element());
+                div()
+                    .relative()
+                    .child(inner)
+                    .child(div().absolute().inset_0().child(drawn))
+                    .into_any_element()
+            } else {
+                drawn
+            };
         }
         (self.inner.request_layout(window, cx), ())
     }
@@ -481,7 +498,6 @@ mod tests {
         assert!(!has_busy());
 
         push_slot(view, Pace::Animated);
-        assert!(has_animated_label());
         assert!(!has_busy());
 
         push_slot(view, Pace::Idle);
@@ -491,7 +507,6 @@ mod tests {
         assert!(has_busy());
 
         clear_region(view);
-        assert!(!has_animated_label());
         assert!(!has_busy());
 
         push_slot(view, Pace::Busy);

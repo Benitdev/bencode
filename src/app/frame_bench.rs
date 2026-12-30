@@ -769,16 +769,13 @@ async fn shimmer(this: &WeakEntity<BenCodeApp>, cx: &mut AsyncWindowContext) -> 
     })?
     .ok_or_else(|| anyhow::anyhow!("missing benchmark thread"))?;
     settle(cx).await?;
-    anyhow::ensure!(
-        crate::ui::marks::has_animated_label(),
-        "no animated label in view"
-    );
+    anyhow::ensure!(crate::ui::marks::has_busy(), "no busy label in view");
     let mut took = Vec::with_capacity(frames());
     for _ in 0..frames() {
         this.update(cx, |app, cx| app.step_marks(cx))?;
         took.push(draw(cx)?);
     }
-    print_frames("Running thread with ShimmerText", took);
+    print_frames("Running thread", took);
     Ok(())
 }
 

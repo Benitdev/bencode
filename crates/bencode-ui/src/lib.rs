@@ -44,7 +44,7 @@ pub fn init(cx: &mut App) -> anyhow::Result<()> {
 }
 
 /// `init` without assets or fonts, for app tests that render.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn init_for_tests(cx: &mut App) {
     setup(cx);
 }

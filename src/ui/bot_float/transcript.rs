@@ -451,7 +451,7 @@ impl BotFloat {
                     div()
                         .min_w_0()
                         .truncate()
-                        .child(crate::ui::motion::shimmer_text(text.to_string(), cx)),
+                        .child(crate::ui::shimmer::shimmer_text(text.to_string(), cx)),
                 )
         };
         let frame = self.ticker.frame(Instant::now());

@@ -22,9 +22,9 @@ use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::base::{Tree, TreeEvent, TreeItem, TreeState};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, HighlightStyle, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Point, ScrollHandle, SharedString, Styled, StyledText,
-    div, relative, rgb,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, HighlightStyle,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, ScrollHandle,
+    SharedString, Styled, StyledText, div, relative, rgb,
 };
 
 use bencode_core::tree::name;
@@ -153,6 +153,9 @@ pub struct FileTreeState {
     /// The tree's scroll pane, read to build only the rows in view.
     pub(crate) scroll: ScrollHandle,
     layout: Option<TreeLayout>,
+    /// Kit's tree. One for as long as the app runs: its focus handle is the
+    /// Explorer's, which a rebuilt one would take away.
+    kit: Option<Entity<TreeState>>,
     /// The git tints for the current `git_status`, built once per status
     /// change rather than per frame; cleared by [`Self::invalidate_tints`].
     tints: Option<Rc<GitTints>>,
@@ -369,13 +372,9 @@ fn measured_row(row: AnyElement, height: &Rc<Cell<f32>>) -> AnyElement {
         .into_any_element()
 }
 
-struct KitTree {
-    state: gpui::Entity<TreeState>,
-    _subscriptions: Vec<gpui::Subscription>,
-}
-
 struct TreeLayout {
-    kit: std::cell::OnceCell<Option<KitTree>>,
+    /// Whether Kit draws these rows; asked once, when it is given them.
+    kit: std::cell::OnceCell<bool>,
     siblings: std::cell::OnceCell<HashSet<String>>,
     editor: Option<usize>,
     editor_height: Rc<Cell<f32>>,
@@ -508,6 +507,86 @@ impl FileTreeState {
     }
 }
 
+impl FileTreeState {
+    /// The state around Kit's tree, following the folds and the selection
+    /// its keys make.
+    pub fn new(cx: &mut Context<BenCodeApp>) -> Self {
+        let kit = cx.new(|cx| TreeState::new(cx));
+        cx.subscribe(&kit, |this, _, event: &TreeEvent, cx| match event {
+            TreeEvent::Expanded(path) if !this.file_tree.expanded_paths.contains(path.as_str()) => {
+                this.toggle_folder_expanded(path.as_str(), cx);
+            }
+            TreeEvent::Collapsed(path) if this.file_tree.expanded_paths.contains(path.as_str()) => {
+                this.toggle_folder_expanded(path.as_str(), cx);
+            }
+            _ => {}
+        })
+        .detach();
+        cx.observe(&kit, |this, _, cx| this.file_tree.follow_kit(cx))
+            .detach();
+        Self {
+            kit: Some(kit),
+            ..Self::default()
+        }
+    }
+
+    /// Takes the selection Kit's keys made.
+    fn follow_kit(&mut self, cx: &App) {
+        if let Some(item) = self
+            .kit
+            .as_ref()
+            .and_then(|kit| kit.read(cx).selected_item())
+            && self.selected_path.as_deref() != Some(item.id.as_str())
+        {
+            self.selected_path = Some(item.id.to_string());
+        }
+    }
+
+    /// The Explorer's focus: Kit's tree holds it, and its arrows work, while
+    /// that is drawn.
+    pub fn focus_handle(&self, cx: &App) -> Option<gpui::FocusHandle> {
+        self.kit.as_ref().map(|kit| kit.focus_handle(cx))
+    }
+
+    /// Kit's tree showing the current rows with `selected` (at `reveal`, when
+    /// known) selected; None when a row is one it cannot draw.
+    fn sync_kit(
+        &self,
+        selected: Option<&str>,
+        reveal: Option<usize>,
+        cx: &mut App,
+    ) -> Option<Entity<TreeState>> {
+        let (kit, layout) = (self.kit.as_ref()?, self.layout.as_ref()?);
+        if self.op_error.is_some() || layout.rows.is_empty() || layout.editor.is_some() {
+            return None;
+        }
+        let drawn = *layout.kit.get_or_init(|| {
+            let Some(items) = self.kit_items(&mut layout.rows.as_slice(), 0) else {
+                return false;
+            };
+            kit.update(cx, |kit, cx| {
+                // The scrollbar and the inline editor read the same offset.
+                kit.scroll_handle().0.borrow_mut().base_handle = self.scroll.clone();
+                kit.set_items(items, cx);
+            });
+            true
+        });
+        if !drawn {
+            return None;
+        }
+        let current = kit.read(cx);
+        if current.selected_item().map(|item| item.id.as_str()) != selected {
+            let ix = reveal.or_else(|| {
+                selected.and_then(|path| current.index_of(&SharedString::from(path.to_owned())))
+            });
+            if ix != current.selected_index() {
+                kit.update(cx, |kit, cx| kit.set_selected_index(ix, cx));
+            }
+        }
+        Some(kit.clone())
+    }
+}
+
 impl BenCodeApp {
     /// Keeps the tree on the workspace folder; a new root starts fresh.
     fn sync_tree_root(&mut self, cx: &mut Context<Self>) -> String {
@@ -632,58 +711,7 @@ impl BenCodeApp {
         let selected = reveal
             .and(tree.pending_reveal.as_deref())
             .or(tree.selected_path.as_deref());
-        if tree.op_error.is_none()
-            && !rows.is_empty()
-            && layout.editor.is_none()
-            && let Some(state) = layout
-                .kit
-                .get_or_init(|| {
-                    let items = tree.kit_items(&mut rows.as_slice(), 0)?;
-                    let state = cx.new(|cx| TreeState::new(cx).items(items));
-                    // Keep the scrollbar and inline editor on the same offset.
-                    state.read(cx).scroll_handle().0.borrow_mut().base_handle = tree.scroll.clone();
-                    // Keep keyboard/accessibility selection and folder toggles
-                    // owned by Kit synchronized with `FileTreeState`.
-                    let subscriptions = vec![
-                        cx.subscribe(&state, |this, _, event: &TreeEvent, cx| match event {
-                            TreeEvent::Expanded(path)
-                                if !this.file_tree.expanded_paths.contains(path.as_str()) =>
-                            {
-                                this.toggle_folder_expanded(path.as_str(), cx);
-                            }
-                            TreeEvent::Collapsed(path)
-                                if this.file_tree.expanded_paths.contains(path.as_str()) =>
-                            {
-                                this.toggle_folder_expanded(path.as_str(), cx);
-                            }
-                            _ => {}
-                        }),
-                        cx.observe(&state, |this, state, cx| {
-                            if let Some(path) =
-                                state.read(cx).selected_item().map(|item| item.id.as_str())
-                                && this.file_tree.selected_path.as_deref() != Some(path)
-                            {
-                                this.file_tree.selected_path = Some(path.to_owned());
-                            }
-                        }),
-                    ];
-                    Some(KitTree {
-                        state,
-                        _subscriptions: subscriptions,
-                    })
-                })
-                .as_ref()
-                .map(|kit| kit.state.clone())
-        {
-            let current = state.read(cx);
-            if current.selected_item().map(|item| item.id.as_str()) != selected {
-                let ix = reveal.or_else(|| {
-                    selected.and_then(|path| current.index_of(&SharedString::from(path.to_owned())))
-                });
-                if ix != current.selected_index() {
-                    state.update(cx, |tree, cx| tree.set_selected_index(ix, cx));
-                }
-            }
+        if let Some(state) = tree.sync_kit(selected, reveal, cx) {
             if let Some(ix) = reveal {
                 state
                     .read(cx)
@@ -1395,6 +1423,94 @@ mod tests {
             tree.layout.as_ref().unwrap().rows.as_slice(),
             [Row::Note { .. }]
         ));
+    }
+
+    /// The Explorer as `render_file_tree` nests it, without the app.
+    struct Explorer(FileTreeState);
+
+    impl Render for Explorer {
+        fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.0.ensure_layout(true);
+            let kit = self.0.sync_kit(self.0.selected_path.as_deref(), None, cx);
+            div()
+                .size_full()
+                .track_focus(&self.0.focus_handle(cx).unwrap())
+                .children(kit.map(|kit| {
+                    Tree::new(&kit)
+                        .size_full()
+                        .item(|_, _, _, _, _| div().h(px(ROW_HEIGHT)).into_any_element())
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn the_explorer_keeps_its_keys_through_rebuilt_rows(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui::component::init);
+        let entry = |name: &str, is_dir| FsEntry {
+            name: name.into(),
+            rel_path: name.into(),
+            is_dir,
+            ignored: false,
+        };
+        let (explorer, cx) = cx.add_window_view(|_, cx| {
+            let kit = cx.new(|cx| TreeState::new(cx));
+            cx.observe(&kit, |explorer: &mut Explorer, _, cx| {
+                explorer.0.follow_kit(cx)
+            })
+            .detach();
+            let mut tree = FileTreeState {
+                kit: Some(kit),
+                ..Default::default()
+            };
+            tree.dir_cache.insert(
+                String::new(),
+                vec![entry("src", true), entry("a", false), entry("b", false)],
+            );
+            tree.selected_path = Some("a".into());
+            Explorer(tree)
+        });
+        let kit = explorer.read_with(cx, |explorer, _| explorer.0.kit.clone().unwrap());
+        let focus = kit.read_with(cx, |kit, cx| kit.focus_handle(cx));
+        cx.update(|window, cx| window.focus(&focus, cx));
+        cx.run_until_parked();
+        let selected = |cx: &mut gpui::VisualTestContext| {
+            kit.read_with(cx, |kit, _| {
+                kit.selected_item().map(|item| item.id.to_string())
+            })
+        };
+        cx.simulate_keystrokes("down");
+        assert_eq!(selected(cx).as_deref(), Some("b"));
+
+        // A folder opens and is not listed yet: Kit's tree is off screen.
+        let rebuild = |cx: &mut gpui::VisualTestContext, edit: &dyn Fn(&mut FileTreeState)| {
+            explorer.update(cx, |explorer, cx| {
+                edit(&mut explorer.0);
+                explorer.0.layout = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.update(|window, _| focus.is_focused(window)));
+        };
+        rebuild(cx, &|tree| {
+            tree.expanded_paths.insert("src".into());
+            tree.selected_path = Some("a".into());
+        });
+        rebuild(cx, &|tree| {
+            let mut inner = entry("c", false);
+            inner.rel_path = "src/c".into();
+            tree.dir_cache.insert("src".into(), vec![inner]);
+        });
+        // The selection went with its file, not its row.
+        assert_eq!(selected(cx).as_deref(), Some("a"));
+        cx.simulate_keystrokes("up");
+        assert_eq!(selected(cx).as_deref(), Some("src/c"));
+
+        // A file that is gone takes the selection with it.
+        rebuild(cx, &|tree| {
+            tree.selected_path = Some("src/c".into());
+            tree.dir_cache.insert("src".into(), Vec::new());
+        });
+        assert_eq!(selected(cx), None);
     }
 
     #[test]

@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, Styled, Window, div, prelude::*,
@@ -177,6 +179,8 @@ pub struct KitField {
     placeholder_dirty: bool,
     secret: bool,
     limit: Option<usize>,
+    /// The app is setting the value: the limit holds for typing alone.
+    setting: Rc<Cell<bool>>,
     focus_pending: bool,
     framed: bool,
     pending: Option<SharedString>,
@@ -195,6 +199,7 @@ impl KitField {
             placeholder_dirty: false,
             secret,
             limit: None,
+            setting: Rc::default(),
             focus_pending: false,
             framed: true,
             pending: None,
@@ -208,6 +213,8 @@ impl KitField {
         self
     }
 
+    /// The most characters typing can reach. A longer value the app sets still
+    /// shows whole, and can be cut down.
     pub fn max_len(mut self, limit: usize) -> Self {
         self.limit = Some(limit);
         self
@@ -267,7 +274,10 @@ impl gpui::Render for KitField {
                     .placeholder(self.placeholder.clone())
                     .masked(self.secret);
                 match self.limit {
-                    Some(max) => input.validate(move |text, _| text.chars().count() <= max),
+                    Some(max) => {
+                        let setting = self.setting.clone();
+                        input.validate(move |text, _| setting.get() || text.chars().count() <= max)
+                    }
                     None => input,
                 }
             });
@@ -286,7 +296,11 @@ impl gpui::Render for KitField {
             editor.update(cx, |input, cx| input.set_placeholder(next, window, cx));
         }
         if let Some(value) = self.pending.take() {
+            // Kit keeps the old text when the new one fails validation, and the
+            // app would save it as the new one's.
+            self.setting.set(true);
             editor.update(cx, |input, cx| input.set_value(value, window, cx));
+            self.setting.set(false);
         }
         if std::mem::take(&mut self.focus_pending) {
             editor.update(cx, |input, cx| input.focus(window, cx));
@@ -330,6 +344,27 @@ mod tests {
                 input.replace_text_in_range(Some(4..4), "z", window, cx);
             });
             assert_eq!(field.read(cx).value(cx).as_str(), "🌱éệ");
+        });
+    }
+
+    #[gpui::test]
+    fn a_value_past_the_limit_replaces_the_one_before(cx: &mut TestAppContext) {
+        use gpui::EntityInputHandler as _;
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("", false).max_len(5));
+        field.update(cx, |field, cx| field.set_value("short", cx));
+        cx.run_until_parked();
+        field.update(cx, |field, cx| field.set_value("a long fact", cx));
+        cx.run_until_parked();
+        let editor = field.read_with(cx, |field, _| field.editor.as_ref().unwrap().0.clone());
+        cx.update(|window, cx| {
+            assert_eq!(field.read(cx).value(cx).as_str(), "a long fact");
+            // It can be cut down, and the limit holds again from there.
+            editor.update(cx, |input, cx| {
+                input.replace_text_in_range(Some(4..11), "", window, cx);
+                input.replace_text_in_range(Some(4..4), "xyz", window, cx);
+            });
+            assert_eq!(field.read(cx).value(cx).as_str(), "a lo");
         });
     }
 

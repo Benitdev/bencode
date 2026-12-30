@@ -144,8 +144,8 @@ struct Shown {
     blocks: u64,
     /// What the running turn waits on.
     live: Option<Live>,
-    /// The clock's frame while a busy mark moves (a working figure or
-    /// a pulsing dot).
+    /// The clock's frame while a busy mark moves (the ticker's shimmer, a
+    /// working figure, a pulsing dot).
     tick: u64,
     /// The question form's state, and whether its "Other" field shows.
     question: Option<(QuestionUi, bool)>,

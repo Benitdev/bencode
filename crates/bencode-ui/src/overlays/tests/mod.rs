@@ -1,11 +1,12 @@
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, Window, div, prelude::FluentBuilder, px,
+    VisualTestContext, Window, canvas, div, prelude::FluentBuilder, px,
 };
 
 use super::Dialog;
+use crate::primitives::raise;
 use crate::theme::Theme;
 
 pub(super) fn settle(cx: &mut VisualTestContext) {
@@ -142,4 +143,35 @@ fn dialog_dismisses_only_on_an_enabled_scrim(cx: &mut TestAppContext) {
     cx.simulate_click(outside, gpui::Modifiers::none());
     settle(cx);
     assert_eq!(cx.update(|_, cx| view.read(cx).dismissals), 1);
+}
+
+/// Notes what paints, in order: a list raised in a dialog, then its content.
+struct Raising(Rc<RefCell<Vec<&'static str>>>);
+
+impl Render for Raising {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let paints = |what| {
+            let log = self.0.clone();
+            canvas(|_, _, _| {}, move |_, _, _, _| log.borrow_mut().push(what)).size_full()
+        };
+        self.0.borrow_mut().clear();
+        div().size_full().child(
+            Dialog::new("raising", "Raising", |_, _| {})
+                .child(raise("list", paints("list")))
+                .child(div().h(px(40.0)).child(paints("content"))),
+        )
+    }
+}
+
+// A click tells nothing here: a list under the dialog takes it all the same.
+#[gpui::test]
+fn a_list_paints_over_the_dialog_it_opens_in(cx: &mut TestAppContext) {
+    cx.update(Theme::init);
+    let log = Rc::<RefCell<Vec<_>>>::default();
+    let (_, cx) = cx.add_window_view({
+        let log = log.clone();
+        |_, _| Raising(log)
+    });
+    settle(cx);
+    assert_eq!(*log.borrow(), ["content", "list"]);
 }

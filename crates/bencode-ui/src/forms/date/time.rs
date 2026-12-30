@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point, prelude::*,
+    App, Div, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point,
+    prelude::*,
 };
 use jiff::civil::{Date, DateTime, Time};
 
@@ -78,6 +79,9 @@ fn time_columns(
                         .hover(move |style| style.bg(hover))
                 }
             })
+            // The popup keeps the keyboard: it closes when it loses it, and its
+            // arrows are not the radio group's.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_change(move |_, _, window, cx| pick(window, cx))
             .child(label)
     };
@@ -368,7 +372,8 @@ impl RenderOnce for TimePicker {
                         .occlude()
                         .track_focus(&inner)
                         .on_mouse_down_out(move |_, window, cx| out(window, cx))
-                        .on_key_down(move |event, window, cx| {
+                        // Ahead of a cell Tab reached, whose group reads arrows too.
+                        .capture_key_down(move |event, window, cx| {
                             let key = event.keystroke.key.as_str();
                             let shift = event.keystroke.modifiers.shift;
                             let step = |minutes: i64| {

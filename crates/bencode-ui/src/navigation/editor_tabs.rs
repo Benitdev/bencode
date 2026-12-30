@@ -286,7 +286,6 @@ impl RenderOnce for EditorTabs {
                     })
                     .when(preview, |el| el.italic())
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
                         run(&close, "close", &middle_id, window, cx)
                     })
@@ -322,6 +321,16 @@ impl RenderOnce for EditorTabs {
                             }
                         })
                     })
+                    // A press leaves the keyboard where it was. Kit's tab takes it
+                    // in its own handler, which only a child's runs ahead of.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default()
+                            }),
+                    )
                     .when_some(tab.icon, |el, icon| {
                         el.child(Icon::new(icon).size(IconSize::Sm).color(fg))
                     })
@@ -385,5 +394,89 @@ impl RenderOnce for EditorTabs {
                     })),
             )
             .children(overflow.map(|menu| div().flex_none().child(menu)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        Context, FocusHandle, Modifiers, Render, TestAppContext, VisualTestContext, point, px,
+    };
+
+    use super::*;
+    use crate::theme::Theme;
+
+    struct Editor {
+        typing: FocusHandle,
+        log: Vec<String>,
+    }
+
+    impl Render for Editor {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let log = |what: &'static str| {
+                let view = cx.entity();
+                move |id: &SharedString, _: &mut Window, cx: &mut App| {
+                    view.update(cx, |view, _| view.log.push(format!("{what} {id}")))
+                }
+            };
+            let view = cx.entity();
+            div()
+                .size_full()
+                .child(
+                    EditorTabs::new("tabs", ["a", "b"].map(|id| EditorTab::new(id, id)))
+                        .selected("a")
+                        .on_select(log("select"))
+                        .on_close(log("close"))
+                        .on_reorder(move |from, to, _, cx| {
+                            view.update(cx, |view, _| view.log.push(format!("{from} to {to}")))
+                        }),
+                )
+                .child(div().track_focus(&self.typing).size_full())
+        }
+    }
+
+    fn frame(cx: &mut VisualTestContext) {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_tab_takes_its_click_and_leaves_the_keyboard(cx: &mut TestAppContext) {
+        cx.update(Theme::init);
+        let (view, cx) = cx.add_window_view(|_, cx| Editor {
+            typing: cx.focus_handle(),
+            log: Vec::new(),
+        });
+        let typing = view.read_with(cx, |view, _| view.typing.clone());
+        cx.update(|window, cx| window.focus(&typing, cx));
+        frame(cx);
+        let mut drag = |from: f32, to: f32| {
+            let (none, left) = (Modifiers::none(), Some(MouseButton::Left));
+            let (from, to) = (point(px(from), px(18.)), point(px(to), px(18.)));
+            cx.simulate_mouse_move(from, None, none);
+            cx.simulate_mouse_down(from, MouseButton::Left, none);
+            frame(cx);
+            if from != to {
+                for step in 1..=4 {
+                    cx.simulate_mouse_move(from + (to - from) * (step as f32 / 4.), left, none);
+                    frame(cx);
+                }
+            }
+            cx.simulate_mouse_up(to, MouseButton::Left, none);
+            frame(cx);
+            assert!(cx.update(|window, _| typing.is_focused(window)));
+        };
+        // The first tab starts at 8 and each is some 50 wide, its button last.
+        drag(20., 20.);
+        drag(20., 75.);
+        let mut close = 0.;
+        for x in (24..60).step_by(4) {
+            close = x as f32;
+            drag(close, close);
+        }
+        assert!(close > 0.);
+        let log = view.read_with(cx, |view, _| view.log.clone());
+        assert_eq!(log[..2], ["select a", "0 to 1"]);
+        assert!(log.iter().any(|did| did == "close a"), "{log:?}");
     }
 }

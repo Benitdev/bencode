@@ -64,7 +64,7 @@ impl gpui::RenderOnce for LoadingInbox {
                 .size_0()
                 .overflow_hidden(),
         )
-        .child(crate::ui::motion::shimmer_text("Loading…", cx))
+        .child(crate::ui::shimmer::shimmer_text("Loading…", cx))
         .child(crate::ui::motion::skeleton(px(12.), cx))
     }
 }

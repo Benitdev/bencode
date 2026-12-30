@@ -1,12 +1,12 @@
 use gpui::{
-    Context, IntoElement, KeyUpEvent, Keystroke, Modifiers, ParentElement, Pixels, Point, Render,
-    ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, Styled, TestAppContext, TouchPhase,
-    VisualTestContext, Window, div, point, prelude::*, px,
+    Context, IntoElement, KeyUpEvent, Keystroke, Modifiers, MouseButton, ParentElement, Pixels,
+    Point, Render, ScrollDelta, ScrollEvent, ScrollHandle, ScrollSource, Styled, TestAppContext,
+    TouchPhase, VisualTestContext, Window, div, point, prelude::*, px,
 };
-use jiff::civil::time;
+use jiff::civil::{DateTime, Time, date, time};
 
 use super::setup;
-use crate::forms::{Choice, Select, TimePicker};
+use crate::forms::{Choice, DateTimePicker, Select, TimePicker};
 
 /// A wheel turned down by a few lines at `at`.
 pub(super) fn wheel(at: Point<Pixels>) -> ScrollEvent {
@@ -93,4 +93,79 @@ fn a_wheel_over_an_open_time_picker_leaves_the_page(cx: &mut TestAppContext) {
     cx.simulate_event(wheel(minutes.center()));
     cx.run_until_parked();
     assert_eq!(page.offset().y, px(0.0), "the page stayed");
+}
+
+/// Presses and releases with a frame between, as a hand does.
+fn click(at: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+struct Moment(DateTime);
+
+impl Render for Moment {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        div()
+            .size_full()
+            .child(
+                DateTimePicker::new("moment", Some(self.0)).on_change(move |at, _, cx| {
+                    view.update(cx, |view, cx| {
+                        view.0 = at;
+                        cx.notify();
+                    })
+                }),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_clicked_hour_lands_and_the_picker_stays(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Moment(date(2026, 9, 10).at(8, 0, 0, 0)));
+    open_with_enter(cx);
+    let hours = cx.debug_bounds("time-hours").expect("the picker opens");
+    click(hours.center(), cx);
+    assert_ne!(view.read_with(cx, |view, _| view.0.hour()), 8);
+    let minutes = cx.debug_bounds("time-minutes").expect("still open");
+    click(minutes.center(), cx);
+    assert_ne!(view.read_with(cx, |view, _| view.0.minute()), 0);
+}
+
+struct Hour(Time);
+
+impl Render for Hour {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        div()
+            .size_full()
+            .child(TimePicker::new("hour", self.0).on_change(move |at, _, cx| {
+                view.update(cx, |view, cx| {
+                    view.0 = at;
+                    cx.notify();
+                })
+            }))
+    }
+}
+
+#[gpui::test]
+fn up_is_later_after_a_clicked_hour_too(cx: &mut TestAppContext) {
+    setup(cx);
+    let (view, cx) = cx.add_window_view(|_, _| Hour(time(8, 0, 0, 0)));
+    open_with_enter(cx);
+    let hours = cx.debug_bounds("time-hours").expect("the picker opens");
+    click(hours.center(), cx);
+    let clicked = view.read_with(cx, |view, _| view.0);
+    assert_ne!(clicked.hour(), 8);
+    cx.simulate_keystrokes("up");
+    let later = |minutes| clicked.saturating_add(jiff::SignedDuration::from_mins(minutes));
+    assert_eq!(view.read_with(cx, |view, _| view.0), later(1));
+    // Nor does a cell Tab reached take the arrows.
+    cx.simulate_keystrokes("tab up");
+    assert_eq!(view.read_with(cx, |view, _| view.0), later(2));
 }

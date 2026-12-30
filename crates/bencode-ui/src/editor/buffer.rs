@@ -55,6 +55,18 @@ impl Buffer {
         (line, column)
     }
 
+    /// The offset at a line and column, or the nearest there is; undoes
+    /// [`Self::point`].
+    pub fn offset_at(&self, line: usize, column: usize) -> usize {
+        let range = self.line_range(line.min(self.lines() - 1));
+        let text = &self.text[range.clone()];
+        range.start
+            + text
+                .char_indices()
+                .nth(column)
+                .map_or(text.len(), |(at, _)| at)
+    }
+
     /// How far a line is indented, in characters.
     pub fn indent(&self, line: usize) -> usize {
         self.line(line)
@@ -126,6 +138,9 @@ mod tests {
             (1, 9),
             "a column is a character"
         );
+        assert_eq!(buffer.offset_at(1, 9), pi + 'π'.len_utf8());
+        assert_eq!(buffer.offset_at(1, 99), buffer.line_range(1).end);
+        assert_eq!(buffer.offset_at(99, 0), buffer.line_range(2).start);
         assert_eq!(Buffer::new("").lines(), 1);
         assert_eq!(buffer.indent(1), 4);
     }
