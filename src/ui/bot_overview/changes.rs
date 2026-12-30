@@ -241,12 +241,12 @@ impl BenCodeApp {
                     .text_size(Text::Md.px())
                     .line_height(px(20.0))
                     .text_color(fg)
-                    .child(
+                    .child(bencode_ui::forms::tab_moves_on(
                         gpui::component::input::Textarea::new(&changes.message)
                             .appearance(false)
                             .accessibility_id("bot-commit-message")
                             .aria_label("Commit message"),
-                    ),
+                    )),
             )
             .child(actions);
         let list = if staged.is_empty() && unstaged.is_empty() {

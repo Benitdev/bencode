@@ -276,9 +276,8 @@ impl BenCodeApp {
                     .offset(point(px(0.0), px(6.0)))
                     .snap_to_window()
                     .child(popover);
-                // Both Settings and a project's Theme Colors are bencode-ui
-                // layers: raised in them, as a deferred element would draw
-                // under the layer (or not at all).
+                // Raised, to draw over what holds it: Settings, or a project's
+                // Theme Colors dialog.
                 let placed = raise(
                     SharedString::from(format!("{prefix}accent-color-layer")),
                     placed,

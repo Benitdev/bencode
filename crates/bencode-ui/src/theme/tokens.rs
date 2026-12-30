@@ -280,11 +280,6 @@ impl Theme {
         px_to_rems(16.0)
     }
 
-    /// The label column of a description list.
-    pub fn label_width(&self) -> Rems {
-        px_to_rems(160.0)
-    }
-
     /// Widest a centered block of prose runs, such as an empty state's help.
     pub fn prose_width(&self) -> Rems {
         px_to_rems(320.0)
@@ -318,11 +313,6 @@ impl Theme {
     /// A dot that marks a state, such as unsaved changes.
     pub fn status_dot(&self) -> Rems {
         px_to_rems(6.0)
-    }
-
-    /// A switch's track; its thumb fills the height inside a small inset.
-    pub fn switch_track(&self) -> Size<Rems> {
-        size(px_to_rems(32.0), px_to_rems(18.0))
     }
 
     pub fn slider_track(&self) -> Rems {

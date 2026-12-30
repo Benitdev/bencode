@@ -51,9 +51,6 @@ macro_rules! mixable {
         }
 
         impl $name {
-            /// The names of its colors, each a field's.
-            pub const NAMES: &'static [&'static str] = &[$(stringify!($color)),*];
-
             /// The color named `token`, a field's name; any other name fails.
             pub fn token(&self, token: &str) -> Hsla {
                 match token {
@@ -62,13 +59,6 @@ macro_rules! mixable {
                 }
             }
 
-            /// The color named `token`, to change; any other name fails.
-            pub fn token_mut(&mut self, token: &str) -> &mut Hsla {
-                match token {
-                    $(stringify!($color) => &mut self.$color,)*
-                    other => panic!("no {} color {other}", stringify!($name).to_lowercase()),
-                }
-            }
         }
     };
 }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bencode_core::harness::HarnessKind;
 use bencode_core::harness::catalog::ModelOption;
 use bencode_core::remote::protocol::{EntryKind, EntryWire, HarnessWire, Request};
-use bencode_ui::forms::{ConnectionField, InputEvent};
+use bencode_ui::forms::{InputEvent, KitField};
 use gpui::{AppContext as _, Context, Entity};
 
 use crate::app::BenCodeApp;
@@ -78,13 +78,13 @@ pub struct MachineCatalog {
 pub struct RemoteUi {
     /// Settings' Add machine form is open.
     pub adding: bool,
-    pub target_input: Entity<ConnectionField>,
-    pub name_input: Entity<ConnectionField>,
-    pub port_input: Entity<ConnectionField>,
+    pub target_input: Entity<KitField>,
+    pub name_input: Entity<KitField>,
+    pub port_input: Entity<KitField>,
     /// SSH's password or passphrase, while it asks.
-    pub answer_input: Entity<ConnectionField>,
+    pub answer_input: Entity<KitField>,
     /// The folder dialog's path field.
-    pub path_input: Entity<ConnectionField>,
+    pub path_input: Entity<KitField>,
     pub job: Option<(Arc<Job>, JobKind)>,
     /// The machine whose Remove awaits confirmation.
     pub removing: Option<String>,
@@ -99,12 +99,11 @@ pub struct RemoteUi {
 
 impl RemoteUi {
     pub fn new(cx: &mut Context<BenCodeApp>) -> Self {
-        let target_input =
-            cx.new(|_| ConnectionField::new("user@my-mac-mini or an SSH alias", false));
-        let name_input = cx.new(|_| ConnectionField::new("Optional, e.g. Home Mac mini", false));
-        let port_input = cx.new(|_| ConnectionField::new("From SSH config", false));
-        let answer_input = cx.new(|_| ConnectionField::new("", true));
-        let path_input = cx.new(|_| ConnectionField::new("/home/me/code/my-app", false));
+        let target_input = cx.new(|_| KitField::new("user@my-mac-mini or an SSH alias", false));
+        let name_input = cx.new(|_| KitField::new("Optional, e.g. Home Mac mini", false));
+        let port_input = cx.new(|_| KitField::new("From SSH config", false));
+        let answer_input = cx.new(|_| KitField::new("", true));
+        let path_input = cx.new(|_| KitField::new("/home/me/code/my-app", false));
         let subscriptions = vec![
             cx.subscribe(&target_input, Self::on_form_input),
             cx.subscribe(&name_input, Self::on_form_input),
@@ -146,7 +145,7 @@ impl RemoteUi {
 
     fn on_form_input(
         this: &mut BenCodeApp,
-        _: Entity<ConnectionField>,
+        _: Entity<KitField>,
         event: &InputEvent,
         cx: &mut Context<BenCodeApp>,
     ) {

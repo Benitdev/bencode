@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ElementId, FocusHandle, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, div, point, prelude::*, px,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, div, point, prelude::*, px,
 };
 use smallvec::SmallVec;
 
@@ -17,6 +17,15 @@ use crate::{
 
 /// A dialog's way out: it hands focus back, then runs the owner's close.
 pub type Close = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The key context of a dialog's content.
+const CONTEXT: &str = "BenCodeDialog";
+
+/// Whether a dialog has the keyboard. Escape is its own then, or its open
+/// list's, before that of anything it covers.
+pub fn dialog_has_keyboard(window: &Window) -> bool {
+    (window.context_stack().iter()).any(|context| context.contains(CONTEXT))
+}
 
 type Action = Box<dyn FnOnce(Close) -> AnyElement>;
 type OnEnter = Box<dyn FnOnce(Close) -> Run>;
@@ -249,6 +258,7 @@ impl RenderOnce for Dialog {
                 .into_any_element()
         };
         let layer = div()
+            .key_context(CONTEXT)
             .when(fullscreen, |layer| layer.size_full())
             .on_key_down(move |event, window, cx| {
                 if event.keystroke.key == "escape" {
@@ -295,6 +305,20 @@ impl RenderOnce for Dialog {
                     .with_easing(motion::ease_out_cubic),
                 |scrim, t| scrim.opacity(t),
             );
+        // Occluding, so the page under it neither scrolls nor lights up. That
+        // hides Kit's own listener for a press outside, a layer below.
+        let closes = self.scrim_closes;
+        let cancel = dismiss.clone();
+        let scrim = div()
+            .size_full()
+            .occlude()
+            .on_any_mouse_down(move |event, window, cx| {
+                cx.stop_propagation();
+                if closes && event.button == MouseButton::Left {
+                    dismiss(window, cx);
+                }
+            })
+            .child(scrim);
         gpui::base::Dialog::new(cx)
             .open(true)
             .accessibility_id(self.id.to_string())
@@ -305,8 +329,9 @@ impl RenderOnce for Dialog {
             .focus_handle(focus)
             // Prompt fields and nested pickers handle Enter/Escape first.
             .close_on_escape(false)
-            .close_on_backdrop_press(self.scrim_closes)
-            .request_close(move |_, window, cx| dismiss(window, cx))
+            .close_on_backdrop_press(false)
+            // A closed list in the dialog hands its Escape on as an action.
+            .request_close(move |_, window, cx| cancel(window, cx))
             .backdrop(scrim)
             .popup(layer)
             .into_any_element()

@@ -121,7 +121,7 @@ impl RenderOnce for Overline {
     }
 }
 
-/// H1 to H6.
+/// H1 to H3.
 #[derive(IntoElement)]
 pub struct Heading {
     level: u8,
@@ -153,18 +153,6 @@ impl Heading {
 
     pub fn h3(text: impl Into<SharedString>) -> Self {
         Self::new(3, text)
-    }
-
-    pub fn h4(text: impl Into<SharedString>) -> Self {
-        Self::new(4, text)
-    }
-
-    pub fn h5(text: impl Into<SharedString>) -> Self {
-        Self::new(5, text)
-    }
-
-    pub fn h6(text: impl Into<SharedString>) -> Self {
-        Self::new(6, text)
     }
 }
 

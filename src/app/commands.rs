@@ -789,10 +789,12 @@ impl BenCodeApp {
             }
         }))
         .on_action(cx.listener(|this, _: &CloseView, window, cx| {
+            // What a dialog covers waits for the dialog to close.
+            let covered = bencode_ui::overlays::dialog_has_keyboard(window);
             if this.search.open {
                 this.close_search_modal(cx);
-            } else if this.close_settings_layer(cx) {
-            } else if this.surface.is_some() {
+            } else if !covered && this.close_settings_layer(cx) {
+            } else if !covered && this.surface.is_some() {
                 this.close_surface(cx);
             } else if !this.close_lightbox(cx)
                 && !this.close_quick_open(cx)
@@ -805,7 +807,7 @@ impl BenCodeApp {
                 && !this.close_find(cx)
                 && !this.close_project_search(cx)
                 && !this.close_browser_picker(cx)
-                && !this.stop_focused_turn(window, cx)
+                && (covered || !this.stop_focused_turn(window, cx))
             {
                 cx.propagate();
             }

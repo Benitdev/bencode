@@ -26,6 +26,11 @@ pub const MAX_WIDTH: f32 = 960.0;
 /// the window.
 const MAX_SHARE: f32 = 0.62;
 
+/// The most characters a new habit's fields take.
+pub const HABIT_NAME_MAX: usize = 80;
+pub const HABIT_TARGET_MAX: usize = 140;
+pub const HABIT_ALLOW_MAX: usize = 600;
+
 /// MonoCode `MonoOverviewTab`, with Board where MonoCode lists Sessions.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OverviewTab {
@@ -501,7 +506,7 @@ impl BenCodeApp {
     pub fn open_new_habit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .validate(|value, _| value.chars().count() <= 80)
+                .validate(|value, _| value.chars().count() <= HABIT_NAME_MAX)
                 .placeholder("Name")
         });
         let instructions = cx.new(|cx| {
@@ -519,11 +524,12 @@ impl BenCodeApp {
         })
         .detach();
         let target = cx.new(|cx| {
-            InputState::new(window, cx).validate(|value, _| value.chars().count() <= 140)
+            InputState::new(window, cx)
+                .validate(|value, _| value.chars().count() <= HABIT_TARGET_MAX)
         });
         let allow = cx.new(|cx| {
             InputState::new(window, cx)
-                .validate(|value, _| value.chars().count() <= 600)
+                .validate(|value, _| value.chars().count() <= HABIT_ALLOW_MAX)
                 .placeholder("Also from (logins, comma-separated)")
         });
         cx.observe(&name, |_, _, cx| cx.notify()).detach();

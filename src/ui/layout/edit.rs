@@ -1,4 +1,4 @@
-//! Structural edits: remove or close one, and store resized shares.
+//! Structural edits: remove a pane, and store resized shares.
 
 use super::{LayoutNode, collapse, first_leaf_id, leaf, map_children, normalize};
 

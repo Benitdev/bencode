@@ -676,6 +676,7 @@ impl RenderOnce for Select {
             .as_ref()
             .and_then(|value| choices.iter().find(|choice| choice.value == *value))
             .cloned();
+        let value = shown.as_ref().map(|choice| choice.label.clone());
         let placeholder =
             (self.placeholder.clone()).unwrap_or_else(|| i18n::text(cx, "select.placeholder", &[]));
         let colors = &cx.theme().colors;
@@ -724,6 +725,7 @@ impl RenderOnce for Select {
             return trigger.into_any_element();
         }
         let (id, on_change) = (self.id.clone(), self.on_change);
+        let label = self.label;
         let list = Listing {
             id: &self.id,
             rows: choices,
@@ -742,6 +744,9 @@ impl RenderOnce for Select {
             window,
             cx,
         )
+        // The root is the combo box assistive technology finds, not the trigger.
+        .when_some(label, |root, label| root.accessibility_label(label))
+        .when_some(value, |root, value| root.accessibility_value(value))
         .into_any_element()
     }
 }

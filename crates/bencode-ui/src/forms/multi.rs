@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ClickEvent, ElementId, Focusable, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::*,
+    App, ElementId, Focusable, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    RenderOnce, SharedString, Styled, Window, div, prelude::*,
 };
 
 use super::{
@@ -352,13 +352,13 @@ impl RenderOnce for MultiSelect {
             .when(!disabled, |field| {
                 field
                     .cursor_pointer()
-                    .on_click(move |event, window, cx| {
-                        if matches!(event, ClickEvent::Mouse(_)) {
-                            if open {
-                                toggle_close(window, cx);
-                            } else {
-                                toggle_open(window, cx);
-                            }
+                    // On the press: it closes the open list from outside too,
+                    // and the release would find it closed and open it again.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        if open {
+                            toggle_close(window, cx);
+                        } else {
+                            toggle_open(window, cx);
                         }
                     })
                     .on_key_down(move |event, window, cx| {

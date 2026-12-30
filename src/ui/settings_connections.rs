@@ -7,7 +7,6 @@
 //! existing host by URL" and its device tokens (Revoke access) are not here.
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
-
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::{

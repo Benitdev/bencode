@@ -20,7 +20,7 @@ pub(crate) use code::{Kind, lex};
 pub use code::{code_highlights, json_highlights};
 pub use color::{ColorPicker, ColorSwatch, EyeDropper};
 pub use date::{Calendar, DatePicker, DateTimePicker, TimePicker};
-pub use input::{Input, KitField, KitField as ConnectionField};
+pub use input::{Input, KitField, paste_to_fit, tab_moves_on};
 pub use multi::MultiSelect;
 pub use number::{NumberInput, ScrubInput};
 pub use options::Choice;

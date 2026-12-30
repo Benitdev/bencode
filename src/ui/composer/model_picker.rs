@@ -1595,6 +1595,8 @@ impl BenCodeApp {
             .flex()
             .items_center()
             .gap_2p5()
+            // A uniform list lays each row out by itself, as wide as it asks.
+            .w_full()
             .h(px(OPTION_HEIGHT))
             .px_2()
             .rounded(px(8.0))

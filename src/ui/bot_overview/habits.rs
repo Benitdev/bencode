@@ -5,7 +5,7 @@
 //! page replaces the list until Back, as an artifact does.
 
 use bencode_ui::buttons::{Button, ButtonVariant, IconButton};
-use bencode_ui::forms::{Choice, Select};
+use bencode_ui::forms::{Choice, Select, paste_to_fit};
 use bencode_ui::primitives::{Icon, IconName};
 use bencode_ui::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::component::{Sizable as _, input::Input};
@@ -16,7 +16,9 @@ use gpui::{
 
 use super::{STROKE, empty_state};
 use crate::app::BenCodeApp;
-use crate::app::bot_overview::{HabitRoute, OverviewTab};
+use crate::app::bot_overview::{
+    HABIT_ALLOW_MAX, HABIT_NAME_MAX, HABIT_TARGET_MAX, HabitRoute, OverviewTab,
+};
 use crate::bots::Bot;
 use crate::bots::habits::{self, Habit, HabitOutcome, HabitRun, TodayState};
 use crate::bots::triggers::{self, TriggerKind};
@@ -772,12 +774,14 @@ impl BenCodeApp {
             .min_h_0()
             .overflow_y_scroll()
             .child(
-                div().px_2().pt_3().child(
+                div().px_2().pt_3().child(paste_to_fit(
+                    &form.name,
+                    HABIT_NAME_MAX,
                     Input::new(&form.name)
                         .small()
                         .accessibility_id("habit-name")
                         .aria_label("Habit name"),
-                ),
+                )),
             )
             .child(
                 div()
@@ -791,18 +795,26 @@ impl BenCodeApp {
                             } else {
                                 "Project"
                             },
-                            Input::new(&form.target)
-                                .small()
-                                .accessibility_id("habit-target")
-                                .aria_label("Repository or project"),
+                            paste_to_fit(
+                                &form.target,
+                                HABIT_TARGET_MAX,
+                                Input::new(&form.target)
+                                    .small()
+                                    .accessibility_id("habit-target")
+                                    .aria_label("Repository or project"),
+                            ),
                             fg,
                         ))
                         .child(property(
                             "Asked by",
-                            Input::new(&form.allow)
-                                .small()
-                                .accessibility_id("habit-allow")
-                                .aria_label("Allowed logins"),
+                            paste_to_fit(
+                                &form.allow,
+                                HABIT_ALLOW_MAX,
+                                Input::new(&form.allow)
+                                    .small()
+                                    .accessibility_id("habit-allow")
+                                    .aria_label("Allowed logins"),
+                            ),
                             fg,
                         ))
                     })

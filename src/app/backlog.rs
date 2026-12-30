@@ -91,7 +91,7 @@ impl BenCodeApp {
     /// The connection form: Connect follows what is typed, Enter submits.
     pub(crate) fn on_backlog_form_input(
         &mut self,
-        _: gpui::Entity<bencode_ui::forms::ConnectionField>,
+        _: gpui::Entity<bencode_ui::forms::KitField>,
         event: &bencode_ui::forms::InputEvent,
         cx: &mut Context<Self>,
     ) {

@@ -202,11 +202,6 @@ impl ErrorView {
             .body("The link may be broken, or the page has moved.")
     }
 
-    pub fn no_permission(id: impl Into<ElementId>) -> Self {
-        Self::with_code(id, "403", "You don't have access")
-            .body("Ask an owner to share it with you.")
-    }
-
     pub fn maintenance(id: impl Into<ElementId>) -> Self {
         Self::new(id, IconName::Wrench, "Down for maintenance").body("We'll be back shortly.")
     }

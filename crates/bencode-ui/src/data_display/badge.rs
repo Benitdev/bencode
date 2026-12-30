@@ -257,7 +257,10 @@ impl RenderOnce for Tag {
                         .rounded(theme.radius(Radius::Sm))
                         .cursor_pointer()
                         .hover(move |style| style.bg(remove_hover))
-                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        })
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
                             remove_it(window, cx)

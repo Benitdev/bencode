@@ -877,13 +877,21 @@ impl BenCodeApp {
                     })
                 })
                 .collect();
-            div().min_h_0().mb_2().child(CommandRows {
-                owner: cx.entity().downgrade(),
-                items,
-                order: commands.iter().map(|(index, _)| *index).collect(),
-                active: self.quick_open.active,
-                query: query.clone(),
-            })
+            // A press on the list leaves the keyboard in the query.
+            let keep = |_: &gpui::MouseDownEvent, window: &mut Window, _: &mut gpui::App| {
+                window.prevent_default()
+            };
+            div()
+                .min_h_0()
+                .mb_2()
+                .capture_any_mouse_down(keep)
+                .child(CommandRows {
+                    owner: cx.entity().downgrade(),
+                    items,
+                    order: commands.iter().map(|(index, _)| *index).collect(),
+                    active: self.quick_open.active,
+                    query: query.clone(),
+                })
         } else {
             // Build only visible rows, including while the card is moving.
             let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {

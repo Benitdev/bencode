@@ -1,11 +1,13 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui::{
-    Context, InteractiveElement, IntoElement, ParentElement, Render, Styled, TestAppContext,
-    VisualTestContext, Window, canvas, div, prelude::FluentBuilder, px,
+    Context, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, TestAppContext, VisualTestContext, Window, canvas, div,
+    point, prelude::FluentBuilder, px,
 };
 
-use super::Dialog;
+use super::{Dialog, dialog_has_keyboard};
+use crate::forms::{Choice, Select};
 use crate::primitives::raise;
 use crate::theme::Theme;
 
@@ -174,4 +176,100 @@ fn a_list_paints_over_the_dialog_it_opens_in(cx: &mut TestAppContext) {
     });
     settle(cx);
     assert_eq!(*log.borrow(), ["content", "list"]);
+}
+
+/// A dialog over a page that scrolls, with a list of Kit's in it.
+struct Covering {
+    page: ScrollHandle,
+    open: bool,
+    /// Escapes the app took for itself.
+    taken: usize,
+}
+
+gpui::actions!(covering, [Leave]);
+
+impl Render for Covering {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity();
+        div()
+            .size_full()
+            .on_action(cx.listener(|this, _: &Leave, window, cx| {
+                if dialog_has_keyboard(window) {
+                    cx.propagate();
+                } else {
+                    this.taken += 1;
+                }
+            }))
+            .child(
+                div()
+                    .id("page")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page)
+                    .child(div().h(px(4000.0))),
+            )
+            .when(self.open, |root| {
+                root.child(
+                    Dialog::new("covering", "Covering", move |_, cx| {
+                        view.update(cx, |this, cx| {
+                            this.open = false;
+                            cx.notify();
+                        })
+                    })
+                    .child(
+                        Select::new("branch", ["one", "two"].map(|name| Choice::new(name, name)))
+                            .searchable(),
+                    ),
+                )
+            })
+    }
+}
+
+#[gpui::test]
+fn a_dialog_covers_its_page_from_the_wheel_and_escape(cx: &mut TestAppContext) {
+    cx.update(crate::init_for_tests);
+    // As the app binds it: no context, so ahead of any list's own.
+    cx.update(|cx| cx.bind_keys([gpui::KeyBinding::new("escape", Leave, None)]));
+    let page = ScrollHandle::new();
+    let (view, cx) = cx.add_window_view({
+        let page = page.clone();
+        |_, _| Covering {
+            page,
+            open: true,
+            taken: 0,
+        }
+    });
+    settle(cx);
+    cx.simulate_event(gpui::ScrollEvent {
+        position: point(px(15.), px(300.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-120.))),
+        ..Default::default()
+    });
+    settle(cx);
+    assert_eq!(page.offset().y, px(0.), "the page stayed");
+
+    // Escape closes the list, then the dialog, and only then is the app's.
+    let mut opened = false;
+    for _ in 0..4 {
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("down");
+        settle(cx);
+        opened = cx.update(|window, _| {
+            window
+                .context_stack()
+                .iter()
+                .any(|context| context.contains("SearchableList") || context.contains("Combobox"))
+        });
+        if opened {
+            break;
+        }
+    }
+    assert!(opened, "the list opens");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(view.read_with(cx, |view, _| view.open), "the list's Escape");
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    assert!(!view.read_with(cx, |view, _| view.open), "the dialog's");
+    assert_eq!(view.read_with(cx, |view, _| view.taken), 0);
 }

@@ -9,7 +9,6 @@ use gpui::component::input::{Input, InputContentType};
 use gpui::{AnyElement, Context, IntoElement, ParentElement, Styled, div};
 
 use crate::app::BenCodeApp;
-
 use crate::ui::tokens::{Ink, Status, Text, Tone as _};
 
 impl BenCodeApp {

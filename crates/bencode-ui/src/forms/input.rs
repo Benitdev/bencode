@@ -264,6 +264,53 @@ impl KitField {
     }
 }
 
+/// `field`, where a paste past `max` characters fills what is left. Kit's own
+/// limit, `validate`, drops such a paste whole and says nothing.
+pub fn paste_to_fit(
+    editor: &Entity<gpui::component::input::InputState>,
+    max: usize,
+    field: impl IntoElement,
+) -> gpui::Div {
+    let editor = editor.clone();
+    div().w_full().child(field).capture_action(
+        move |_: &gpui::component::input::Paste, window, cx| {
+            let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                return;
+            };
+            let state = editor.read(cx);
+            let kept = state.value().chars().count() - state.selected_value().chars().count();
+            let room = max.saturating_sub(kept);
+            if text.chars().count() <= room {
+                return;
+            }
+            cx.stop_propagation();
+            let line = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            let fits: String = line.chars().take(room).collect();
+            log::info!("input: a paste cut to the {room} characters left");
+            if !fits.is_empty() {
+                editor.update(cx, |editor, cx| editor.replace(fits, window, cx));
+            }
+        },
+    )
+}
+
+/// `field`, a text area where Tab moves on as in any other field, not indents.
+pub fn tab_moves_on(field: impl IntoElement) -> gpui::Div {
+    use crate::primitives::{FocusNext, FocusPrev};
+    use gpui::component::input::{IndentInline, OutdentInline};
+    div()
+        .w_full()
+        .child(field)
+        .capture_action(|_: &IndentInline, window, cx| {
+            cx.stop_propagation();
+            window.dispatch_action(Box::new(FocusNext), cx);
+        })
+        .capture_action(|_: &OutdentInline, window, cx| {
+            cx.stop_propagation();
+            window.dispatch_action(Box::new(FocusPrev), cx);
+        })
+}
+
 impl gpui::Render for KitField {
     fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         use gpui::component::input::{Input, InputContentType, InputEvent, InputState};
@@ -305,7 +352,7 @@ impl gpui::Render for KitField {
         if std::mem::take(&mut self.focus_pending) {
             editor.update(cx, |input, cx| input.focus(window, cx));
         }
-        Input::new(editor)
+        let field = Input::new(editor)
             .appearance(self.framed)
             .when(self.secret, |input| {
                 input
@@ -316,14 +363,19 @@ impl gpui::Render for KitField {
                             .color(cx.theme().colors.fg_subtle),
                     )
                     .mask_toggle()
-            })
+            });
+        match self.limit {
+            Some(max) => paste_to_fit(editor, max, field).into_any_element(),
+            None => field.into_any_element(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::KitField;
-    use gpui::TestAppContext;
+    use gpui::Styled as _;
+    use gpui::{AppContext as _, TestAppContext};
 
     #[gpui::test]
     fn pending_focus_and_unicode_limit_apply_to_the_new_editor(cx: &mut TestAppContext) {
@@ -366,6 +418,70 @@ mod tests {
             });
             assert_eq!(field.read(cx).value(cx).as_str(), "a lo");
         });
+    }
+
+    #[gpui::test]
+    fn a_long_paste_fills_what_is_left(cx: &mut TestAppContext) {
+        crate::forms::tests::setup(cx);
+        let (field, cx) = cx.add_window_view(|_, _| KitField::new("", false).max_len(6));
+        field.update(cx, |field, cx| {
+            field.set_value("ab", cx);
+            field.request_focus(cx);
+        });
+        cx.run_until_parked();
+        let paste = |text: &str, cx: &mut gpui::VisualTestContext| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.into()));
+            cx.dispatch_action(gpui::component::input::Paste);
+            field.read_with(cx, |field, cx| field.value(cx).to_string())
+        };
+        cx.simulate_keystrokes("end");
+        assert_eq!(paste("ệ\n🌱 long", cx), "abệ 🌱 ");
+        assert_eq!(paste("more", cx), "abệ 🌱 ");
+        // What is selected makes room.
+        cx.dispatch_action(gpui::component::input::SelectAll);
+        assert_eq!(paste("replaced", cx), "replac");
+    }
+
+    #[gpui::test]
+    fn tab_leaves_a_text_area_that_is_part_of_a_form(cx: &mut TestAppContext) {
+        use crate::primitives::FocusScope;
+        use gpui::component::input::{Textarea, TextareaState};
+        use gpui::{Focusable as _, ParentElement as _};
+        struct Form(
+            gpui::Entity<TextareaState>,
+            gpui::FocusHandle,
+            gpui::FocusHandle,
+        );
+        impl gpui::Render for Form {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                use gpui::InteractiveElement as _;
+                FocusScope::new(&self.1)
+                    .child(super::tab_moves_on(Textarea::new(&self.0)))
+                    .child(gpui::div().track_focus(&self.2).size(gpui::px(16.0)))
+            }
+        }
+        cx.update(crate::init_for_tests);
+        let (form, cx) = cx.add_window_view(|window, cx| {
+            Form(
+                cx.new(|cx| TextareaState::new(window, cx)),
+                cx.focus_handle(),
+                cx.focus_handle().tab_stop(true),
+            )
+        });
+        let (area, next) = form.read_with(cx, |form, _| (form.0.clone(), form.2.clone()));
+        cx.update(|window, cx| window.focus(&area.read(cx).focus_handle(cx), cx));
+        cx.run_until_parked();
+        cx.simulate_input("fix");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(
+            area.read_with(cx, |area, _| area.value().to_string()),
+            "fix"
+        );
+        assert!(cx.update(|window, _| next.is_focused(window)));
     }
 
     #[gpui::test]

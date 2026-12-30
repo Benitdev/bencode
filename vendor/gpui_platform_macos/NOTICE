@@ -7,7 +7,7 @@ Modified for BenCode:
   commits 189d64a0, c341daf6): a shared `CVDisplayLink` CoreVideo stopped
   behind the registry's back is started again (`CVDisplayLinkIsRunning`); a
   start is a failure only when the link really is stopped. macOS 14 and later
-  pace frames with a `CAMetalDisplayLink` instead, so this serves macOS 12-13.
+  pace frames with the view's `CADisplayLink` instead, so this serves macOS 12-13.
 - src/window.rs (MonoCode be06a810): starting frames counts the active app's
   main or key window as visible whatever its occlusion state says
   (`is_frontmost`), so a synchronous redraw while AppKit briefly reports it
@@ -23,6 +23,5 @@ Modified for BenCode:
   key press when AppKit leaves the window itself as first responder.
 
 BenCode 0.3.10 also watched for frames that stopped (`watch_frames`) and
-yielded to AppKit's redraws during a live resize; 0.3.14's Metal display link
-wakes on GPUI's frame waker and draws into the drawables it hands out, so
-those are gone.
+yielded to AppKit's redraws during a live resize; the view's display link in
+0.3.0 wakes on GPUI's frame waker, so those are gone.
