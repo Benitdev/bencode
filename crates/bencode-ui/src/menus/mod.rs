@@ -4,9 +4,11 @@ mod hosts;
 mod menu;
 mod model;
 mod point;
+mod row;
 pub use hosts::{DropdownMenu, OverflowMenu, SplitButton};
 pub use model::{Menu, MenuItem};
 pub(crate) use point::{PointMenu, beside, editing_keys, run_on};
+pub use row::{MenuRow, RowLook};
 
 #[cfg(test)]
 mod tests {
@@ -79,5 +81,39 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(host.read_with(cx, |host, _| host.0), 1);
+    }
+
+    /// Rows the app draws in a menu of its own, counting their presses.
+    struct Rows([usize; 2]);
+    impl Render for Rows {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let row = |ix: usize, disabled| {
+                MenuRow::new(("own-row", ix), "Rename")
+                    .look(RowLook::Context)
+                    .disabled(disabled)
+                    .build(cx)
+                    .debug_selector(move || format!("own-row-{ix}"))
+                    .on_click(cx.listener(move |this, _, _, _| this.0[ix] += 1))
+            };
+            div()
+                .w(px(200.))
+                .flex()
+                .flex_col()
+                .child(row(0, false))
+                .child(row(1, true))
+        }
+    }
+
+    #[gpui::test]
+    fn a_row_fills_its_menu_and_a_disabled_one_takes_no_press(cx: &mut TestAppContext) {
+        cx.update(crate::init_for_tests);
+        let (rows, cx) = cx.add_window_view(|_, _| Rows([0; 2]));
+        cx.run_until_parked();
+        for selector in ["own-row-0", "own-row-1"] {
+            let row = cx.debug_bounds(selector).unwrap();
+            assert_eq!(row.size, gpui::size(px(200.), px(28.)));
+            cx.simulate_click(row.center(), gpui::Modifiers::none());
+        }
+        rows.read_with(cx, |rows, _| assert_eq!(rows.0, [1, 0]));
     }
 }

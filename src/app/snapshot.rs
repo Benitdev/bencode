@@ -545,9 +545,24 @@ const SCENES: &[(&str, SetUp)] = &[
             app.open_rail_project_menu(&path, at, cx);
         }
     }),
+    // A file's menu in the Explorer, the keys on its first row: shortcuts,
+    // separators, and Delete in red. After `explorer`: a tree still loading
+    // closes it.
+    ("file-menu", |app, _, cx| {
+        app.close_rail_menu(cx);
+        app.show_inspector(InspectorMode::Files, cx);
+        let target = crate::ui::file_tree::MenuTarget {
+            path: "README.md".into(),
+            is_dir: false,
+        };
+        let at = gpui::point(crate::ui::scale::px(900.0), crate::ui::scale::px(200.0));
+        app.open_tree_menu(target, at, cx);
+        app.tree_menu_key("down", cx);
+    }),
     // A thread of this project at work (`stage_agents`): the ember circles
     // the composer.
     ("runner", |app, _, cx| {
+        app.close_tree_menu(cx);
         app.close_rail_menu(cx);
         if app.runs.is_empty() {
             stage_agents(app);

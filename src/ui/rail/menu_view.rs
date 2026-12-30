@@ -23,7 +23,7 @@ use crate::app::BenCodeApp;
 use crate::app::session_folders::{FOLDER_COLORS, palette_color, parse_hex, to_hex};
 use crate::bots::figure::{Body, Figure};
 use crate::ui::app_callback::app_callback_with;
-use crate::ui::explorer_menu::{self, MenuEntry, MenuPlace, MenuView};
+use crate::ui::explorer_menu::{self, MENU_LAYER, MenuActions, MenuEntry, MenuPlace, MenuView};
 use crate::ui::icons::ExtraIcon;
 use crate::ui::project_badge::{BadgeMark, ProjectBadge, project_badge_still};
 use crate::ui::tokens::RED_400;
@@ -279,20 +279,7 @@ impl BenCodeApp {
     pub(super) fn render_rail_submenu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let submenu = self.rail_ui.submenu.as_ref()?;
         let entries = self.rail_submenu_entries(submenu.kind);
-        let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
-        let on_hover = submenu.active.is_some().then(|| {
-            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = hover_app.update(cx, |this, cx| {
-                    if let Some(s) = this.rail_ui.submenu.as_mut()
-                        && s.active.take().is_some()
-                    {
-                        cx.notify();
-                    }
-                });
-            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
-        });
-        Some(explorer_menu::render_menu(
+        Some(explorer_menu::render_app_menu(
             MenuView {
                 id: "rail-submenu",
                 entries: &entries,
@@ -301,24 +288,24 @@ impl BenCodeApp {
                 width: SUBMENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: MENU_LAYER,
             },
-            on_hover,
-            move |ix, _, cx| {
-                if let Err(err) = pick_app.update(cx, |this, cx| this.pick_rail_submenu(ix, cx)) {
-                    log::debug!("rail submenu pick after app drop: {err:#}");
-                }
-            },
-            // A press in the menu it came from closes just the submenu; the
-            // menu's own outside check handles presses elsewhere.
-            move |_, cx| {
-                let closed = close_app.update(cx, |this, cx| {
+            MenuActions {
+                unmark: |this, cx| {
+                    if let Some(menu) = this.rail_ui.submenu.as_mut()
+                        && menu.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                },
+                pick: Self::pick_rail_submenu,
+                dismiss: |this, _, cx| {
+                    // A press in the menu it came from closes just the
+                    // submenu; that menu's own outside check handles the rest.
                     if this.rail_ui.submenu.take().is_some() {
                         cx.notify();
                     }
-                });
-                if let Err(err) = closed {
-                    log::debug!("rail submenu close after app drop: {err:#}");
-                }
+                },
             },
             cx,
         ))

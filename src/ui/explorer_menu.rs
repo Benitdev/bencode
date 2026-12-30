@@ -5,15 +5,17 @@
 
 use std::rc::Rc;
 
-use bencode_ui::primitives::{Icon, IconName, Tooltip};
+use bencode_ui::menus::{MenuRow, RowLook};
+use bencode_ui::primitives::{IconName, Tooltip};
 use bencode_ui::theme::{ActiveTheme, IconSize};
 use gpui::{
-    AnimationExt, AnyElement, App, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Point, SharedString, Styled, Window, anchored, deferred, div, prelude::*, relative, rgb,
+    AnimationExt, AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Point, Role, SharedString, Styled, Window, anchored, deferred, div, prelude::*,
 };
 
+use crate::app::BenCodeApp;
 use crate::ui::scale::px;
-use crate::ui::tokens::{Fill, Ink, InteractiveSurface as _, Text, Tone as _};
+use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuAction {
@@ -32,8 +34,9 @@ pub struct MenuAction {
     pub spin: bool,
     /// MonoCode `title`: shown on hover, so the row keeps its `h-7`.
     pub tooltip: Option<String>,
-    /// Opens a submenu beside it: a `ChevronRight size-3.5` at its end.
-    pub submenu: bool,
+    /// Opens a submenu beside it (`ChevronRight size-3.5` at its end), and
+    /// whether that is open.
+    pub submenu: Option<bool>,
 }
 
 impl MenuAction {
@@ -50,12 +53,12 @@ impl MenuAction {
             icon: None,
             spin: false,
             tooltip: None,
-            submenu: false,
+            submenu: None,
         }
     }
 
-    pub fn submenu(mut self) -> Self {
-        self.submenu = true;
+    pub fn submenu(mut self, open: bool) -> Self {
+        self.submenu = Some(open);
         self
     }
 
@@ -119,7 +122,7 @@ fn item_indices(entries: &[MenuEntry]) -> Vec<usize> {
 
 /// Moves the active row by `dir`, wrapping across separators; from `None`,
 /// `↓` lands on the first row and `↑` on the last.
-pub fn step(entries: &[MenuEntry], active: Option<usize>, dir: isize) -> Option<usize> {
+fn step(entries: &[MenuEntry], active: Option<usize>, dir: isize) -> Option<usize> {
     let rows = item_indices(entries);
     if rows.is_empty() {
         return None;
@@ -134,6 +137,28 @@ pub fn step(entries: &[MenuEntry], active: Option<usize>, dir: isize) -> Option<
             }
         }
     }
+}
+
+/// What a key does to an open menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuKey {
+    /// This row is the keys' target now.
+    Mark(Option<usize>),
+    /// The target row was chosen; `None` when there is none yet.
+    Pick(Option<usize>),
+    Close,
+}
+
+/// Reads `key` for a menu whose target row is `active` (MonoCode
+/// `ExplorerMenu.onMenuKey`); `None` for a key that is not the menu's.
+pub fn read_key(key: &str, entries: &[MenuEntry], active: Option<usize>) -> Option<MenuKey> {
+    Some(match key {
+        "down" => MenuKey::Mark(step(entries, active, 1)),
+        "up" => MenuKey::Mark(step(entries, active, -1)),
+        "enter" | "space" => MenuKey::Pick(active),
+        "escape" => MenuKey::Close,
+        _ => return None,
+    })
 }
 
 /// The picked row's id, unless it is disabled.
@@ -175,19 +200,54 @@ pub struct MenuView<'a> {
     pub focus: &'a gpui::FocusHandle,
     /// Drawn above the rows (MonoCode's folder colour swatches).
     pub header: Option<AnyElement>,
+    /// [`MENU_LAYER`], or a higher one over something drawn above menus
+    /// (the image preview).
+    pub layer: usize,
 }
 
-/// MonoCode `text-red-300` / `bg-red-500`: the danger row's ink and fills.
-const RED_300: u32 = 0xfca5a5;
-const RED_500: u32 = 0xef4444;
+/// The layer menus draw on, over the window's content.
+pub const MENU_LAYER: usize = 3;
 
-/// MonoCode `ExplorerMenu` rows: `gap-3 rounded-lg px-2 text-[13px]
-/// leading-none`, `h-7`.
-const ROW_RADIUS: f32 = 8.0;
-const ROW_PAD_X: f32 = 8.0;
-const ROW_GAP: f32 = 12.0;
-const ROW_TEXT: f32 = 13.0;
-const ROW_HEIGHT: f32 = 28.0;
+/// What a menu whose state the app holds does to it.
+#[derive(Clone, Copy)]
+pub struct MenuActions {
+    /// The pointer moved over a row: the keys' target is let go.
+    pub unmark: fn(&mut BenCodeApp, &mut Context<BenCodeApp>),
+    pub pick: fn(&mut BenCodeApp, usize, &mut Context<BenCodeApp>),
+    /// A press outside the menu.
+    pub dismiss: fn(&mut BenCodeApp, &mut Window, &mut Context<BenCodeApp>),
+}
+
+/// [`render_menu`] for a menu whose state the app holds.
+pub fn render_app_menu(
+    view: MenuView<'_>,
+    actions: MenuActions,
+    cx: &Context<BenCodeApp>,
+) -> AnyElement {
+    let id = view.id;
+    let gone = move |err| log::debug!("{id}: an event after the app closed: {err:#}");
+    let app = cx.entity().downgrade();
+    let (hover_app, pick_app) = (app.clone(), app.clone());
+    let on_hover = view.active.is_some().then(|| {
+        Rc::new(move |_, _: &mut Window, cx: &mut App| {
+            hover_app.update(cx, actions.unmark).unwrap_or_else(gone);
+        }) as OnHover
+    });
+    render_menu(
+        view,
+        on_hover,
+        move |ix, _, cx| {
+            pick_app
+                .update(cx, |this, cx| (actions.pick)(this, ix, cx))
+                .unwrap_or_else(gone);
+        },
+        move |window, cx| {
+            app.update(cx, |this, cx| (actions.dismiss)(this, window, cx))
+                .unwrap_or_else(gone);
+        },
+        cx,
+    )
+}
 
 type OnHover = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
@@ -201,22 +261,6 @@ pub fn render_menu(
     on_dismiss: impl Fn(&mut gpui::Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    render_menu_layered(view, MENU_LAYER, on_hover, on_pick, on_dismiss, cx)
-}
-
-/// The layer menus draw on, over the window's content.
-const MENU_LAYER: usize = 3;
-
-/// [`render_menu`] on its own layer: a menu over something that is
-/// itself drawn above menus (the image preview) takes a higher one.
-pub fn render_menu_layered(
-    view: MenuView<'_>,
-    layer: usize,
-    on_hover: Option<OnHover>,
-    on_pick: impl Fn(usize, &mut gpui::Window, &mut App) + 'static,
-    on_dismiss: impl Fn(&mut gpui::Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
     let MenuView {
         id,
         entries,
@@ -225,6 +269,7 @@ pub fn render_menu_layered(
         width,
         focus,
         header,
+        layer,
     } = view;
     let theme = cx.theme();
     let colors = &theme.colors;
@@ -237,120 +282,57 @@ pub fn render_menu_layered(
         let MenuEntry::Item(item) = entry else {
             return separator().into_any_element();
         };
-        let highlighted = active == Some(ix);
         let (hover, pick) = (on_hover.clone(), on_pick.clone());
-        div()
-            .id(SharedString::from(format!("{id}-row-{ix}")))
-            .flex()
-            .flex_none()
-            .w_full()
-            .items_center()
-            .gap(px(ROW_GAP))
-            .px(px(ROW_PAD_X))
-            .rounded(px(ROW_RADIUS))
-            .text_size(px(ROW_TEXT))
-            .line_height(relative(1.0))
-            .map(|el| {
-                // `py-1.5` when the row carries a description, else `h-7`.
-                if item.description.is_some() {
-                    el.py(px(6.0))
-                } else {
-                    el.h(px(ROW_HEIGHT))
+        MenuRow::new(
+            SharedString::from(format!("{id}-row-{ix}")),
+            item.label.clone(),
+        )
+        .look(RowLook::Context)
+        .icon(item.icon.filter(|_| !item.spin))
+        .lead(item.icon.filter(|_| item.spin).map(|icon| {
+            let ink = if item.disabled {
+                colors.fg.ink(Ink::Faint)
+            } else {
+                colors.fg
+            };
+            crate::ui::spinner::spinning_icon(icon, IconSize::Sm, ink, cx)
+        }))
+        .description(item.description.clone().map(SharedString::from))
+        // `Check size-3.5`: an unchecked row is a plain one.
+        .checked(item.checked.then_some(true))
+        .submenu(item.submenu)
+        .disabled(item.disabled)
+        .danger(item.danger)
+        .current(active == Some(ix))
+        .hint(item.shortcut.clone().filter(|_| !item.checked).map(|keys| {
+            // `shrink-0 text-[11px] text-content/40`
+            div()
+                .flex_none()
+                .text_size(Text::Sm.px())
+                .text_color(colors.fg.ink(Ink::Muted))
+                .child(keys)
+                .into_any_element()
+        }))
+        .build(cx)
+        .when_some(hover, |el, hover| {
+            el.on_hover(move |hovered, window, cx| {
+                if *hovered {
+                    hover(ix, window, cx);
                 }
             })
-            .map(|el| {
-                if item.disabled {
-                    // `text-content/30`
-                    el.text_color(colors.fg.ink(Ink::Faint))
-                } else if item.danger {
-                    // `text-red-300/90 hover:bg-red-500/15`, highlighted
-                    // `bg-red-500/20 text-red-300`.
-                    let red_300: Hsla = rgb(RED_300).into();
-                    let red_500: Hsla = rgb(RED_500).into();
-                    if highlighted {
-                        el.text_color(red_300).bg(red_500.opacity(0.2))
-                    } else {
-                        el.text_color(red_300.opacity(0.9))
-                            .hover(move |s| s.bg(red_500.opacity(0.15)))
-                    }
-                } else {
-                    el.text_color(colors.fg)
-                        .ghost_surface(highlighted, colors.fg)
-                }
-            })
-            .when_some(hover, |el, hover| {
-                el.on_hover(move |hovered, window, cx| {
-                    if *hovered {
-                        hover(ix, window, cx);
-                    }
-                })
-            })
-            .when(!item.disabled, |el| {
-                el.cursor_pointer()
-                    .on_click(move |_, window, cx| pick(ix, window, cx))
-            })
-            .when_some(item.tooltip.clone(), |el, tip| {
-                el.tooltip(Tooltip::text(tip))
-            })
-            .children(item.icon.map(|icon| {
-                let color = if item.disabled {
-                    colors.fg.ink(Ink::Faint)
-                } else {
-                    colors.fg
-                };
-                if item.spin {
-                    crate::ui::spinner::spinning_icon(icon, IconSize::Sm, color, cx)
-                } else {
-                    Icon::new(icon)
-                        .size(IconSize::Sm)
-                        .color(color)
-                        .into_any_element()
-                }
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().truncate().child(item.label.clone()))
-                    .children(item.description.clone().map(|text| {
-                        // `mt-1 text-[11px] leading-snug text-content/50`
-                        div()
-                            .mt_1()
-                            .text_size(Text::Sm.px())
-                            .line_height(relative(1.375))
-                            .text_color(colors.fg.ink(Ink::Secondary))
-                            .child(text)
-                    })),
-            )
-            .when(item.checked, |el| {
-                // `Check size-3.5`
-                el.child(
-                    Icon::new(IconName::Check)
-                        .size(IconSize::Sm)
-                        .color(colors.fg),
-                )
-            })
-            .when(item.submenu, |el| {
-                // `ChevronRight size-3.5 shrink-0 text-content/50`
-                el.child(
-                    Icon::new(IconName::ChevronRight)
-                        .size(IconSize::Sm)
-                        .color(colors.fg.ink(Ink::Secondary)),
-                )
-            })
-            .children(item.shortcut.clone().filter(|_| !item.checked).map(|keys| {
-                // `shrink-0 text-[11px] text-content/40`
-                div()
-                    .flex_none()
-                    .text_size(Text::Sm.px())
-                    .text_color(colors.fg.ink(Ink::Muted))
-                    .child(keys)
-            }))
-            .into_any_element()
+        })
+        .when(!item.disabled, |el| {
+            el.on_click(move |_, window, cx| pick(ix, window, cx))
+        })
+        .when_some(item.tooltip.clone(), |el, tip| {
+            el.tooltip(Tooltip::text(tip))
+        })
+        .into_any_element()
     });
     let above = matches!(place, MenuPlace::Above);
     let menu = div()
         .id(id)
+        .role(Role::Menu)
         .track_focus(focus)
         // Drawn over other rows: a press or hover here must not reach them.
         .occlude()
@@ -433,6 +415,17 @@ mod tests {
         assert_eq!(step(&e, Some(0), -1), Some(3));
         assert_eq!(step(&[], None, 1), None);
         assert_eq!(step(&[MenuEntry::Separator], None, -1), None);
+    }
+
+    #[test]
+    fn keys_mark_pick_and_close() {
+        let e = entries();
+        assert_eq!(read_key("down", &e, None), Some(MenuKey::Mark(Some(0))));
+        assert_eq!(read_key("up", &e, Some(0)), Some(MenuKey::Mark(Some(3))));
+        assert_eq!(read_key("enter", &e, Some(3)), Some(MenuKey::Pick(Some(3))));
+        assert_eq!(read_key("space", &e, None), Some(MenuKey::Pick(None)));
+        assert_eq!(read_key("escape", &e, None), Some(MenuKey::Close));
+        assert_eq!(read_key("x", &e, None), None);
     }
 
     #[test]

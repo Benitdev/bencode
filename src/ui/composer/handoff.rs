@@ -20,7 +20,9 @@ use crate::app::BenCodeApp;
 use crate::db::{Block, SessionRow};
 use crate::harness::{HarnessKind, catalog};
 use crate::ui::attachment_chip::OnRemove;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView};
+use crate::ui::explorer_menu::{
+    self, MENU_LAYER, MenuAction, MenuActions, MenuEntry, MenuKey, MenuPlace, MenuView,
+};
 use crate::ui::provider_icon::HarnessIcon;
 use crate::ui::tokens::{Ink, Text, Tone as _};
 
@@ -320,24 +322,22 @@ impl BenCodeApp {
             return false;
         };
         let entries = self.handoff_entries(&menu);
-        let step = |delta| explorer_menu::step(&entries, menu.active, delta);
-        match key {
-            "down" | "up" => {
-                let active = step(if key == "down" { 1 } else { -1 });
+        match explorer_menu::read_key(key, &entries, menu.active) {
+            Some(MenuKey::Mark(row)) => {
                 if let Some(open) = &mut self.composer_menus.handoff {
-                    open.active = active;
+                    open.active = row;
                 }
                 cx.notify();
             }
-            "enter" | "space" => {
-                if let Some(ix) = menu.active {
+            Some(MenuKey::Pick(row)) => {
+                if let Some(ix) = row {
                     self.pick_handoff(ix, cx);
                 }
             }
-            "escape" => {
+            Some(MenuKey::Close) => {
                 self.close_handoff_menu(cx);
             }
-            _ => return false,
+            None => return false,
         }
         true
     }
@@ -422,20 +422,7 @@ impl BenCodeApp {
             .as_ref()
             .filter(|m| m.session_id == session_id && m.end == end)?;
         let entries = self.handoff_entries(menu);
-        let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
-        let on_hover = menu.active.is_some().then(|| {
-            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = hover_app.update(cx, |this, cx| {
-                    if let Some(m) = this.composer_menus.handoff.as_mut()
-                        && m.active.take().is_some()
-                    {
-                        cx.notify();
-                    }
-                });
-            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
-        });
-        Some(explorer_menu::render_menu(
+        Some(explorer_menu::render_app_menu(
             MenuView {
                 id: "handoff-menu",
                 entries: &entries,
@@ -444,21 +431,21 @@ impl BenCodeApp {
                 width: HANDOFF_MENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: MENU_LAYER,
             },
-            on_hover,
-            move |ix, _, cx| {
-                if let Err(err) = pick_app.update(cx, |this, cx| this.pick_handoff(ix, cx)) {
-                    log::debug!("handoff pick after app drop: {err:#}");
-                }
-            },
-            move |_, cx| {
-                let closed = close_app.update(cx, |this, cx| {
+            MenuActions {
+                unmark: |this, cx| {
+                    if let Some(menu) = this.composer_menus.handoff.as_mut()
+                        && menu.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                },
+                pick: Self::pick_handoff,
+                dismiss: |this, _, cx| {
                     this.composer_menus.handoff = None;
                     cx.notify();
-                });
-                if let Err(err) = closed {
-                    log::debug!("handoff menu dismiss after app drop: {err:#}");
-                }
+                },
             },
             cx,
         ))

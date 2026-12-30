@@ -27,7 +27,7 @@ use gpui::{
 use crate::app::{BenCodeApp, InspectorMode, NEW_SESSION_TITLE};
 use crate::ui::HarnessIcon;
 use crate::ui::drag_drop::DraggedPane;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry};
+use crate::ui::explorer_menu::{self, MENU_LAYER, MenuAction, MenuActions, MenuEntry, MenuKey};
 use crate::ui::layout::WorkspaceTab;
 use crate::ui::scale::px;
 use crate::ui::sidebar::SessionDialog;
@@ -549,22 +549,21 @@ impl BenCodeApp {
         };
         let entries = self.tab_menu_entries(&menu.tab_id);
         let active = menu.active;
-        match key {
-            "down" | "up" => {
-                let dir = if key == "down" { 1 } else { -1 };
+        match explorer_menu::read_key(key, &entries, active) {
+            Some(MenuKey::Mark(row)) => {
                 if let Some(menu) = self.title_strip.menu.as_mut() {
-                    menu.active = explorer_menu::step(&entries, active, dir);
+                    menu.active = row;
                 }
             }
-            "enter" | "space" => {
-                if let Some(ix) = active {
+            Some(MenuKey::Pick(row)) => {
+                if let Some(ix) = row {
                     self.pick_tab_menu(ix, cx);
                 }
             }
-            "escape" => {
+            Some(MenuKey::Close) => {
                 self.close_tab_menu(cx);
             }
-            _ => return false,
+            None => return false,
         }
         cx.notify();
         true
@@ -573,20 +572,7 @@ impl BenCodeApp {
     fn render_tab_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.title_strip.menu.as_ref()?;
         let entries = self.tab_menu_entries(&menu.tab_id);
-        let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
-        let on_hover = menu.active.is_some().then(|| {
-            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = hover_app.update(cx, |this, cx| {
-                    if let Some(m) = this.title_strip.menu.as_mut()
-                        && m.active.take().is_some()
-                    {
-                        cx.notify();
-                    }
-                });
-            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
-        });
-        Some(explorer_menu::render_menu(
+        Some(explorer_menu::render_app_menu(
             explorer_menu::MenuView {
                 id: "title-tab-menu",
                 entries: &entries,
@@ -595,20 +581,20 @@ impl BenCodeApp {
                 width: TAB_MENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: MENU_LAYER,
             },
-            on_hover,
-            move |ix, _, cx| {
-                if let Err(err) = pick_app.update(cx, |this, cx| this.pick_tab_menu(ix, cx)) {
-                    log::debug!("tab menu pick after app drop: {err:#}");
-                }
-            },
-            move |_, cx| {
-                let closed = close_app.update(cx, |this, cx| {
+            MenuActions {
+                unmark: |this, cx| {
+                    if let Some(menu) = this.title_strip.menu.as_mut()
+                        && menu.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                },
+                pick: Self::pick_tab_menu,
+                dismiss: |this, _, cx| {
                     this.close_tab_menu(cx);
-                });
-                if let Err(err) = closed {
-                    log::debug!("tab menu dismiss after app drop: {err:#}");
-                }
+                },
             },
             cx,
         ))

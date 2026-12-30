@@ -20,7 +20,7 @@ use super::model::notification_id;
 use super::state::{MutePicker, SubmenuKind};
 use crate::app::BenCodeApp;
 use crate::ui::app_callback::app_callback_with;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView};
+use crate::ui::explorer_menu::{self, MENU_LAYER, MenuAction, MenuEntry, MenuPlace, MenuView};
 use crate::ui::tokens::RED_400;
 use crate::ui::tokens::{Fill, Ink, Text, Tone as _};
 
@@ -72,6 +72,8 @@ impl BenCodeApp {
     /// MonoCode `InboxNotificationMenu` items (no "Notification settings…":
     /// BenCode has no such page).
     pub(super) fn inbox_menu_entries(&self, cx: &gpui::App) -> Vec<MenuEntry> {
+        let muting = (self.rail_ui.submenu.as_ref())
+            .is_some_and(|submenu| submenu.kind == SubmenuKind::InboxMute);
         vec![
             MenuEntry::Item(
                 MenuAction::new("read-all", "Mark all as read")
@@ -80,7 +82,7 @@ impl BenCodeApp {
             MenuEntry::Separator,
             MenuEntry::Item(
                 MenuAction::new("mute", "Mute all projects")
-                    .submenu()
+                    .submenu(muting)
                     .disabled(self.rail_notification_ids().is_empty()),
             ),
             MenuEntry::Item(
@@ -186,6 +188,7 @@ impl BenCodeApp {
                 width: SUBMENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: MENU_LAYER,
             },
             Some(std::rc::Rc::new(move |ix, _, cx| {
                 if let Err(err) = hover_app.update(cx, |this, cx| this.update_inbox_submenu(ix, cx))

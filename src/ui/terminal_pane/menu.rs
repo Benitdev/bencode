@@ -8,7 +8,7 @@ use gpui::{AnyElement, Context, Pixels, Point};
 
 use super::DockSide;
 use crate::app::BenCodeApp;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry};
+use crate::ui::explorer_menu::{self, MENU_LAYER, MenuAction, MenuActions, MenuEntry, MenuKey};
 
 const MENU_WIDTH: f32 = 180.0;
 /// MonoCode `min-w-[12rem]`.
@@ -211,22 +211,21 @@ impl BenCodeApp {
         };
         let entries = self.terminal_menu_entries(menu.target, cx);
         let active = menu.active;
-        match key {
-            "down" | "up" => {
-                let dir = if key == "down" { 1 } else { -1 };
+        match explorer_menu::read_key(key, &entries, active) {
+            Some(MenuKey::Mark(row)) => {
                 if let Some(menu) = self.terminals_state.as_mut(cx).menu.as_mut() {
-                    menu.active = explorer_menu::step(&entries, active, dir);
+                    menu.active = row;
                 }
             }
-            "enter" | "space" => {
-                if let Some(ix) = active {
+            Some(MenuKey::Pick(row)) => {
+                if let Some(ix) = row {
                     self.pick_terminal_menu(ix, cx);
                 }
             }
-            "escape" => {
+            Some(MenuKey::Close) => {
                 self.close_terminal_menu(cx);
             }
-            _ => return false,
+            None => return false,
         }
         cx.notify();
         true
@@ -260,19 +259,7 @@ impl BenCodeApp {
         cx: &Context<Self>,
     ) -> AnyElement {
         let entries = self.terminal_menu_entries(menu.target, cx);
-        let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
-        let on_hover = menu.active.is_some().then(|| {
-            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = hover_app.update(cx, |this, cx| {
-                    let mut state = this.terminals_state.as_mut(cx);
-                    if let Some(m) = state.menu.as_mut() {
-                        m.active = None;
-                    }
-                });
-            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
-        });
-        explorer_menu::render_menu(
+        explorer_menu::render_app_menu(
             explorer_menu::MenuView {
                 id: "terminal-menu",
                 entries: &entries,
@@ -285,20 +272,18 @@ impl BenCodeApp {
                 },
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: MENU_LAYER,
             },
-            on_hover,
-            move |ix, _, cx| {
-                if let Err(err) = pick_app.update(cx, |this, cx| this.pick_terminal_menu(ix, cx)) {
-                    log::debug!("terminal menu pick after app drop: {err:#}");
-                }
-            },
-            move |_, cx| {
-                let closed = close_app.update(cx, |this, cx| {
+            MenuActions {
+                unmark: |this, cx| {
+                    if let Some(menu) = this.terminals_state.as_mut(cx).menu.as_mut() {
+                        menu.active = None;
+                    }
+                },
+                pick: Self::pick_terminal_menu,
+                dismiss: |this, _, cx| {
                     this.close_terminal_menu(cx);
-                });
-                if let Err(err) = closed {
-                    log::debug!("terminal menu dismiss after app drop: {err:#}");
-                }
+                },
             },
             cx,
         )

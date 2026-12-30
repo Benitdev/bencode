@@ -14,7 +14,9 @@ use gpui::{
 };
 
 use crate::app::BenCodeApp;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView};
+use crate::ui::explorer_menu::{
+    self, MenuAction, MenuActions, MenuEntry, MenuKey, MenuPlace, MenuView,
+};
 use crate::ui::scale::px;
 
 /// The preview's layer, over menus and dialogs; its own menu goes above.
@@ -105,18 +107,17 @@ impl BenCodeApp {
             return false;
         };
         let entries = menu_entries();
-        match key {
-            "down" | "up" => {
-                let dir = if key == "down" { 1 } else { -1 };
-                menu.active = explorer_menu::step(&entries, menu.active, dir);
+        match explorer_menu::read_key(key, &entries, menu.active) {
+            Some(MenuKey::Mark(row)) => {
+                menu.active = row;
             }
-            "enter" | "space" => {
-                if let Some(active) = menu.active {
+            Some(MenuKey::Pick(row)) => {
+                if let Some(active) = row {
                     self.pick_lightbox_menu(active, cx);
                 }
             }
-            "escape" => self.lightbox_menu = None,
-            _ => return false,
+            Some(MenuKey::Close) => self.lightbox_menu = None,
+            None => return false,
         }
         cx.notify();
         true
@@ -163,20 +164,7 @@ impl BenCodeApp {
 
     fn render_lightbox_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.lightbox_menu.as_ref()?;
-        let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
-        let on_hover = menu.active.is_some().then(|| {
-            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = hover_app.update(cx, |this, cx| {
-                    if let Some(m) = this.lightbox_menu.as_mut()
-                        && m.active.take().is_some()
-                    {
-                        cx.notify();
-                    }
-                });
-            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
-        });
-        Some(explorer_menu::render_menu_layered(
+        Some(explorer_menu::render_app_menu(
             MenuView {
                 id: "lightbox-menu",
                 entries: &menu_entries(),
@@ -185,18 +173,20 @@ impl BenCodeApp {
                 width: MENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: LIGHTBOX_LAYER + 1,
             },
-            LIGHTBOX_LAYER + 1,
-            on_hover,
-            move |ix, _, cx| {
-                if let Err(err) = pick_app.update(cx, |this, cx| this.pick_lightbox_menu(ix, cx)) {
-                    log::debug!("lightbox menu pick after app drop: {err:#}");
-                }
-            },
-            move |_, cx| {
-                if let Err(err) = close_app.update(cx, |this, cx| this.close_lightbox_menu(cx)) {
-                    log::debug!("lightbox menu close after app drop: {err:#}");
-                }
+            MenuActions {
+                unmark: |this, cx| {
+                    if let Some(menu) = this.lightbox_menu.as_mut()
+                        && menu.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                },
+                pick: Self::pick_lightbox_menu,
+                dismiss: |this, _, cx| {
+                    this.close_lightbox_menu(cx);
+                },
             },
             cx,
         ))

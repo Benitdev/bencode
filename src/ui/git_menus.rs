@@ -11,7 +11,9 @@ use gpui::{
 };
 
 use crate::app::BenCodeApp;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView};
+use crate::ui::explorer_menu::{
+    self, MENU_LAYER, MenuAction, MenuActions, MenuEntry, MenuKey, MenuPlace, MenuView,
+};
 use crate::ui::git_changes_panel::{Busy, PendingCommit};
 use crate::ui::scale::px;
 
@@ -244,23 +246,22 @@ impl BenCodeApp {
             return false;
         };
         let entries = self.git_menu_entries(menu.kind, cx);
-        match key {
-            "down" | "up" => {
-                let dir = if key == "down" { 1 } else { -1 };
+        match explorer_menu::read_key(key, &entries, menu.active) {
+            Some(MenuKey::Mark(row)) => {
                 if let Some(menu) = self.changes_ui.menu.as_mut() {
-                    menu.active = explorer_menu::step(&entries, menu.active, dir);
+                    menu.active = row;
                 }
             }
-            "enter" | "space" => {
-                if let Some(ix) = menu.active {
+            Some(MenuKey::Pick(row)) => {
+                if let Some(ix) = row {
                     self.pick_git_menu(ix, cx);
                 }
             }
-            "escape" => {
+            Some(MenuKey::Close) => {
                 self.close_git_menu(cx);
                 self.refocus_prompt(cx);
             }
-            _ => return false,
+            None => return false,
         }
         cx.notify();
         true
@@ -269,20 +270,7 @@ impl BenCodeApp {
     pub fn render_git_menu(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.changes_ui.menu.as_ref()?;
         let entries = self.git_menu_entries(menu.kind, cx);
-        let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
-        let on_hover = menu.active.is_some().then(|| {
-            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = hover_app.update(cx, |this, cx| {
-                    if let Some(m) = this.changes_ui.menu.as_mut()
-                        && m.active.take().is_some()
-                    {
-                        cx.notify();
-                    }
-                });
-            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
-        });
-        Some(explorer_menu::render_menu(
+        Some(explorer_menu::render_app_menu(
             MenuView {
                 id: "git-menu",
                 entries: &entries,
@@ -294,26 +282,26 @@ impl BenCodeApp {
                 width: menu.kind.width(),
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: MENU_LAYER,
             },
-            on_hover,
-            move |ix, _, cx| {
-                if let Err(err) = pick_app.update(cx, |this, cx| this.pick_git_menu(ix, cx)) {
-                    log::debug!("git menu pick after app drop: {err:#}");
-                }
-            },
-            // A press on the trigger toggles the menu itself; only once
-            // every handler ran is it known whether it was outside.
-            move |window, cx| {
-                let updated = close_app.update(cx, |_, cx| {
+            MenuActions {
+                unmark: |this, cx| {
+                    if let Some(menu) = this.changes_ui.menu.as_mut()
+                        && menu.active.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                },
+                pick: Self::pick_git_menu,
+                dismiss: |_, window, cx| {
+                    // A press on the trigger toggles the menu itself; only
+                    // once every handler ran is it known whether it was outside.
                     cx.defer_in(window, |this, _, cx| {
                         if !std::mem::take(&mut this.changes_ui.menu_trigger_hit) {
                             this.close_git_menu(cx);
                         }
                     });
-                });
-                if let Err(err) = updated {
-                    log::debug!("git menu close after app drop: {err:#}");
-                }
+                },
             },
             cx,
         ))

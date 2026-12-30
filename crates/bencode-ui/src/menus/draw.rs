@@ -8,84 +8,35 @@ use super::{
     aim,
     menu::{Open, at_depth, choose},
     model::{Entry, Kind, Menu, MenuItem},
+    row::MenuRow,
 };
 use crate::{
     forms::{Run, surface},
-    navigation::marked,
-    primitives::{Icon, IconName},
-    theme::{ActiveTheme, ControlSize, Fill, IconSize, Radius, Tone as _},
+    theme::ActiveTheme,
     typography::KbdCombo,
 };
 
-fn row(item: &MenuItem, ix: usize, current: bool, cx: &App) -> gpui::base::Button {
-    let theme = cx.theme();
-    let colors = &theme.colors;
-    let fg = if item.disabled {
-        colors.fg_disabled
-    } else {
-        colors.fg
-    };
-    let (lead, lead_color) = match &item.kind {
-        Kind::Check(true) => (Some(IconName::Check), fg),
-        _ => (item.icon, if item.disabled { fg } else { colors.fg_muted }),
-    };
-    gpui::base::Button::new(("row", ix))
-        .focusable(false)
-        .role(Role::MenuItem)
-        .accessibility_label(item.label.clone())
+/// `open`: the row's submenu is showing.
+fn row(item: &MenuItem, ix: usize, current: bool, open: bool, cx: &App) -> gpui::base::Button {
+    MenuRow::new(("row", ix), item.label.clone())
+        .icon(item.icon)
+        .hits(item.hits.clone())
+        .checked(match item.kind {
+            Kind::Check(on) => Some(on),
+            _ => None,
+        })
+        .submenu(matches!(item.kind, Kind::Sub(_)).then_some(open))
         .disabled(item.disabled)
-        .relative()
-        .flex()
-        .items_center()
-        .gap_2()
-        .h(theme.control_height(ControlSize::Md))
-        .px_2()
-        .rounded(theme.radius(Radius::Md))
-        .text_color(fg)
-        .when(current && !item.disabled, |row| {
-            row.bg(colors.fg.fill(Fill::Selected))
-        })
-        .when(!item.disabled, |row| row.cursor_pointer())
-        .child(
+        .current(current && !item.disabled)
+        .hint(item.keys.as_ref().map(|keys| {
             div()
-                .flex()
                 .flex_none()
-                .items_center()
-                .justify_center()
-                .size(theme.icon_size(IconSize::Sm))
-                .when_some(lead, |slot, icon| {
-                    slot.child(Icon::new(icon).size(IconSize::Sm).color(lead_color))
-                }),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(if item.hits.is_empty() {
-                    item.label.clone().into_any_element()
-                } else {
-                    marked(item.label.clone(), item.hits.clone(), cx)
-                }),
-        )
-        .when_some(item.keys.clone(), |row, keys| {
-            row.child(
-                div()
-                    .flex_none()
-                    .pl_4()
-                    .text_color(colors.fg_subtle)
-                    .child(KbdCombo::new(&keys)),
-            )
-        })
-        .when(matches!(item.kind, Kind::Sub(_)), |row| {
-            row.child(
-                Icon::new(IconName::ChevronRight)
-                    .size(IconSize::Xs)
-                    .color(colors.fg_subtle),
-            )
-        })
+                .pl_4()
+                .text_color(cx.theme().colors.fg_subtle)
+                .child(KbdCombo::new(keys))
+                .into_any_element()
+        }))
+        .build(cx)
 }
 
 pub(super) struct PanelArgs<'a> {
@@ -109,6 +60,7 @@ pub(super) fn panel(args: PanelArgs<'_>, window: &Window, cx: &App) -> Stateful<
     let open = state.read(cx);
     let here = at_depth(menu, &open.levels, depth).expect("settled levels follow submenu rows");
     let at = open.levels[depth].at;
+    let beside = open.levels.len() > depth + 1;
     let theme = cx.theme();
     let colors = &theme.colors;
     let rows = here
@@ -127,7 +79,7 @@ pub(super) fn panel(args: PanelArgs<'_>, window: &Window, cx: &App) -> Stateful<
                     (state.clone(), state.clone(), close.clone(), menu.clone());
                 let hover_menu = menu.clone();
                 let label = item.label.clone();
-                row(item, ix, marked, cx)
+                row(item, ix, marked, marked && beside, cx)
                     .debug_selector(move || format!("menu-row-{label}"))
                     .when(!item.disabled, |row| {
                         let left = state.clone();

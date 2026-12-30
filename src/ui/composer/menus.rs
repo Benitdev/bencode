@@ -9,7 +9,9 @@ use super::PERMISSION_MODES;
 use super::model_picker::{FooterMenu, ModelTab, ModelsAnchor};
 use crate::app::BenCodeApp;
 use crate::ui::composer::ComposerPopover;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuPlace, MenuView};
+use crate::ui::explorer_menu::{
+    self, MENU_LAYER, MenuAction, MenuActions, MenuEntry, MenuKey, MenuPlace, MenuView,
+};
 
 /// MonoCode `WorkspacePicker` popover width.
 const WORKSPACE_MENU_WIDTH: f32 = 240.0;
@@ -322,27 +324,22 @@ impl BenCodeApp {
         };
         let active = menu.active;
         let entries = self.workspace_menu_entries(cx);
-        match key {
-            "down" => {
+        match explorer_menu::read_key(key, &entries, active) {
+            Some(MenuKey::Mark(row)) => {
                 if let Some(menu) = self.composer_menus.workspace_menu.as_mut() {
-                    menu.active = explorer_menu::step(&entries, active, 1);
+                    menu.active = row;
                 }
             }
-            "up" => {
-                if let Some(menu) = self.composer_menus.workspace_menu.as_mut() {
-                    menu.active = explorer_menu::step(&entries, active, -1);
-                }
-            }
-            "enter" | "space" => {
-                if let Some(ix) = active {
+            Some(MenuKey::Pick(row)) => {
+                if let Some(ix) = row {
                     self.pick_workspace(ix, cx);
                 }
             }
-            "escape" => {
+            Some(MenuKey::Close) => {
                 self.composer_menus.workspace_menu = None;
                 self.refocus_prompt(cx);
             }
-            _ => return false,
+            None => return false,
         }
         self.redraw_composer(cx);
         true
@@ -355,20 +352,7 @@ impl BenCodeApp {
             .workspace_menu
             .as_ref()
             .and_then(|menu| menu.active);
-        let entity = cx.entity().downgrade();
-        let (hover_app, pick_app, close_app) = (entity.clone(), entity.clone(), entity);
-        let on_hover = active.is_some().then(|| {
-            std::rc::Rc::new(move |_, _: &mut gpui::Window, cx: &mut gpui::App| {
-                let _ = hover_app.update(cx, |this, cx| {
-                    if let Some(menu) = this.composer_menus.workspace_menu.as_mut()
-                        && menu.active.take().is_some()
-                    {
-                        this.redraw_composer(cx);
-                    }
-                });
-            }) as std::rc::Rc<dyn Fn(usize, &mut gpui::Window, &mut gpui::App)>
-        });
-        explorer_menu::render_menu(
+        explorer_menu::render_app_menu(
             MenuView {
                 id: "composer-workspace-menu",
                 entries: &entries,
@@ -377,21 +361,21 @@ impl BenCodeApp {
                 width: WORKSPACE_MENU_WIDTH,
                 focus: &self.composer_menus.focus,
                 header: None,
+                layer: MENU_LAYER,
             },
-            on_hover,
-            move |ix, _, cx| {
-                if let Err(err) = pick_app.update(cx, |this, cx| this.pick_workspace(ix, cx)) {
-                    log::debug!("workspace pick after app drop: {err:#}");
-                }
-            },
-            move |_, cx| {
-                let closed = close_app.update(cx, |this, cx| {
+            MenuActions {
+                unmark: |this, cx| {
+                    if let Some(menu) = this.composer_menus.workspace_menu.as_mut()
+                        && menu.active.take().is_some()
+                    {
+                        this.redraw_composer(cx);
+                    }
+                },
+                pick: Self::pick_workspace,
+                dismiss: |this, _, cx| {
                     this.composer_menus.workspace_menu = None;
                     this.redraw_composer(cx);
-                });
-                if let Err(err) = closed {
-                    log::debug!("workspace menu dismiss after app drop: {err:#}");
-                }
+                },
             },
             cx,
         )

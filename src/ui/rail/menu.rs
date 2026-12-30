@@ -13,7 +13,7 @@ use super::project_name;
 use super::state::{MenuTarget, RailMenu, RailSubmenu, SubmenuKind};
 use crate::app::BenCodeApp;
 use crate::bots::figure::Figure;
-use crate::ui::explorer_menu::{self, MenuAction, MenuEntry};
+use crate::ui::explorer_menu::{self, MenuAction, MenuEntry, MenuKey};
 use crate::ui::icons::ExtraIcon;
 
 /// MonoCode `REVEAL_LABEL`.
@@ -237,17 +237,17 @@ impl BenCodeApp {
         pick: impl FnOnce(&mut Self, usize, &mut Context<Self>),
         set: impl FnOnce(&mut Self, Option<usize>),
     ) -> bool {
-        match key {
-            "down" | "up" => {
-                let dir = if key == "down" { 1 } else { -1 };
-                set(self, explorer_menu::step(entries, active, dir));
+        match explorer_menu::read_key(key, entries, active) {
+            Some(MenuKey::Mark(row)) => {
+                set(self, row);
             }
-            "enter" | "space" => {
-                if let Some(ix) = active {
+            Some(MenuKey::Pick(row)) => {
+                if let Some(ix) = row {
                     pick(self, ix, cx);
                 }
             }
-            _ => return false,
+            // `rail_menu_key` reads Escape before it comes here.
+            Some(MenuKey::Close) | None => return false,
         }
         cx.notify();
         true
