@@ -1,6 +1,6 @@
 //! Kit owns the editable document, key handling, IME, layout and undo stack.
 //! A read-only snapshot feeds the app's save, preview and definition APIs.
-use super::{Buffer, EditorEvent, InlayHint, Selection, highlight, keys, layout, lexer, syntax};
+use super::{buffer::Buffer, highlight, keys, lexer, syntax};
 use crate::theme::{ActiveTheme, Syntax, TextSize};
 use gpui::component::input::{
     Editor, EditorState, GutterStyle, InputEvent, TextDecoration, TextDecorationCollection,
@@ -11,6 +11,43 @@ use gpui::{
     Task, Window, div, px, relative,
 };
 use std::{ops::Range, sync::Arc};
+
+/// A note set after the code at an offset, such as a line's blame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlayHint {
+    pub offset: usize,
+    pub text: SharedString,
+}
+
+/// The primary cursor and the text it holds: `head` moves, `anchor` stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: usize,
+    pub head: usize,
+}
+
+impl Selection {
+    fn caret(at: usize) -> Self {
+        Self {
+            anchor: at,
+            head: at,
+        }
+    }
+
+    pub fn range(&self) -> Range<usize> {
+        self.anchor.min(self.head)..self.anchor.max(self.head)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+}
+
+/// What the editor tells its owner.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    Changed,
+}
 
 pub struct FileEditor {
     state: Entity<EditorState>,
@@ -108,11 +145,7 @@ impl FileEditor {
         } else {
             (range.start, range.end)
         };
-        self.primary = Selection {
-            anchor,
-            head,
-            goal: None,
-        };
+        self.primary = Selection { anchor, head };
     }
 
     fn highlight(&mut self, cx: &mut Context<Self>) {
@@ -303,7 +336,6 @@ impl FileEditor {
         self.primary = Selection {
             anchor: range.start,
             head: range.end,
-            goal: None,
         };
         if !self.reload {
             self.state
@@ -358,7 +390,7 @@ impl Render for FileEditor {
             )
         });
         let top = state.visible_row_range().map_or(0, |r| r.start);
-        let headers = layout::around(&self.folds, top, 3);
+        let headers = syntax::around(&self.folds, top, 3);
         let has_overlay = self.hint.is_some() || !headers.is_empty();
         let sticky = (!headers.is_empty()).then(|| {
             // Kit measures the text origin inside the padded editor frame.

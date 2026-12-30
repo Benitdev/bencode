@@ -15,7 +15,7 @@ use gpui::{App, Context, HighlightStyle, SharedString, Window};
 use regex::Regex;
 
 use super::{
-    Buffer,
+    buffer::Buffer,
     lexer::{self, Carry, Lang, Token},
     syntax,
 };

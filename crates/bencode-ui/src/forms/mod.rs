@@ -29,5 +29,5 @@ pub use select::Select;
 pub(crate) use select::{Listing, listing};
 pub use slider::Slider;
 pub use switch::Switch;
-pub use text::{Copy, Cut, Highlight, History, InputEvent, Paste, SelectAll, TextInput};
-pub(crate) use text::{Down, Enter, Up, bind_keys, from_utf16, to_utf16};
+pub use text::{Copy, Cut, Highlight, InputEvent, Paste, SelectAll, TextInput};
+pub(crate) use text::{Down, Enter, Up, bind_keys};
