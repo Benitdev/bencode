@@ -4,6 +4,27 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.38] - 2026-12-30
+
+Fixes for problems that came with the new interface in 0.2.37.
+
+- **A bot's memory is no longer overwritten by another fact.** Opening a fact
+  longer than the limit showed the text of the one opened before it, and saving
+  put that text in its place. Long facts now show whole and can be cut down.
+- **Lists in dialogs are visible again.** "Not used for at least" in Clean up
+  worktrees, for example, opened its list behind the dialog.
+- **Times can be picked with the mouse.** "Mute until…" and "Pause all › Until…"
+  closed before the clicked hour or minute counted. In a time picker, the Up
+  arrow makes the time later again after a click.
+- **A file stays where you were reading when an agent changes it**, instead of
+  jumping to the top.
+- **The keyboard stays where you left it.** Clicking a file tab no longer takes
+  it from the message box or the editor, and the Explorer keeps its shortcuts
+  and arrow keys when its rows reload or you click one.
+- Commit and pull request reviews have their Open file button again.
+- The moving light on the labels of running agents no longer redraws them on
+  every frame of the display.
+
 ## [0.2.37] - 2026-12-29
 
 - **The interface now runs on GPUI Kit 1.2.** Menus, dialogs, form fields,
