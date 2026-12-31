@@ -4,6 +4,12 @@ What changed in each BenCode release. The release workflow publishes a
 version's section below as its GitHub Release notes, so add one before
 tagging (`docs/releasing.md`).
 
+## [0.2.40] - Unreleased
+
+- **The file editor matches the rest of the app.** Code sits on the pane itself
+  instead of a darker block of its own, and its colors are fewer, calmer and
+  follow your theme's tint, in the editor, diffs and chat alike.
+
 ## [0.2.39] - 2026-12-30
 
 Smaller fixes after the new interface in 0.2.37.

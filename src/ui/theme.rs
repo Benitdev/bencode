@@ -2,7 +2,7 @@
 //! `cx.theme().colors` like every bencode-ui component, so light/dark and bencode-ui's
 //! own widgets stay consistent.
 
-use bencode_ui::theme::{ActiveTheme, Mode, Palette, Theme};
+use bencode_ui::theme::{ActiveTheme, Mode, Palette, Syntax, Theme};
 use gpui::{App, Hsla, rgb, rgba};
 
 use crate::ui::appearance::{ThemeTint, UserAccent, mix};
@@ -87,7 +87,41 @@ fn monocode_dark(tint: &ThemeTint) -> Palette {
     }
     p.tooltip_bg = p.active;
     p.tooltip_fg = fg;
+    p.syntax = Syntax {
+        keyword: c(0xb8a4f4),
+        function: c(0x86b7fa),
+        type_name: c(0x79cfc6),
+        string: c(0x98cfa8),
+        number: c(0xe9b680),
+        constant: c(0xe9b680),
+        property: c(0xa6c8f2),
+        tag: c(0x86b7fa),
+        attribute: c(0xb8a4f4),
+        ..quiet_syntax(ink(0.92), ink(0.62), ink(0.50))
+    };
     p
+}
+
+/// Code's plain ink from the theme's own text, so it takes the tint: names
+/// at `text`, brackets and operators at `marks`, comments at `comment`. The
+/// colored tokens are few and of one strength: blue, violet, teal and green
+/// beside amber for values.
+fn quiet_syntax(text: Hsla, marks: Hsla, comment: Hsla) -> Syntax {
+    Syntax {
+        variable: text,
+        operator: marks,
+        punctuation: marks,
+        comment,
+        keyword: text,
+        string: text,
+        number: text,
+        function: text,
+        type_name: text,
+        constant: text,
+        property: text,
+        tag: text,
+        attribute: text,
+    }
 }
 
 /// MonoCode's light theme: background at 97%, text at 18%, gentler fills
@@ -119,6 +153,18 @@ fn monocode_light(tint: &ThemeTint) -> Palette {
     p.danger = c(0xef4444);
     p.info = c(0x0284c7);
     p.glass = bg.opacity(0.85);
+    p.syntax = Syntax {
+        keyword: c(0x7048b6),
+        function: c(0x2563b4),
+        type_name: c(0x14746f),
+        string: c(0x2c7a48),
+        number: c(0xa0560f),
+        constant: c(0xa0560f),
+        property: c(0x33639a),
+        tag: c(0x2563b4),
+        attribute: c(0x7048b6),
+        ..quiet_syntax(fg, ink(0.78), ink(0.66))
+    };
     p
 }
 
@@ -224,6 +270,57 @@ mod tests {
             with_user_accent(monocode_dark(&tint), None, true),
             monocode_dark(&tint)
         );
+    }
+
+    /// Code reads on the card behind it: 4.5:1, comments 3:1 at least.
+    #[test]
+    fn code_reads_on_its_card_in_any_tint() {
+        fn light(color: Hsla) -> f32 {
+            let c = gpui::Rgba::from(color);
+            let part = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+        }
+        for hue in [0.0, 60.0, 120.0, 180.0, 240.0, 300.0] {
+            for saturation in [0.0, 72.0] {
+                let tint = ThemeTint {
+                    hue,
+                    saturation,
+                    ..ThemeTint::default()
+                };
+                for p in [monocode_dark(&tint), monocode_light(&tint)] {
+                    let s = &p.syntax;
+                    let ground = light(p.surface);
+                    let ratio = |color| {
+                        let ink = light(color);
+                        (ink.max(ground) + 0.05) / (ink.min(ground) + 0.05)
+                    };
+                    for color in [
+                        s.keyword,
+                        s.function,
+                        s.type_name,
+                        s.string,
+                        s.number,
+                        s.constant,
+                        s.property,
+                        s.tag,
+                        s.attribute,
+                        s.variable,
+                        s.operator,
+                        s.punctuation,
+                    ] {
+                        let got = ratio(color);
+                        assert!(got >= 4.5, "{got} for {color:?} at hue {hue}");
+                    }
+                    assert!(ratio(s.comment) >= 3.0, "comments at hue {hue}");
+                }
+            }
+        }
     }
 
     #[test]

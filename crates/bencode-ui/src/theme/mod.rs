@@ -122,8 +122,11 @@ impl Theme {
             let editor = &mut std::sync::Arc::make_mut(&mut kit.highlight_theme).style;
             editor.editor_background = Some(colors.surface);
             editor.editor_foreground = Some(colors.fg);
-            editor.editor_gutter_background = Some(colors.surface);
-            editor.editor_active_line = Some(colors.hover);
+            // The file editor sits on the pane's own fill, glass included. Kit
+            // clips scrolled code at the gutter, so nothing shows through it.
+            editor.editor_gutter_background = Some(gpui::transparent_black());
+            // Kit lays this twice over the gutter: kept faint for that.
+            editor.editor_active_line = Some(colors.fg.opacity(0.035));
             editor.editor_line_number = Some(colors.fg_subtle);
             editor.editor_active_line_number = Some(colors.fg);
             kit.radius = radius;
@@ -294,7 +297,11 @@ mod tests {
                 assert_eq!(kit.mode, expected);
                 let editor = &kit.highlight_theme.style;
                 assert_eq!(editor.editor_background, Some(colors.surface));
-                assert_eq!(editor.editor_gutter_background, editor.editor_background);
+                assert_eq!(
+                    editor.editor_gutter_background,
+                    Some(gpui::transparent_black())
+                );
+                assert!(editor.editor_active_line.is_some_and(|line| line.a < 0.1));
                 assert_eq!(editor.editor_line_number, Some(colors.fg_subtle));
                 assert_eq!(editor.editor_active_line_number, Some(colors.fg));
                 assert_eq!(kit.colors.info, colors.info);

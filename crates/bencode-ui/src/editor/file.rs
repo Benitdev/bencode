@@ -1,7 +1,7 @@
 //! Kit owns the editable document, key handling, IME, layout and undo stack.
 //! A read-only snapshot feeds the app's save, preview and definition APIs.
 use super::{buffer::Buffer, highlight, keys, lexer, syntax};
-use crate::theme::{ActiveTheme, Syntax, TextSize};
+use crate::theme::{ActiveTheme, Fill, Syntax, TextSize, Tone as _};
 use gpui::component::input::{
     Editor, EditorState, GutterStyle, InputEvent, TextDecoration, TextDecorationCollection,
 };
@@ -103,6 +103,7 @@ impl FileEditor {
                     // Kit may notify selection observers before emitting Change.
                     this.sync_selection(editor.read(cx));
                     this.hint = None;
+                    this.folds.clear();
                     this.highlight(cx);
                     cx.emit(EditorEvent::Changed);
                     cx.notify();
@@ -153,7 +154,6 @@ impl FileEditor {
 
     fn highlight(&mut self, cx: &mut Context<Self>) {
         let source = self.buffer.clone();
-        self.folds.clear();
         self.coloring = Some(cx.spawn(async move |this, cx| {
             // Coalesce typing bursts before scanning for the optional overlays.
             cx.background_executor()
@@ -166,7 +166,8 @@ impl FileEditor {
             let _ = this.update(cx, |this, cx| {
                 let (folds, brackets) = result;
                 this.folds = folds;
-                let palette = &cx.theme().colors.chart;
+                let syntax = &cx.theme().colors.syntax;
+                let palette = [syntax.function, syntax.keyword, syntax.type_name];
                 let marks = brackets
                     .into_iter()
                     .map(|b| {
@@ -378,6 +379,8 @@ impl Render for FileEditor {
             let factory = highlight::factory(self.colors.clone());
             self.state
                 .update(cx, |state, cx| state.set_highlighter_factory(factory, cx));
+            // The brackets wear the theme's colors too.
+            self.highlight(cx);
         }
         let state = self.state.read(cx);
         let origin = self.origin.clone();
@@ -403,6 +406,9 @@ impl Render for FileEditor {
         let top = state.visible_row_range().map_or(0, |r| r.start);
         let headers = syntax::around(&self.folds, top, 3);
         let has_overlay = self.hint.is_some() || !headers.is_empty();
+        // The code is cut off below the headers rather than covered by them:
+        // the pane behind may be glass, which no fill matches.
+        let covered = line_height * headers.len() as f32;
         let sticky = (!headers.is_empty()).then(|| {
             // Kit measures the text origin inside the padded editor frame.
             let inset = state.input_bounds().origin.x - origin.get().x
@@ -412,7 +418,6 @@ impl Render for FileEditor {
                 .top_0()
                 .left_0()
                 .right_0()
-                .bg(colors.surface)
                 .border_b_1()
                 .border_color(colors.border)
                 .children(headers.into_iter().map(|line| {
@@ -429,7 +434,7 @@ impl Render for FileEditor {
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .cursor_pointer()
-                        .hover(|s| s.bg(colors.hover))
+                        .hover(|s| s.bg(colors.fg.fill(Fill::Hover)))
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             window.prevent_default();
                             state.update(cx, |state, cx| {
@@ -449,25 +454,43 @@ impl Render for FileEditor {
             .relative()
             .size_full()
             .overflow_hidden()
-            .rounded(px(6.))
-            .bg(colors.surface)
             .text_size(code_size)
             .text_color(colors.fg)
             .font_weight(gpui::FontWeight::NORMAL)
             .font_family(cx.theme().mono_family.clone())
             .child(
-                Editor::new(&self.state)
-                    .appearance(false)
-                    .text_size(code_size)
-                    .gutter_style(
-                        GutterStyle::default()
-                            .with_gap(gpui::rems(0.625))
-                            .with_line_number_color(colors.fg_subtle)
-                            .with_line_number_font_size(cx.theme().text_size(TextSize::Xs)),
-                    )
-                    .h(relative(1.))
-                    .aria_label("Source code")
-                    .accessibility_id("file-editor"),
+                div()
+                    .absolute()
+                    .top(covered)
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(-covered)
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .child(
+                                Editor::new(&self.state)
+                                    .appearance(false)
+                                    .text_size(code_size)
+                                    .gutter_style(
+                                        GutterStyle::default()
+                                            .with_gap(gpui::rems(0.625))
+                                            .with_line_number_color(colors.fg_subtle)
+                                            .with_line_number_font_size(
+                                                cx.theme().text_size(TextSize::Xs),
+                                            ),
+                                    )
+                                    .h(relative(1.))
+                                    .aria_label("Source code")
+                                    .accessibility_id("file-editor"),
+                            )
+                            .children(note),
+                    ),
             )
             .child(
                 gpui::canvas(
@@ -483,7 +506,6 @@ impl Render for FileEditor {
                 .top_0()
                 .left_0(),
             )
-            .children(note)
             .children(sticky)
     }
 }
@@ -682,6 +704,69 @@ mod tests {
             assert_eq!(file.text(), "short");
             assert!(!file.reload);
             assert!(file.folds.is_empty());
+        });
+    }
+
+    /// A block taller than the window, scrolled so its first line is pinned.
+    fn pinned(
+        cx: &mut TestAppContext,
+    ) -> (
+        Entity<FileEditor>,
+        Entity<EditorState>,
+        &mut VisualTestContext,
+    ) {
+        let (file, state, cx) = open("", cx);
+        let text = format!("fn a() {{\n{}}}\n", "    b();\n".repeat(400));
+        file.update(cx, |file, cx| file.set_text(text, cx));
+        settle(cx);
+        state.update(cx, |state, cx| {
+            state.set_scroll_offset(gpui::point(px(0.), px(-2_000.)), cx)
+        });
+        settle(cx);
+        (file, state, cx)
+    }
+
+    /// Lets the pass for folds and brackets finish.
+    fn settle(cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_wheel_scrolls_over_the_pinned_lines(cx: &mut TestAppContext) {
+        let (file, state, cx) = pinned(cx);
+        let top = state.read_with(cx, |state, _| {
+            state.visible_row_range().map_or(0, |rows| rows.start)
+        });
+        let at = file.read_with(cx, |file, _| {
+            assert_eq!(syntax::around(&file.folds, top, 3), [0]);
+            file.origin.get() + gpui::point(px(80.), px(8.))
+        });
+        let before = state.read_with(cx, |state, _| state.scroll_offset().y);
+        cx.simulate_mouse_move(at, None, gpui::Modifiers::default());
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-200.))),
+            modifiers: Default::default(),
+            touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
+        });
+        settle(cx);
+        let after = state.read_with(cx, |state, _| state.scroll_offset().y);
+        assert_eq!(after, before - px(200.));
+    }
+
+    #[gpui::test]
+    fn a_theme_change_keeps_the_pinned_lines(cx: &mut TestAppContext) {
+        let (file, _, cx) = pinned(cx);
+        cx.update(|_, cx| crate::theme::Theme::set_mode_now(crate::theme::Mode::Dark, cx));
+        // The new colors are drawn, the pass for the brackets still waits.
+        cx.run_until_parked();
+        file.read_with(cx, |file, cx| {
+            assert_eq!(file.colors, cx.theme().colors.syntax);
+            assert!(!file.folds.is_empty());
         });
     }
 }
