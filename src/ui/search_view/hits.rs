@@ -113,6 +113,8 @@ pub struct Sources<'a> {
     /// Files picked lately, newest first.
     pub recent_files: &'a [String],
     pub projects: &'a [String],
+    /// The name of the Bot whose own workspace a folder is.
+    pub bot_workspace: &'a dyn Fn(&str) -> Option<String>,
     /// Whether a file has uncommitted changes.
     pub changed: &'a dyn Fn(&str) -> bool,
     pub home: &'a str,
@@ -176,14 +178,14 @@ fn thread_hits(tokens: &[String], all: bool, src: &Sources) -> Vec<SearchHit> {
         return recent
             .into_iter()
             .take(cap)
-            .map(|s| thread_hit(s, Marked::plain(linked_title(s).to_string()), place(s)))
+            .map(|s| thread_hit(s, Marked::plain(linked_title(s).to_string()), place(s, src)))
             .collect();
     }
     let mut ranked: Vec<(u8, i64, SearchHit)> = src
         .sessions
         .iter()
         .filter_map(|s| {
-            let (tier, hit) = match_thread(tokens, s)?;
+            let (tier, hit) = match_thread(tokens, s, src)?;
             Some((tier, s.updated_at, hit))
         })
         .collect();
@@ -193,7 +195,7 @@ fn thread_hits(tokens: &[String], all: bool, src: &Sources) -> Vec<SearchHit> {
 
 /// A thread's rank (lower is better) and its hit, if every token is in
 /// its title, its place, its model or what was said.
-fn match_thread(tokens: &[String], s: &SessionRow) -> Option<(u8, SearchHit)> {
+fn match_thread(tokens: &[String], s: &SessionRow, src: &Sources) -> Option<(u8, SearchHit)> {
     // As shown: a linked item's key is found in what was said instead.
     let shown = linked_title(s);
     if let Some(marks) = find_all(&shown, tokens) {
@@ -204,7 +206,7 @@ fn match_thread(tokens: &[String], s: &SessionRow) -> Option<(u8, SearchHit)> {
         } else {
             2
         };
-        let hit = thread_hit(s, Marked::new(shown.into_owned(), marks), place(s));
+        let hit = thread_hit(s, Marked::new(shown.into_owned(), marks), place(s, src));
         return Some((tier, hit));
     }
     let said = || {
@@ -213,7 +215,7 @@ fn match_thread(tokens: &[String], s: &SessionRow) -> Option<(u8, SearchHit)> {
             .filter(|b| matches!(b.role.as_str(), "user" | "assistant"))
             .filter_map(|b| b.text.as_deref())
     };
-    let where_ = place(s);
+    let where_ = place(s, src);
     let (mut title_marks, mut place_marks) = (Vec::new(), Vec::new());
     // The first token found only in what was said: the excerpt shows it.
     let mut unsaid: Option<&str> = None;
@@ -251,8 +253,8 @@ fn thread_hit(s: &SessionRow, title: Marked, detail: Marked) -> SearchHit {
 }
 
 /// "project · branch".
-fn place(s: &SessionRow) -> Marked {
-    let mut text = folder_name(&s.cwd).to_string();
+fn place(s: &SessionRow, src: &Sources) -> Marked {
+    let mut text = (src.bot_workspace)(&s.cwd).unwrap_or_else(|| folder_name(&s.cwd).to_string());
     if let Some(branch) = s.branch.as_deref().filter(|b| !b.is_empty()) {
         text.push_str(" · ");
         text.push_str(branch);
@@ -510,6 +512,7 @@ mod tests {
             files,
             recent_files: &[],
             projects: &[],
+            bot_workspace: &|_| None,
             changed: &|_| false,
             home: "/home/me",
         }

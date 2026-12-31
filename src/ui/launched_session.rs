@@ -46,17 +46,11 @@ pub fn launched_card(
     id: impl Into<SharedString>,
     launch: &SpawnedSession,
     title: String,
+    project: String,
     state: Option<LaunchedState>,
     cx: &App,
 ) -> Stateful<gpui::Div> {
     let fg = cx.theme().colors.fg;
-    let project = launch
-        .cwd
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or(&launch.cwd)
-        .to_string();
     let tip = state.map_or_else(|| "Open session".to_string(), |s| s.label().to_string());
     div()
         .id(gpui::ElementId::Name(id.into()))

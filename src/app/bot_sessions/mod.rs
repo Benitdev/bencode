@@ -122,8 +122,7 @@ fn project_name(path: &str) -> &str {
 
 /// Working directory for this Bot's local sessions without an assigned repository.
 pub(crate) fn bot_workspace(bot: &str) -> Option<String> {
-    let root = crate::storage::data_dir()?.join("workspaces");
-    crate::bots::bot_dir(&root, bot)?
+    crate::bots::workspace_dir(&crate::storage::data_dir()?, bot)?
         .into_os_string()
         .into_string()
         .ok()

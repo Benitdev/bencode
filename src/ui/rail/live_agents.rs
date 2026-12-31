@@ -17,7 +17,6 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::*, relative,
 };
 
-use super::project_name;
 use super::widgets::figure_icon;
 use crate::app::live_agents::{LiveAgent, format_live_elapsed};
 use crate::app::{BenCodeApp, same_project_path};
@@ -304,11 +303,7 @@ impl BenCodeApp {
         let selection = fg.fill(Fill::Selected);
         let project = match agent.bot {
             Some(_) => self.live_agent_place(agent),
-            None => self
-                .settings
-                .rail
-                .label(&agent.cwd, project_name(&agent.cwd))
-                .to_string(),
+            None => self.rail_project_label(&agent.cwd),
         };
         let elapsed = live_agent_elapsed(agent, now);
         let request = agent

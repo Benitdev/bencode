@@ -366,6 +366,25 @@ pub fn bot_dir(data_dir: &Path, id: &str) -> Option<PathBuf> {
     safe.then(|| data_dir.join("monos").join(id))
 }
 
+/// Where a Bot with no project of its own works, under the data folder.
+pub fn workspace_dir(data_dir: &Path, id: &str) -> Option<PathBuf> {
+    bot_dir(&data_dir.join("workspaces"), id)
+}
+
+/// The name of the Bot whose own workspace `path` is: the folder is named by
+/// its id, which nobody should have to read. One deleted since goes by the
+/// name its id gives.
+pub fn workspace_name(data_dir: &Path, path: &str, roster: &[Bot]) -> Option<String> {
+    let id = Path::new(path).file_name()?.to_str()?;
+    if workspace_dir(data_dir, id)? != Path::new(path) {
+        return None;
+    }
+    Some(
+        (roster.iter().find(|bot| bot.id == id))
+            .map_or_else(|| default_name(id), Bot::display_name),
+    )
+}
+
 /// MonoCode `defaultSoul`: what a new Bot starts with.
 pub fn default_soul() -> String {
     "# Soul\n\n## Standing instructions\n- (Add anything it should always keep in mind.)\n"
@@ -1038,6 +1057,27 @@ mod tests {
             ..bot("ghost", 1)
         };
         assert_eq!(blank.display_name(), default);
+    }
+
+    #[test]
+    fn a_bots_workspace_goes_by_its_name() {
+        let data = Path::new("/data");
+        let bots = [Bot {
+            id: "mono-17-1".into(),
+            name: Some("Ollie".into()),
+            ..Default::default()
+        }];
+        let name = |path: &str| workspace_name(data, path, &bots);
+        let own = workspace_dir(data, "mono-17-1").unwrap();
+        let own = own.to_str().unwrap();
+        assert_eq!(name(own).as_deref(), Some("Ollie"));
+        assert_eq!(name(&format!("{own}/")).as_deref(), Some("Ollie"));
+        // Deleted since: still a name, not the id.
+        let gone = own.replace("17-1", "18-1");
+        assert_eq!(name(&gone), Some(default_name("mono-18-1")));
+        assert_eq!(name("/work/mono-17-1"), None);
+        assert_eq!(name("/work/shop"), None);
+        assert_eq!(name("~"), None);
     }
 
     #[test]

@@ -147,9 +147,13 @@ impl BenCodeApp {
             .collect();
         let mut out = TitleTab {
             id: tab.id.clone(),
-            project: sessions
-                .first()
-                .map_or_else(|| "~".to_string(), |s| project_name(&s.cwd)),
+            project: sessions.first().map_or_else(
+                || "~".to_string(),
+                |s| {
+                    self.bot_workspace_name(&s.cwd)
+                        .unwrap_or_else(|| project_name(&s.cwd))
+                },
+            ),
             title: self.conversation_title(&tab.focused).unwrap_or_default(),
             more: sessions
                 .iter()

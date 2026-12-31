@@ -253,11 +253,19 @@ impl BenCodeApp {
         true
     }
 
-    /// MonoCode `resolveTabGroupLabel` with the folder name as fallback.
+    /// The name of the Bot whose own workspace `path` is.
+    pub(crate) fn bot_workspace_name(&self, path: &str) -> Option<String> {
+        let data = crate::storage::data_dir()?;
+        crate::bots::workspace_name(&data, path, &self.settings.bots)
+    }
+
+    /// MonoCode `resolveTabGroupLabel` with the folder name as fallback, or
+    /// the Bot's name for a Bot's own workspace.
     pub(crate) fn rail_project_label(&self, path: &str) -> String {
+        let bot = self.bot_workspace_name(path);
         self.settings
             .rail
-            .label(path, project_name(path))
+            .label(path, bot.as_deref().unwrap_or_else(|| project_name(path)))
             .to_string()
     }
 

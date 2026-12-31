@@ -84,6 +84,8 @@ const SEARCH_PAUSE: Duration = Duration::from_millis(40);
 struct Corpus {
     sessions: Vec<SessionRow>,
     projects: Vec<String>,
+    bots: Vec<crate::bots::Bot>,
+    data_dir: Option<std::path::PathBuf>,
     home: String,
 }
 
@@ -181,6 +183,8 @@ impl BenCodeApp {
         self.search.corpus = Some(Arc::new(Corpus {
             sessions: self.sessions.clone(),
             projects: self.recent_projects.clone(),
+            bots: self.settings.bots.clone(),
+            data_dir: crate::storage::data_dir(),
             home: std::env::var("HOME").unwrap_or_default(),
         }));
         self.search_modal_input
@@ -233,6 +237,9 @@ impl BenCodeApp {
                     files: &files,
                     recent_files: &recent_files,
                     projects: &corpus.projects,
+                    bot_workspace: &|path| {
+                        crate::bots::workspace_name(corpus.data_dir.as_deref()?, path, &corpus.bots)
+                    },
                     changed: &|path| changed.contains(path),
                     home: &corpus.home,
                 },

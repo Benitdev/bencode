@@ -215,6 +215,7 @@ impl BenCodeApp {
                     format!("launched-{id}"),
                     &launch,
                     self.launched_title(&launch),
+                    self.rail_project_label(&launch.cwd),
                     state,
                     cx,
                 )

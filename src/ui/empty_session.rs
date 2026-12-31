@@ -223,9 +223,10 @@ impl BenCodeApp {
         };
         let tint = harness_color(model, colors);
 
-        let project = std::path::Path::new(&session.cwd)
-            .file_name()
-            .and_then(|n| n.to_str())
+        let bot = self.bot_workspace_name(&session.cwd);
+        let project = bot
+            .as_deref()
+            .or_else(|| std::path::Path::new(&session.cwd).file_name()?.to_str())
             .filter(|n| !n.is_empty() && *n != "~");
         let hour = jiff::Zoned::now().hour();
         let sid = session.id.clone();

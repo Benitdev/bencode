@@ -54,7 +54,9 @@ impl BenCodeApp {
         let items = due.iter().enumerate().map(|(ix, reminder)| {
             let (sid, due_at) = (reminder.session_id.clone(), reminder.due_at);
             let title = crate::app::session_list::display_title(&reminder.title, &reminder.harness);
-            let project = crate::ui::inbox_view::project_name(&reminder.cwd);
+            let project = self
+                .bot_workspace_name(&reminder.cwd)
+                .unwrap_or_else(|| crate::ui::inbox_view::project_name(&reminder.cwd));
             let (open_id, title_id, snooze_id, dismiss_id) =
                 (sid.clone(), sid.clone(), sid.clone(), sid.clone());
             let snooze_anchor: Rc<Cell<Option<Bounds<Pixels>>>> = Rc::default();

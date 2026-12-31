@@ -380,6 +380,7 @@ impl BotFloat {
                 let id = launch.session_id.clone();
                 let app = self.app.read(cx);
                 let (state, title) = (app.launched_state(&id), app.launched_title(&launch));
+                let project = app.rail_project_label(&launch.cwd);
                 row.pt_2()
                     .flex()
                     .child(
@@ -387,6 +388,7 @@ impl BotFloat {
                             format!("bot-float-launch-{ix}"),
                             &launch,
                             title,
+                            project,
                             state,
                             cx,
                         )
